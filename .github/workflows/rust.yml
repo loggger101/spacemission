@@ -19,7 +19,8 @@
 # from their pins, with this commit as its Stage 4, so the last step also shows
 # that the application accepts what a release of this branch would give it.  A
 # branch there with this one's name is used if it exists, else its main;
-# `economicspace` in a hand-started run names another.
+# `economicspace` in a hand-started run names another.  The worksheet of the
+# last step is spacesheet's, chosen the same way, and `spacesheet` names it.
 name: rust
 
 on:
@@ -44,6 +45,10 @@ on:
         description: "Branch of economicspace to take the tables from"
         required: false
         default: ""
+      spacesheet:
+        description: "Branch of spacesheet to take the worksheet from"
+        required: false
+        default: ""
 
 concurrency:
   group: rust-${{ github.ref }}
@@ -61,6 +66,7 @@ jobs:
       PYTHONIOENCODING: utf-8
       W: ${{ github.workspace }}/../es_work
       BRANCH: ${{ inputs.economicspace || github.head_ref || github.ref_name }}
+      SHEET: ${{ inputs.spacesheet || github.head_ref || github.ref_name }}
     steps:
       - name: Check out spacemission
         uses: actions/checkout@v7
@@ -152,7 +158,8 @@ jobs:
         run: |
           W="$(realpath "$W")"
           url=https://github.com/loggger101/spacesheet
-          git clone -q --depth 1 --branch "$BRANCH" "$url" "$W/spacesheet" 2>/dev/null || git clone -q --depth 1 "$url" "$W/spacesheet"
+          git clone -q --depth 1 --branch "$SHEET" "$url" "$W/spacesheet" 2>/dev/null || git clone -q --depth 1 "$url" "$W/spacesheet"
+          git -C "$W/spacesheet" log -1 --format='spacesheet %h %D'
           cd "$W/economicspace"
           "$W/venv/bin/python" -c "import sys, master; c = sys.modules['modules.calc']; print(c.__file__); sys.exit(0 if c.__name__ == 'spacemission.calc' else 'this economicspace does not run spacemission')"
           "$W/venv/bin/python" run_pipeline.py --stages 4 --destination cislunar --raw --search --rows 300 --yes
