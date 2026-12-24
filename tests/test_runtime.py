@@ -93,6 +93,7 @@ def _installed(runtime, monkeypatch, **commits):
 @pytest.mark.parametrize("engine, crate, named", [
     (("v0.2.0", "b" * 40), ("v0.1.0", "a" * 40), ["v0.1.0", "v0.2.0"]),
     (("v0.1.0", "a" * 40), ("main", "b" * 40), ["main", "v0.1.0"]),
+    (("v0.1.0", "b" * 40), ("v0.1.0", "a" * 40), ["aaaaaaa", "bbbbbbb"]),
     (("v0.2.0", "a" * 40), ("v0.1.0", "a" * 40), None),
 ])
 def test_a_crate_from_another_commit_is_named(runtime, monkeypatch, engine, crate, named):

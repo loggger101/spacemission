@@ -122,7 +122,8 @@ def another_commit(name):
     commits = [r.get("commit_id") for r in (ours, theirs)]
     if _checkout() or None in commits or commits[0] == commits[1]:
         return None
-    ours, theirs = (r.get("requested_revision") or r["commit_id"][:7] for r in (ours, theirs))
+    ours, theirs = ("%s (%s)" % (r.get("requested_revision") or "a commit", r["commit_id"][:7])
+                    for r in (ours, theirs))
     return "the installed %s was built from %s and spacemission is %s" % (name, theirs, ours)
 
 
