@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """End-to-end: does ECONOMICSPACE_RUST=1 change a single byte of Stage 4?
 
-    python rust/es_core/e2e_rust.py OUT_DIR ROWS WORKERS [run_pipeline flags...]
+    python rust/es_core/e2e_rust.py OUT_DIR ROWS WORKERS [stage4 flags...]
 
 OUT_DIR must already hold Stage 1-3 outputs (it is written to: never point it
 at the repo's own asteroid_pipeline/).  Runs Stage 4 three times, Python,
@@ -28,7 +28,7 @@ def run(out_dir, rows, workers, flags, rust):
     env = dict(os.environ)
     env["ECONOMICSPACE_RUST"] = "1" if rust else "0"
     env["PYTHONIOENCODING"] = "utf-8"
-    cmd = [sys.executable, "-X", "utf8", os.path.join(REPO, "run_pipeline.py"),
+    cmd = [sys.executable, "-X", "utf8", os.path.join(REPO, "stage4.py"),
            "--stages", "4", "--rows", rows, "--workers", workers,
            "--output", out_dir] + flags
     src = os.path.join(out_dir, "profitability_catalog.csv")

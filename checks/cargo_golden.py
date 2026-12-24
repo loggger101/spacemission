@@ -12,14 +12,14 @@ market, the four-fraction walk, the comp_phases fallback, the price-deduction
 refinery and the surplus wall.  VARIANTS builds one small cell per such branch
 through `verify.run_cell` (same scratch output dir, same resets, same hash).
 
-    py campaign/cargo_golden.py record DIR [--fixtures FILE]   # before a change
-    py campaign/cargo_golden.py check DIR [--plant NAME]       # after it
+    py checks/cargo_golden.py record DIR [--fixtures FILE]   # before a change
+    py checks/cargo_golden.py check DIR [--plant NAME]       # after it
 
 Run from the repository root: Stage 4 reads `asteroid_pipeline/` relative to
 the working directory, and every cell is cislunar like verify.py's.
 
 `--fixtures` wraps the functions calc calls across the seam (BOUNDARY) on
-`modules.calc` and keeps a seeded sample of real calls: arguments before and
+`spacemission.calc` and keeps a seeded sample of real calls: arguments before and
 after (the knapsack spends its `caps`) and the result, every float as `repr`,
 written with spacevalue's own codec so the two ends cannot disagree.  Re-record
 only at a calc release that moves a number, and name the fixture's directory
@@ -76,7 +76,7 @@ SEED = 20261026
 
 def cargo_module():
     """The module that defines the cargo code: calc before 1.33.0, else spacevalue."""
-    calc = sys.modules["modules.calc"]
+    calc = sys.modules["spacemission.calc"]
     if hasattr(calc, "_blend"):
         return calc
     import spacevalue.cargo
@@ -107,7 +107,7 @@ def plant(name):
         """`name`, perturbed."""
         return _perturb(orig(*a, **k))
     where = [mod]
-    calc = sys.modules["modules.calc"]
+    calc = sys.modules["spacemission.calc"]
     if calc is not mod and getattr(calc, name, None) is orig:
         where.append(calc)
     for m in where:
@@ -117,7 +117,7 @@ def plant(name):
 
 
 class Recorder(object):
-    """Wraps BOUNDARY on modules.calc and keeps a seeded sample of its calls."""
+    """Wraps BOUNDARY on spacemission.calc and keeps a seeded sample of its calls."""
 
     def __init__(self, calc):
         """A recorder for `calc`, empty until `install`."""
@@ -208,8 +208,8 @@ def main():
     p.add_argument("--only", nargs="+", help="a subset of the VARIANTS labels")
     a = p.parse_args()
 
-    m = verify.load_master()
-    calc = sys.modules["modules.calc"]
+    m = verify.load_model()
+    calc = sys.modules["spacemission.calc"]
     print("calc %s, cargo code in %s" % (calc.CONFIG.pipeline_version,
                                          cargo_module().__name__))
     rec = None

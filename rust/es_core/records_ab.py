@@ -3,7 +3,7 @@
 
     python rust/es_core/records_ab.py [--expect-defect] synth
     python rust/es_core/records_ab.py [--expect-defect] pickle RESULTS.pkl [...]
-    python rust/es_core/records_ab.py [--expect-defect] pipeline OUT_DIR ROWS [run_pipeline flags...]
+    python rust/es_core/records_ab.py [--expect-defect] pipeline OUT_DIR ROWS [stage4 flags...]
 
 `calc._records_frame(results)` builds `pd.DataFrame(results)` with
 `es_core.records_columns` where it can; the frame is what everything after
@@ -18,7 +18,7 @@ types, and the CSV `write_stage4_csv` writes from each byte-identical.
             float, int, bool, None and NaN; an all-None column; numpy
             scalars; rows whose keys differ (must fall back to pandas).
   pickle    a pickled `results` list (calc dumps one under R13_DUMP).
-  pipeline  Stage 4 run through run_pipeline.main() on ROWS rows; the rows
+  pipeline  Stage 4 run through stage4.main() on ROWS rows; the rows
             calc builds its frame from are also built with pandas.
 
 Every frame except the fall-back cases must be built by es_core (a frame
@@ -44,7 +44,7 @@ if EXPECT:
     os.environ["ECONOMICSPACE_RUST"] = "0"
 import numpy as np            # noqa: E402
 import pandas as pd           # noqa: E402
-import modules.calc as calc   # noqa: E402
+import spacemission.calc as calc   # noqa: E402
 
 if calc._ES_CORE is None:
     import es_core            # noqa: E402
@@ -198,11 +198,11 @@ def pipeline(out_dir, rows, flags):
         seen.append(results)
         return real(results)
     calc._records_frame = wrapped
-    import run_pipeline
-    sys.argv = ["run_pipeline.py", "--stages", "4", "--rows", rows,
+    import stage4
+    sys.argv = ["stage4.py", "--stages", "4", "--rows", rows,
                 "--output", out_dir, "--yes"] + list(flags)
     try:
-        run_pipeline.main()
+        stage4.main()
     except SystemExit:
         pass
     calc._records_frame = real

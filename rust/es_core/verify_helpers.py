@@ -3,7 +3,7 @@
 to calc.py's own, bit for bit.
 
     python rust/es_core/verify_helpers.py --grid [--expect-defect]
-    python rust/es_core/verify_helpers.py --live OUT_DIR ROWS [--expect-defect] [--set F=V ...] [run_pipeline flags...]
+    python rust/es_core/verify_helpers.py --live OUT_DIR ROWS [--expect-defect] [--set F=V ...] [stage4 flags...]
 
 --grid sweeps each helper over a synthetic grid that includes the edges
 where Python raises (an overflowing `**`, a zero divisor) or answers early.
@@ -34,7 +34,7 @@ sys.path.insert(0, REPO)
 os.chdir(REPO)
 os.environ["ECONOMICSPACE_RUST"] = "0"
 import es_core                 # noqa: E402
-import modules.calc as calc    # noqa: E402
+import spacemission.calc as calc    # noqa: E402
 
 NAMES = ("learning", "calendar", "mining", "ladder", "refine", "options", "ceiling")
 
@@ -209,12 +209,12 @@ def live(argv, expect_defect):
         rt[0] if rt else None, cfg.nre_amortization_missions, cfg.model_programme_calendar,
         cfg.optimise_programme_scale, cfg.max_fleet_ships, cfg.programme_search_steps, mode))
     calc._rung_gross_ceiling = wrap("ceiling", calc._rung_gross_ceiling, lambda *a: (len(calls["ceiling"]),))
-    import run_pipeline
-    sys.argv = ["run_pipeline.py", "--stages", "4", "--rows", rows,
+    import stage4
+    sys.argv = ["stage4.py", "--stages", "4", "--rows", rows,
                 "--workers", "1", "--output", out_dir] + rest
     t0 = time.perf_counter()
     try:
-        run_pipeline.main()
+        stage4.main()
     except SystemExit:
         pass
     print("RAN     %.1f s; calls recorded: %s" % (

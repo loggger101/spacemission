@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Paired timing of the native candidate (calc 1.49.4, M3f), one process.
 
-    python rust/es_core/frame_ab.py [--m4] [--expect-defect] OUT_DIR ROWS [run_pipeline flags...]
+    python rust/es_core/frame_ab.py [--m4] [--expect-defect] OUT_DIR ROWS [stage4 flags...]
 
 --m4 (calc 1.49.5) times and audits M4 instead: the Python arm keeps every
 candidate native (`_NATIVE_FRAME`) and runs the ratio loop in Python
@@ -33,7 +33,7 @@ os.chdir(REPO)
 if "--expect-defect" in sys.argv:
     # calc refuses a planted es_core at import; attach it below instead
     os.environ["ECONOMICSPACE_RUST"] = "0"
-import modules.calc as calc   # noqa: E402
+import spacemission.calc as calc   # noqa: E402
 
 M4 = "--m4" in sys.argv
 EXPECT = "--expect-defect" in sys.argv
@@ -113,13 +113,13 @@ def timed(*a, **kw):
 
 
 calc.evaluate_asteroid = timed
-import run_pipeline           # noqa: E402
+import stage4                 # noqa: E402
 out_dir, rows, flags = sys.argv[1], sys.argv[2], sys.argv[3:]
-sys.argv = ["run_pipeline.py", "--stages", "4", "--rows", rows,
+sys.argv = ["stage4.py", "--stages", "4", "--rows", rows,
             "--workers", "1", "--output", out_dir] + flags
 f0 = tuple(calc._FRAME_COUNTS)
 try:
-    run_pipeline.main()
+    stage4.main()
 except SystemExit:
     pass
 # the search had every candidate been Python's: take the Python arm's extra

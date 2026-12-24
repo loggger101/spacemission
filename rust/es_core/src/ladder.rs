@@ -1,5 +1,5 @@
 //! Opt-in Rust port of the programme / fleet ladder inside
-//! `modules/calc.py::_evaluate_combo_at_ratio` (prototype).
+//! `spacemission/calc.py::_evaluate_combo_at_ratio` (prototype).
 //!
 //! The ladder prices every rung `full=False` and keeps the best key; Python
 //! then re-prices the WINNER in full (`best_priced[0] is None`), so the only

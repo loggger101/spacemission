@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Per-asteroid timing, Python vs Rust, interleaved in one process.
 
-    python rust/es_core/bench_rust.py OUT_DIR ROWS [run_pipeline flags...]
+    python rust/es_core/bench_rust.py OUT_DIR ROWS [stage4 flags...]
 
 Runs Stage 4 in-process (one worker; OUT_DIR must hold Stage 1-3 outputs and
 is written to).  Every `evaluate_asteroid` call is made twice, once in each
@@ -20,7 +20,7 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 os.environ["ECONOMICSPACE_RUST"] = "0"
 sys.path.insert(0, REPO)
 os.chdir(REPO)
-import modules.calc as calc   # noqa: E402
+import spacemission.calc as calc   # noqa: E402
 import es_core                # noqa: E402
 import spacevalue_cargo_rs   # noqa: E402
 import bitsame                # noqa: E402  (this script's folder)
@@ -69,12 +69,12 @@ def bench(*a, **kw):
 
 
 calc.evaluate_asteroid = bench
-import run_pipeline           # noqa: E402
+import stage4                 # noqa: E402
 out_dir, rows, flags = sys.argv[1], sys.argv[2], sys.argv[3:]
-sys.argv = ["run_pipeline.py", "--stages", "4", "--rows", rows,
+sys.argv = ["stage4.py", "--stages", "4", "--rows", rows,
             "--workers", "1", "--output", out_dir] + flags
 try:
-    run_pipeline.main()
+    stage4.main()
 except SystemExit:
     pass
 fast, slow = RS[1].counts()

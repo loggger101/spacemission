@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """A body's handle derived from the run's (calc 1.49.17): its shadow.
 
-    python rust/es_core/body_ab.py [--expect-defect] OUT_DIR ROWS [run_pipeline flags...]
+    python rust/es_core/body_ab.py [--expect-defect] OUT_DIR ROWS [stage4 flags...]
 
 `M3fHandle.with_body` takes what a body changes and keeps the rest of the
 handle parsed once a run.  For every body this builds the same handle from
@@ -24,8 +24,8 @@ sys.argv = [a for a in sys.argv if a != "--expect-defect"]
 if EXPECT:
     # calc refuses a planted es_core at import; attach it below instead
     os.environ["ECONOMICSPACE_RUST"] = "0"
-import run_pipeline            # noqa: E402
-import modules.calc as calc   # noqa: E402
+import stage4            # noqa: E402
+import spacemission.calc as calc   # noqa: E402
 
 if calc._ES_CORE is None:
     import es_core          # noqa: E402
@@ -80,10 +80,10 @@ def shadow(row, combos, config, bulk, ops_df, phases, markets, ctx, mode, refine
 
 calc._native_body = shadow
 out, rows, rest = sys.argv[1], sys.argv[2], sys.argv[3:]
-sys.argv = ["run_pipeline.py", "--stages", "4", "--rows", rows, "--workers", "1",
+sys.argv = ["stage4.py", "--stages", "4", "--rows", rows, "--workers", "1",
             "--output", out] + rest
 try:
-    run_pipeline.main()
+    stage4.main()
 except SystemExit as e:
     if e.code not in (0, None):
         raise

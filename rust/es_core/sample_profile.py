@@ -3,7 +3,7 @@
 per-call overhead (which inflated functions called millions of times and
 misdirected the first port; see README).
 
-    python rust/es_core/sample_profile.py [--rust] OUT_DIR ROWS STACKS.txt [run_pipeline flags...]
+    python rust/es_core/sample_profile.py [--rust] OUT_DIR ROWS STACKS.txt [stage4 flags...]
 
 A background thread snapshots the main thread's stack every ~1 ms
 (`sys._current_frames`) and writes one line per sample: the stack, outermost
@@ -58,14 +58,14 @@ def sampler():
             samples.append((time.perf_counter(), frame_stack(f)))
 
 
-import run_pipeline           # noqa: E402
-sys.argv = ["run_pipeline.py", "--stages", "4", "--rows", rows,
+import stage4                 # noqa: E402
+sys.argv = ["stage4.py", "--stages", "4", "--rows", rows,
             "--workers", "1", "--output", out_dir] + flags
 th = threading.Thread(target=sampler, daemon=True)
 t0 = time.perf_counter()
 th.start()
 try:
-    run_pipeline.main()
+    stage4.main()
 except SystemExit:
     pass
 stop.set()

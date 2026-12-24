@@ -1,6 +1,6 @@
 """Record every max_return_payload_kg call (args, kwargs, result) in a sample run.
 
-usage: python rust/es_core/capture.py <repo> <out_dir> <rows> <pickle.pkl> [run_pipeline flags]
+usage: python rust/es_core/capture.py <repo> <out_dir> <rows> <pickle.pkl> [stage4 flags]
 
 out_dir must already hold Stage 1-3 outputs; never the repo's asteroid_pipeline/.
 """
@@ -15,7 +15,7 @@ os.chdir(repo)
 # the PYTHON solver's calls are what verify_rust replays against es_core
 os.environ["ECONOMICSPACE_RUST"] = "0"
 
-import modules.calc as calc
+import spacemission.calc as calc
 
 _orig = calc.max_return_payload_kg
 records = []
@@ -32,13 +32,13 @@ def recording(*args, **kwargs):
 
 calc.max_return_payload_kg = recording
 
-import run_pipeline
+import stage4
 
 extra = sys.argv[5:] or ["--destination", "cislunar", "--raw", "--no-search"]
-sys.argv = ["run_pipeline.py", "--stages", "4", "--rows", rows,
+sys.argv = ["stage4.py", "--stages", "4", "--rows", rows,
             "--workers", "1", "--output", out_dir] + extra
 try:
-    run_pipeline.main()
+    stage4.main()
 except SystemExit:
     pass
 

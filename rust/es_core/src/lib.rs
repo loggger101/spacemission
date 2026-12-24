@@ -1,4 +1,4 @@
-//! Opt-in Rust port of `modules/calc.py::max_return_payload_kg` (prototype).
+//! Opt-in Rust port of `spacemission/calc.py::max_return_payload_kg` (prototype).
 //!
 //! The contract is BIT-IDENTITY with the Python function, not "close enough":
 //! the same floats, the same value types (the refusal cascade's `0` masses are

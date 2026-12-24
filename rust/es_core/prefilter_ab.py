@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """The pre-filter's second stage in Rust (calc 1.49.6): its shadow and timing.
 
-    python rust/es_core/prefilter_ab.py [--expect-defect] OUT_DIR ROWS [run_pipeline flags...]
+    python rust/es_core/prefilter_ab.py [--expect-defect] OUT_DIR ROWS [stage4 flags...]
 
 Rust mode, in-process, one worker (OUT_DIR must hold Stage 1-3 outputs and is
 written to).  Every call of the second stage is answered twice, by
@@ -26,7 +26,7 @@ sys.argv = [a for a in sys.argv if a != "--expect-defect"]
 if EXPECT:
     # calc refuses a planted es_core at import; attach it below instead
     os.environ["ECONOMICSPACE_RUST"] = "0"
-import modules.calc as calc   # noqa: E402
+import spacemission.calc as calc   # noqa: E402
 
 if calc._ES_CORE is None:
     import es_core          # noqa: E402
@@ -84,12 +84,12 @@ def timed(*a, **kw):
 
 
 calc.evaluate_asteroid = timed
-import run_pipeline           # noqa: E402
+import stage4                 # noqa: E402
 out_dir, rows, flags = sys.argv[1], sys.argv[2], sys.argv[3:]
-sys.argv = ["run_pipeline.py", "--stages", "4", "--rows", rows,
+sys.argv = ["stage4.py", "--stages", "4", "--rows", rows,
             "--workers", "1", "--output", out_dir] + flags
 try:
-    run_pipeline.main()
+    stage4.main()
 except SystemExit:
     pass
 # the search had the Python answered: the measured search paid for both arms

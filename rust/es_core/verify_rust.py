@@ -44,7 +44,7 @@ os.environ["ECONOMICSPACE_RUST"] = "0"   # import the PYTHON solver
 import numpy as np            # noqa: E402
 import es_core                # noqa: E402
 import bitsame                # noqa: E402  (this script's folder)
-import modules.calc as calc   # noqa: E402
+import spacemission.calc as calc   # noqa: E402
 
 PY = calc.max_return_payload_kg
 assert not isinstance(PY, es_core.Solver), "calc imported with Rust swapped in"

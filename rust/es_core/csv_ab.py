@@ -3,7 +3,7 @@
 
     python rust/es_core/csv_ab.py [--expect-defect] synth
     python rust/es_core/csv_ab.py [--expect-defect] archive CSV_OR_GZ [...]
-    python rust/es_core/csv_ab.py [--expect-defect] pipeline OUT_DIR ROWS [run_pipeline flags...]
+    python rust/es_core/csv_ab.py [--expect-defect] pipeline OUT_DIR ROWS [stage4 flags...]
 
 `calc.write_stage4_csv` writes with `es_core.write_csv` where it can and with
 `df.to_csv(index=False, lineterminator="\\r\\n")` otherwise; the file's text is
@@ -15,7 +15,7 @@ the contract, so the evidence is the two writers' bytes on the same frame.
             quotes, CR, LF and non-ASCII), float, int, bool, None and NaN.
   archive   each archived Stage 4 CSV read back with pandas and written both
             ways, timed (the frame's dtypes are read_csv's, not the pipeline's).
-  pipeline  Stage 4 run through run_pipeline.main() on ROWS rows; the frame
+  pipeline  Stage 4 run through stage4.main() on ROWS rows; the frame
             the pipeline writes is also written with pandas, beside it.
 
 Every frame must be written by es_core (a frame pandas wrote compares nothing)
@@ -38,7 +38,7 @@ if EXPECT:
     os.environ["ECONOMICSPACE_RUST"] = "0"
 import numpy as np            # noqa: E402
 import pandas as pd           # noqa: E402
-import modules.calc as calc   # noqa: E402
+import spacemission.calc as calc   # noqa: E402
 
 if calc._ES_CORE is None:
     import es_core            # noqa: E402
@@ -152,7 +152,7 @@ def archive(paths):
 
 
 def pipeline(out_dir, rows, flags):
-    """Stage 4 through run_pipeline; the frame it writes is compared with pandas'."""
+    """Stage 4 through stage4; the frame it writes is compared with pandas'."""
     orig = calc.write_stage4_csv
 
     def wrapped(df, out_path):
@@ -165,11 +165,11 @@ def pipeline(out_dir, rows, flags):
         return who
 
     calc.write_stage4_csv = wrapped
-    import run_pipeline       # noqa: PLC0415
-    sys.argv = ["run_pipeline.py", "--stages", "4", "--rows", rows,
+    import stage4       # noqa: PLC0415
+    sys.argv = ["stage4.py", "--stages", "4", "--rows", rows,
                 "--output", out_dir, "--yes"] + flags
     try:
-        run_pipeline.main()
+        stage4.main()
     except SystemExit:
         pass
 

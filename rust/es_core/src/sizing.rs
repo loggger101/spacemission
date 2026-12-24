@@ -1,5 +1,5 @@
 //! Opt-in Rust port of the coupled sizing loop inside
-//! `modules/calc.py::_evaluate_combo_at_ratio` (prototype).
+//! `spacemission/calc.py::_evaluate_combo_at_ratio` (prototype).
 //!
 //! Same contract as the solver port: bit-identity with the Python loop, or a
 //! FALLBACK that makes calc.py run its own, untouched loop instead.  The loop

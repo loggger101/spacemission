@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """M3's section replays (RATIO_SEARCH.md 5.4.5), against a live Python run.
 
-    python rust/es_core/verify_sections.py --m3a OUT_DIR ROWS [--expect-defect] [--set F=V ...] [run_pipeline flags...]
+    python rust/es_core/verify_sections.py --m3a OUT_DIR ROWS [--expect-defect] [--set F=V ...] [stage4 flags...]
 
 Runs Stage 4 in-process in Python mode, one worker (OUT_DIR holds Stage 1-3
 outputs and is written to).  `sys.monitoring` records each
@@ -27,7 +27,7 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, REPO)
 os.chdir(REPO)
 os.environ["ECONOMICSPACE_RUST"] = "0"
-import modules.calc as calc   # noqa: E402
+import spacemission.calc as calc   # noqa: E402
 import bitsame                # noqa: E402
 import es_core                # noqa: E402
 
@@ -229,11 +229,11 @@ def m3a(argv):
             return (0,)
 
     calc._ES_LOOP = Loop()
-    import run_pipeline
-    sys.argv = ["run_pipeline.py", "--stages", "4", "--rows", rows,
+    import stage4
+    sys.argv = ["stage4.py", "--stages", "4", "--rows", rows,
                 "--workers", "1", "--output", out_dir] + rest
     try:
-        run_pipeline.main()
+        stage4.main()
     except SystemExit:
         pass
     mon.set_local_events(tool, CODE, 0)
@@ -268,7 +268,7 @@ class _Stop(Exception):
 
 
 def m3a_fuzz(argv):
-    """`--m3a-fuzz OUT_DIR ROWS N [run_pipeline flags...]`: collect real
+    """`--m3a-fuzz OUT_DIR ROWS N [stage4 flags...]`: collect real
     frames' arguments from a short run, then call the evaluator itself on
     hostile variants of them (every argument these sections branch on, and the
     body's RTG row and the propellant's ISRU rows) and hold Rust to what
@@ -287,11 +287,11 @@ def m3a_fuzz(argv):
             pool.append({k: loc[k] for k in ARGS})
     mon.register_callback(tool, mon.events.PY_START, on_start)
     mon.set_local_events(tool, CODE, mon.events.PY_START)
-    import run_pipeline
-    sys.argv = ["run_pipeline.py", "--stages", "4", "--rows", rows,
+    import stage4
+    sys.argv = ["stage4.py", "--stages", "4", "--rows", rows,
                 "--workers", "1", "--output", out_dir] + rest
     try:
-        run_pipeline.main()
+        stage4.main()
     except SystemExit:
         pass
     mon.set_local_events(tool, CODE, 0)
@@ -508,11 +508,11 @@ def m3b(argv):
             return ref
 
     calc._ES_LOOP = Loop()
-    import run_pipeline
-    sys.argv = ["run_pipeline.py", "--stages", "4", "--rows", rows,
+    import stage4
+    sys.argv = ["stage4.py", "--stages", "4", "--rows", rows,
                 "--workers", "1", "--output", out_dir] + rest
     try:
-        run_pipeline.main()
+        stage4.main()
     except SystemExit:
         pass
     mon.set_local_events(tool, CODE, 0)
@@ -686,11 +686,11 @@ def m3c1(argv):
             return ref
 
     calc._ES_LOOP = Loop()
-    import run_pipeline
-    sys.argv = ["run_pipeline.py", "--stages", "4", "--rows", rows,
+    import stage4
+    sys.argv = ["stage4.py", "--stages", "4", "--rows", rows,
                 "--workers", "1", "--output", out_dir] + rest
     try:
-        run_pipeline.main()
+        stage4.main()
     except SystemExit:
         pass
     mon.set_local_events(tool, CODE, 0)
@@ -848,11 +848,11 @@ def m3c2a(argv):
             return ref
 
     calc._ES_LOOP = Loop()
-    import run_pipeline
-    sys.argv = ["run_pipeline.py", "--stages", "4", "--rows", rows,
+    import stage4
+    sys.argv = ["stage4.py", "--stages", "4", "--rows", rows,
                 "--workers", "1", "--output", out_dir] + rest
     try:
-        run_pipeline.main()
+        stage4.main()
     except SystemExit:
         pass
     mon.set_local_events(tool, CODE, 0)
@@ -1013,11 +1013,11 @@ def m3c2b(argv):
             return ref
 
     calc._ES_LOOP = Loop()
-    import run_pipeline
-    sys.argv = ["run_pipeline.py", "--stages", "4", "--rows", rows,
+    import stage4
+    sys.argv = ["stage4.py", "--stages", "4", "--rows", rows,
                 "--workers", "1", "--output", out_dir] + rest
     try:
-        run_pipeline.main()
+        stage4.main()
     except SystemExit:
         pass
     mon.set_local_events(tool, CODE, 0)
@@ -1212,11 +1212,11 @@ def m3d(argv):
             return ref
 
     calc._ES_LOOP = Loop()
-    import run_pipeline
-    sys.argv = ["run_pipeline.py", "--stages", "4", "--rows", rows,
+    import stage4
+    sys.argv = ["stage4.py", "--stages", "4", "--rows", rows,
                 "--workers", "1", "--output", out_dir] + rest
     try:
-        run_pipeline.main()
+        stage4.main()
     except SystemExit:
         pass
     mon.set_local_events(tool, CODE, 0)
@@ -1374,11 +1374,11 @@ def m3e(argv):
     mon.register_callback(tool, mon.events.LINE, on_line)
     mon.set_local_events(tool, CODE, mon.events.PY_START | mon.events.PY_RETURN | mon.events.LINE)
     mon.set_events(tool, mon.events.PY_UNWIND)
-    import run_pipeline
-    sys.argv = ["run_pipeline.py", "--stages", "4", "--rows", rows,
+    import stage4
+    sys.argv = ["stage4.py", "--stages", "4", "--rows", rows,
                 "--workers", "1", "--output", out_dir] + rest
     try:
-        run_pipeline.main()
+        stage4.main()
     except SystemExit:
         pass
     mon.set_local_events(tool, CODE, 0)
@@ -1612,11 +1612,11 @@ def m3f(argv):
     mon.register_callback(tool, mon.events.PY_UNWIND, on_unwind)
     mon.set_local_events(tool, CODE, mon.events.PY_START | mon.events.PY_RETURN)
     mon.set_events(tool, mon.events.PY_UNWIND)
-    import run_pipeline
-    sys.argv = ["run_pipeline.py", "--stages", "4", "--rows", rows,
+    import stage4
+    sys.argv = ["stage4.py", "--stages", "4", "--rows", rows,
                 "--workers", "1", "--output", out_dir] + rest
     try:
-        run_pipeline.main()
+        stage4.main()
     except SystemExit:
         pass
     mon.set_local_events(tool, CODE, 0)

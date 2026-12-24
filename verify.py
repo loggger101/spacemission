@@ -10,7 +10,7 @@ memory each time:
     3. serial/parallel a worker sees what its parent sees
     4. mass ledger     hardware_total_kg == rig + plant + ep, exactly
     5. never-worse     beneficiated <= raw, and searched <= N = 1
-    6. stage 2 tables  the judgement tables still produce the numbers on disk
+    6. stage 2 tables  economicspace's own, in the verify.py there
     7. market ceilings a capacity ceiling may only ever cost you, never pay
     8. bounds          the combo bound holds on every solve and rung, and the
                        rung ceiling on every market-capped sale
@@ -24,34 +24,20 @@ edit, exactly as every release note in versions.md says it was.
 
 Other entry points:
 
-    py verify.py check --skip prune parallel  # ~5 min: 1 and 4 to 8
+    py verify.py check --skip prune parallel  # ~5 min: 1, 4, 5, 7 and 8
     py verify.py check --cells raw benef      # a subset
-    py verify.py invariants                   # 4 to 8 only; needs no baseline
+    py verify.py invariants                   # 4, 5, 7, 8 only; needs no baseline
     py verify.py baseline --tag 1.17.6        # keep several around
 
-SCOPE.  Checks 1-5, 7 and 8 cover STAGE 4; check 6 covers STAGE 2's judgement
-TABLES.
-Nothing here ever re-runs Stages 1-3 -- deliberately, because a run at a moved
-pin installs a different catalog, a different price release or different fuel
-quotes, any of which moves the inputs underneath the comparison.  Check 6
-instead recomputes the pinned spacevalue's table functions against the values
-stored in the installed Stage 2 table, which needs no network and says the
-release on disk is what the pinned package computes.
-
-Both of those are checked elsewhere, and this file is still not their
-evidence.  Stage 3's validate() lives in spacecost, whose own suite holds
-transportation 1.12.1's propellant-flag fix (it had been checked once by hand
-under `-W error::FutureWarning`).  Stage 1 is `verify_stage1.py`,
-which checks the pinned catalog release against this pipeline's data contract
-and the catalog on disk against that release's bytes; the build itself is
-verified in AsteroidCatalog before it is published.  If you change Stage 1 or
-Stage 3, run those.
+SCOPE.  Checks 1 to 5, 7 and 8 cover the model.  The tables it reads are
+economicspace's Stages 1 to 3 (`inputs_dir` below says where they are looked
+for); nothing here runs a stage or writes into that folder.
 
 BUDGET.  A full `check` builds ~20 cells and takes roughly HALF AN HOUR on the
 reference machine.  Most of that is check 2, because turning the pre-filter off
 is what v1.14.1 and v1.17.4 exist to avoid -- an unpruned cell runs the whole
 search.  Iterate with `--skip prune parallel` (~5 min, and it still catches any
-change to any number: it turns off 2 and 3 and leaves 1 and 4 to 8 running),
+change to any number: it turns off 2 and 3 and leaves the others running),
 then run the full set once before committing.  A
 verification you will not run is worse than a slow one.
 
@@ -198,26 +184,38 @@ REPO = os.path.dirname(os.path.abspath(__file__))
 # manifest.
 _PY = "py" if os.name == "nt" else os.path.basename(sys.executable)
 
-def load_master():
-    """Import master.py in the one way the worker pool tolerates.
+def inputs_dir() -> str:
+    """The folder of tables Stage 4 reads: what economicspace's Stages 1 to 3 wrote.
 
-    MUST be `import master` by name with the repo on sys.path.  Loading it
-    through spec_from_file_location("master", path) + exec_module works
-    perfectly in serial and then fails in the pool: the module never lands in
-    sys.modules under its own __name__, so _spawn_environment's `own` resolves
-    to None, `pin` is False, and every worker executes THIS FILE as __main__
-    instead -- that is, re-runs the whole verification once per worker.  The
-    assert is what turns that into a failure rather than a mystery.
+    ASTEROID_PIPELINE_OUTPUT_DIR names it, as it does for the model itself;
+    else it is the `asteroid_pipeline` of the economicspace checkout that
+    ECONOMICSPACE_DIR names, or the one beside this repository.
+    """
+    named = os.environ.get("ASTEROID_PIPELINE_OUTPUT_DIR")
+    beside = os.environ.get("ECONOMICSPACE_DIR") or os.path.join(
+        os.path.dirname(REPO), "economicspace")
+    return os.path.abspath(named or os.path.join(beside, "asteroid_pipeline"))
+
+
+def load_model():
+    """Import spacemission.calc in the one way the worker pool tolerates.
+
+    By name, with the repo on sys.path.  Loaded through
+    spec_from_file_location it works in serial and then fails in the pool: the
+    module never lands in sys.modules under its own __name__, so
+    _spawn_environment cannot pin it and every worker executes THIS FILE as
+    __main__ instead, that is, re-runs the whole verification once per worker.
+    The assert is what turns that into a failure rather than a mystery.
     """
     if REPO not in sys.path:
         sys.path.insert(0, REPO)
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        import master as m
-    assert sys.modules.get("master") is m and m.__spec__ is not None, (
-        "master must be imported BY NAME with the repo on sys.path -- see "
-        "_spawn_environment in calc.py"
-    )
+        import spacemission.calc as m
+    assert sys.modules.get("spacemission.calc") is m and m.__spec__ is not None, (
+        "spacemission.calc must be imported BY NAME with the repo on sys.path "
+        "-- see _spawn_environment in it")
+    m.CONFIG.input_dir = inputs_dir()
     return m
 
 
@@ -227,7 +225,7 @@ def load_master():
 # The four cells every release in versions.md is verified on, at the caps it uses.
 # Beneficiated cells run at 150 rows because they are 6.4x raw at N = 1 and 8.1x
 # with the search on (calc v1.22.0; the ratios are
-# master.MEASURED_CELL_SECONDS'; this comment is the only place verify.py
+# calc.MEASURED_CELL_SECONDS'; this comment is the only place verify.py
 # restates them); raw at 400.
 CELLS: Dict[str, Dict[str, Any]] = {
     "raw":          dict(use_beneficiation=False, optimise_programme_scale=False,
@@ -318,7 +316,7 @@ def run_cell(m, name: str, *, workers: int = 1, **override):
     spec = dict(CELLS[name])
     spec.update(override)
 
-    C = m.CALC_CONFIG
+    C = m.CONFIG
     # 🚨  AND THE CELL IS WRITTEN SOMEWHERE THE PIPELINE DOES NOT KEEP ITS
     # ANSWER.  `build_profitability_catalog` does not only RETURN a frame, it
     # writes `<output_dir>/profitability_catalog.csv` as a side effect -- so a
@@ -464,7 +462,7 @@ def check_mass_ledger(m, frames: Dict[str, Any]) -> bool:
     CLAUDE.md states it raises KeyError if run verbatim against the CSV, which
     is what happened on v1.17.5's first attempt.
     """
-    rig = m.CALC_CONFIG.mining_hardware_kg
+    rig = m.CONFIG.mining_hardware_kg
     ok = True
     for name, df in frames.items():
         if df.empty:
@@ -660,127 +658,6 @@ def check_market_cap(m) -> bool:
     return ok
 
 
-def check_stage2(m) -> bool:
-    """Stage 2's judgement tables still produce the numbers on disk.
-
-    Added after the second release running turned up an item the five Stage 4
-    checks structurally could not see (transportation 1.12.1's propellant flag,
-    then mineral_value 1.7.1's commodity classes).  Documenting that gap twice
-    was the wrong answer; this closes it for the table half.
-
-    Two things, and neither needs the network:
-
-      RECOMPUTE.  Every row of the on-disk Stage 2 catalog, through the live
-        `annual_market_kg` and `in_space_utility`, against the values stored in
-        it.  This is the Stage 2 analogue of a four-cell hash: it is what says a
-        judgement-table edit was inert, and it is the check to re-run after
-        touching one.
-
-      COVERAGE.  Which commodities fall through a silent default.  A name with
-        no `_COMMODITY_CLASS` entry silently takes 15% of a destination's whole
-        import budget; a name with no ANNUAL_WORLD_PRODUCTION_KG entry silently
-        takes an UNLIMITED terrestrial market and can never saturate.  The
-        first is now an import-time assert in the module, so it should always
-        report zero; the second is reported because `nickel-iron` is a known,
-        measured, deliberately-unfixed instance -- see CLAUDE.md.  A count that
-        GROWS is the signal, not the count itself.
-    """
-    import pandas as pd
-
-    path = os.path.join(m.MINERAL_CONFIG.output_dir,
-                        m.MINERAL_CONFIG.catalog_filename)
-    if not os.path.exists(path):
-        # A check that cannot run never says it passed: this returned True,
-        # and the verdict read ALL CHECKS PASSED over a check 6 that read
-        # nothing.
-        print(f"  no Stage 2 catalog at {path} -- NOT CHECKED  FAIL")
-        return False
-
-    d = _frames.read_exact(path)
-    dest = str(d["delivery_destination"].iloc[0])
-    bad = []
-    for _, r in d.iterrows():
-        name = str(r["name"])
-        route = str(r["value_route"]) if pd.notna(r.get("value_route")) else None
-        if float(r["annual_market_kg"]) != m.annual_market_kg(name, dest, route):
-            bad.append((name, "annual_market_kg"))
-        if "in_space_utility" in d.columns and \
-                float(r["in_space_utility"]) != m.in_space_utility(name, dest):
-            bad.append((name, "in_space_utility"))
-    ok = not bad
-    print(f"  recompute      {len(d):3d} rows at {dest:14s} "
-          f"{'ALL IDENTICAL' if ok else str(len(bad)) + ' DIFFER: ' + str(bad[:4])}")
-
-    names = {str(r["name"]) for r in m.MINERAL_REFERENCE}
-    no_class = sorted(names - set(m._COMMODITY_CLASS))
-    no_cap = sorted(n for n in names
-                    if n not in m.ANNUAL_WORLD_PRODUCTION_KG)
-    ok &= not no_class
-    print(f"  unclassified   {len(no_class)} "
-          f"{'(would silently take 15% of a depot) ' + str(no_class) if no_class else ''}")
-    print(f"  uncapped       {len(no_cap)} take the unlimited terrestrial "
-          f"default ({m._UNLIMITED_MARKET_KG:.0e} kg/yr)")
-
-    # v1.21.2.  EVERY PHASE calc can put in a hold must resolve to a ceiling.
-    # This is the defect v1.21.1 fixed, generalised so the next one cannot
-    # happen: `asteroid_phase_table` appends the composition residual under a
-    # name Stage 2 has no row for, `markets.get` missed, and it took the
-    # infinite default -- priced, unbounded, and on 100% of bodies.  A phase
-    # with no market is not a rounding error; under `capacity_cap` it is the
-    # whole of a monotone-in-N objective.
-    #
-    # ⚠️  Tests the PHASE names, not the mineral names.  The block above checks
-    # Stage 2's own rows, and the residual is not one of them -- which is
-    # exactly how it slipped through for a release.
-    markets = m.market_table(d)
-    phase_names = set(m.FRACTION_TO_MINERAL.values()) | {m._RESIDUAL_PHASE}
-    # calc v1.24.0: and every MINERAL PHASE the installed catalog may carry,
-    # read off its own taxonomy.json.  Before this, a phase added upstream with
-    # no Stage 2 row would have passed the check written to catch exactly it.
-    phase_names |= set(getattr(m, "PHASE_GROUP", {}) or {})
-    unbounded = sorted(p for p in phase_names
-                       if m.phase_market_kg(markets, p) == float("inf"))
-    ok &= not unbounded
-    print(f"  phase ceilings {len(phase_names) - len(unbounded)}/{len(phase_names)} "
-          f"payload phases resolve to a market"
-          + (f"  *** UNBOUNDED: {unbounded} ***" if unbounded else ""))
-
-    # And every phase's market KEY must name a real market, or the pooling in
-    # `_capped_sale_value` and the knapsack caps would pool onto a key nothing
-    # bounds.  Cheap, and it is the half an alias table can get wrong.
-    keys = {m.phase_market_key(markets, p) for p in phase_names}
-    stray, split = _market_key_faults(markets, keys)
-    ok &= not stray and not split
-    if stray:
-        print(f"  phase ceilings *** alias points at no market: {stray} ***")
-    if split:
-        print(f"  phase ceilings *** one market, several ceilings: {split} ***")
-    return ok
-
-
-def _market_key_faults(markets, keys):
-    """(stray, split) for the market keys calc pools a hold's sale by.
-
-    A key is a market when a row is named for it or, since spacevalue's data
-    contract 1.19.0, when rows name it in `market_id` (`markets.ids`): the
-    in-space demand classes pool several commodities into one allowance.
-    Pooling is bounded only if every row of one market carries one ceiling,
-    because `phase_market_kg` reads the ceiling off whichever phase it is
-    asked about; `split` names a market whose rows disagree.
-    """
-    if markets is None:
-        return [], []
-    ids = getattr(markets, "ids", {}) or {}
-    pooled = set(ids.values())
-    stray = sorted(k for k in keys if k not in markets and k not in pooled)
-    ceilings: Dict[str, set] = {}
-    for name, market in ids.items():
-        if name in markets:
-            ceilings.setdefault(market, set()).add(float(markets[name]))
-    split = sorted(k for k, v in ceilings.items() if len(v) > 1)
-    return stray, split
-
-
 def check_prune(m, names: List[str],
                 already: Optional[Dict[str, Any]] = None) -> bool:
     """The pre-filter must agree with the unpruned search, column for column.
@@ -803,7 +680,7 @@ def check_prune(m, names: List[str],
         if on is None:
             on = run_cell(m, name)
         off = run_cell(m, name, prune_infeasible_combos=False)
-        m.CALC_CONFIG.prune_infeasible_combos = True
+        m.CONFIG.prune_infeasible_combos = True
         same, total, diff = column_diff(_comparable(on), _comparable(off))
         h1, h2 = cell_hash(on), cell_hash(off)
         good = (h1 == h2) and not diff
@@ -813,7 +690,7 @@ def check_prune(m, names: List[str],
         # calc v1.41.0: and the combo bound must agree with the search that
         # runs every combo.  Same comparison, the other pruner switched off.
         off = run_cell(m, name, prune_dominated_combos=False)
-        m.CALC_CONFIG.prune_dominated_combos = True
+        m.CONFIG.prune_dominated_combos = True
         same, total, diff = column_diff(_comparable(on), _comparable(off))
         h3 = cell_hash(off)
         good = (h1 == h3) and not diff
@@ -822,7 +699,7 @@ def check_prune(m, names: List[str],
               f"{'MATCH' if good else 'DIFFER ' + ','.join(diff[:4])}")
         # calc v1.42.0: and the rung bound, the same way.
         off = run_cell(m, name, prune_dominated_rungs=False)
-        m.CALC_CONFIG.prune_dominated_rungs = True
+        m.CONFIG.prune_dominated_rungs = True
         same, total, diff = column_diff(_comparable(on), _comparable(off))
         h4 = cell_hash(off)
         good = (h1 == h4) and not diff
@@ -878,7 +755,7 @@ def check_bound(m, names: List[str], report: Optional[Dict[str, Dict[str, int]]]
     The cheapest rung since the last solve is the next solve's: a nested solve
     finishes before its parent's ladder, or flies less than its parent.
     """
-    calc = sys.modules["modules.calc"]
+    calc = sys.modules["spacemission.calc"]
     # The Rust ladder (ECONOMICSPACE_RUST=1, prototype) prices a rung's tail
     # itself unless a market ceiling binds, past the `_mission_cost_tail`
     # wrapper below, so without its hook this check would audit a subset and
@@ -1072,8 +949,8 @@ def check_bound(m, names: List[str], report: Optional[Dict[str, Dict[str, int]]]
                 stats[k] = 0
             df = run_cell(m, name, prune_dominated_combos=False,
                           prune_dominated_rungs=False, **override)
-            m.CALC_CONFIG.prune_dominated_combos = True
-            m.CALC_CONFIG.prune_dominated_rungs = True
+            m.CONFIG.prune_dominated_combos = True
+            m.CONFIG.prune_dominated_rungs = True
             bad = (stats["key"] + stats["cost"] + stats["gross"]
                    + stats["payload"] + stats["flown"])
             blind = stats["rungs"] == 0 or stats["planted"] == 0
@@ -1164,7 +1041,7 @@ def check_parallel(m, names: List[str], workers: int = 8) -> bool:
 # itself and report MATCH.  Docs, harnesses and campaign scripts are NOT here:
 # they cannot move a number, and failing on them would be the cry-wolf shape
 # this repo records twice.
-MODEL_PATHS = ("modules", "master.py")
+MODEL_PATHS = ("spacemission",)
 
 
 def _provenance() -> Dict[str, Any]:
@@ -1280,7 +1157,7 @@ def cmd_baseline(args) -> int:
     and the calc version, which is what lets `check` print
     "calc 1.17.7 -> 1.17.8" rather than comparing two unnamed runs.
     """
-    m = load_master()
+    m = load_model()
     d = baseline_dir(args.tag)
     os.makedirs(d, exist_ok=True)
     index: Dict[str, Any] = {}
@@ -1297,7 +1174,7 @@ def cmd_baseline(args) -> int:
         print(f"  {name:13s} {len(df):4d} rows | {h} | "
               f"{time.perf_counter() - t0:5.1f}s")
     index["_meta"] = {"destination": DESTINATION,
-                      "calc_version": m.CALC_CONFIG.pipeline_version,
+                      "calc_version": m.CONFIG.pipeline_version,
                       # Recorded HERE rather than derived at check time: the
                       # question is what tree this was taken on, and by the
                       # time anything reads it that tree is gone.
@@ -1330,7 +1207,7 @@ def cmd_check(args) -> int:
     that cannot run must never say it passed.**
 
     Checks 2 and 3 are the slow half and are what `--skip prune parallel`
-    turns off for the ~5 minute loop; 4 to 8 need no baseline and are also
+    turns off for the ~5 minute loop; the others need no baseline and are also
     available on their own as `invariants`.
 
     The working-tree guard in `main()` runs before any of them and is not
@@ -1339,7 +1216,7 @@ def cmd_check(args) -> int:
     """
     import pandas as pd
 
-    m = load_master()
+    m = load_model()
     d = baseline_dir(args.tag)
     index: Dict[str, Any] = {}
     if os.path.isfile(os.path.join(d, "index.json")):
@@ -1359,7 +1236,7 @@ def cmd_check(args) -> int:
 
     was = index.get("_meta", {}).get("calc_version", "?")
     print(f"\n1. BIT-IDENTITY vs baseline "
-          f"(calc {was} -> {m.CALC_CONFIG.pipeline_version})")
+          f"(calc {was} -> {m.CONFIG.pipeline_version})")
     # Tracked separately from `ok` and reported beside `unchecked` below,
     # because it is the same kind of finding: not "a number moved" but "check 1
     # could not answer the question it appears to have answered".
@@ -1404,9 +1281,6 @@ def cmd_check(args) -> int:
     print("\n5. NEVER-WORSE")
     ok &= check_never_worse(m)
 
-    print("\n6. STAGE 2 TABLES")
-    ok &= check_stage2(m)
-
     # v1.21.2: check 7 used to run ONLY from `verify.py invariants`, so the
     # command every release is argued from -- this one -- never ran the market
     # ceiling invariant at all.  Nothing hid it; it was simply not in the list,
@@ -1449,15 +1323,13 @@ def cmd_check(args) -> int:
 
 
 def cmd_invariants(args) -> int:
-    """Checks 4 to 8 only -- no baseline needed, so this runs on any tree."""
-    m = load_master()
+    """Checks 4, 5, 7 and 8 -- no baseline needed, so this runs on any tree."""
+    m = load_model()
     frames = {name: run_cell(m, name) for name in args.cells}
     print("\n4. MASS LEDGER")
     ok = check_mass_ledger(m, frames)
     print("\n5. NEVER-WORSE")
     ok &= check_never_worse(m)
-    print("\n6. STAGE 2 TABLES")
-    ok &= check_stage2(m)
     print("\n7. MARKET CEILINGS (calc v1.21.0)")
     ok &= check_market_cap(m)
     print("\n8. BOUNDS (combo calc v1.41.0, rung calc v1.42.0)")
@@ -1491,7 +1363,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     # loud rather than defaulted.
     p.add_argument("--allow-dirty-baseline", action="store_true",
                    help="proceed even though the baseline was captured over a "
-                        "modified modules/ or master.py (say so only if "
+                        "modified spacemission/ (say so only if "
                         "that edit is unrelated to what you are verifying)")
     args = p.parse_args(argv)
 

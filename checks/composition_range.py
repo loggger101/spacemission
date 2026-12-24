@@ -29,8 +29,8 @@ F11's prior is biased toward bright S-types, because bodies with a measured
 class are the ones spectroscopy reached first; the spread is a lower bound on
 how far a guessed C could be from the truth, and the S weights are generous.
 
-    py campaign/composition_range.py --destination cislunar
-    py campaign/composition_range.py --destination cislunar --top 50 --out range.csv
+    py checks/composition_range.py --destination cislunar
+    py checks/composition_range.py --destination cislunar --top 50 --out range.csv
 
 Run from the repository root: Stage 4 reads `asteroid_pipeline/` relative to
 the working directory.
@@ -47,7 +47,9 @@ import pandas as pd
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
-from modules import calc  # noqa: E402
+import verify  # noqa: E402
+
+calc = verify.load_model()
 
 CLASSES = ["C-complex", "S-complex", "X-complex"]
 
@@ -172,6 +174,8 @@ def main():
     ap.add_argument("--destination", required=True,
                     help="must match the destination the installed Stage 2 table priced for")
     ap.add_argument("--top", type=int, default=25)
+    ap.add_argument("--catalog", help="the result to take the top rows from "
+                    "(default: the one in the inputs folder)")
     ap.add_argument("--out", default=None, help="write the per-class table here (CSV)")
     args = ap.parse_args()
 
@@ -186,7 +190,7 @@ def main():
     asteroids = catalogs["asteroids"]
     asteroids["designation"] = asteroids["designation"].astype(str).str.strip()
 
-    prof_path = os.path.join(config.output_dir, config.output_filename)
+    prof_path = args.catalog or os.path.join(config.input_dir, config.output_filename)
     top = pd.read_csv(prof_path, usecols=["designation"], nrows=args.top, dtype={"designation": str})
     top["rank"] = np.arange(1, len(top) + 1)
     other = commonest_other(asteroids)

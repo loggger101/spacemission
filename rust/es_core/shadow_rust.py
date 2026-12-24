@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Shadow run: every `_evaluate_combo_at_ratio` computed twice, compared.
 
-    python rust/es_core/shadow_rust.py [--set FIELD=VALUE ...] OUT_DIR ROWS [run_pipeline flags...]
+    python rust/es_core/shadow_rust.py [--set FIELD=VALUE ...] OUT_DIR ROWS [stage4 flags...]
     python rust/es_core/shadow_rust.py --expect-defect [--set ...] OUT_DIR ROWS ...
 
 Runs Stage 4 in-process (one worker; OUT_DIR must hold Stage 1-3 outputs and
@@ -41,7 +41,7 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 os.environ["ECONOMICSPACE_RUST"] = "0"
 sys.path.insert(0, REPO)
 os.chdir(REPO)
-import modules.calc as calc   # noqa: E402
+import spacemission.calc as calc   # noqa: E402
 import bitsame                # noqa: E402  (this script's folder)
 import es_core                # noqa: E402
 assert calc._ES_LOOP is None and not isinstance(calc.max_return_payload_kg, es_core.Solver)
@@ -95,7 +95,7 @@ if args and args[0] == "--expect-defect":
 # run only, to reach loop paths the defaults never take.  Applied to
 # calc.CONFIG, which the run reads; printed so the run says what it ran.
 import ast   # noqa: E402
-# run_pipeline writes these from its own flags after --set has run, so a
+# stage4 writes these from its own flags after --set has run, so a
 # --set of one would print SET and then not take effect: use the flag.
 CLI_OWNED = ("eval_row_cap", "use_beneficiation", "optimise_programme_scale",
              "delivery_destination")
@@ -104,7 +104,7 @@ while args and args[0] == "--set":
     if not hasattr(calc.CONFIG, field):
         raise SystemExit("--set: CalcConfig has no field %r" % field)
     if field in CLI_OWNED:
-        raise SystemExit("--set: %s is set by run_pipeline's own flags "
+        raise SystemExit("--set: %s is set by stage4's own flags "
                          "(--rows, --raw/--beneficiated, --search, --destination)"
                          % field)
     setattr(calc.CONFIG, field, ast.literal_eval(value))
@@ -221,12 +221,12 @@ def dual_solver(*a, **kw):
 calc.max_return_payload_kg = dual_solver
 SV_COUNTS0 = spacevalue_cargo_rs.counts()
 
-import run_pipeline           # noqa: E402
-sys.argv = ["run_pipeline.py", "--stages", "4", "--rows", rows,
+import stage4                 # noqa: E402
+sys.argv = ["stage4.py", "--stages", "4", "--rows", rows,
             "--workers", "1", "--output", out_dir] + flags
 t0 = time.perf_counter()
 try:
-    run_pipeline.main()
+    stage4.main()
 except SystemExit:
     pass
 wall = time.perf_counter() - t0

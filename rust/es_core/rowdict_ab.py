@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Stage 4's row dicts against pandas' own (calc 1.49.16).
 
-    python rust/es_core/rowdict_ab.py [--expect-defect] OUT_DIR ROWS [run_pipeline flags...]
+    python rust/es_core/rowdict_ab.py [--expect-defect] OUT_DIR ROWS [stage4 flags...]
 
 `calc._iter_row_dicts` must yield what `DataFrame.to_dict("records")` yields:
 the same keys in the same order, every cell the same type, every float the
@@ -24,8 +24,8 @@ EXPECT = "--expect-defect" in sys.argv
 sys.argv = [a for a in sys.argv if a != "--expect-defect"]
 import numpy as np            # noqa: E402
 import pandas as pd           # noqa: E402
-import modules.calc as calc   # noqa: E402
-import run_pipeline           # noqa: E402
+import spacemission.calc as calc   # noqa: E402
+import stage4                 # noqa: E402
 
 out_dir, rows, flags = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
 got = {}
@@ -42,10 +42,10 @@ def _take(catalogs, _config):
 
 
 calc.candidate_combos = _take
-sys.argv = ["run_pipeline.py", "--stages", "4", "--rows", "0", "--workers",
+sys.argv = ["stage4.py", "--stages", "4", "--rows", "0", "--workers",
             "1", "--yes", "--output", out_dir] + flags
 try:
-    run_pipeline.main()
+    stage4.main()
 except (Loaded, SystemExit):
     pass
 if "asteroids" not in got:

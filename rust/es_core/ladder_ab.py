@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Paired timing of the ladder's native capped sales (calc 1.49.2), one process.
 
-    python rust/es_core/ladder_ab.py [--helpers] OUT_DIR ROWS [run_pipeline flags...]
+    python rust/es_core/ladder_ab.py [--helpers] OUT_DIR ROWS [stage4 flags...]
 
 --helpers (calc 1.49.3, M3e) times the native programme helpers instead: the
 callback arm is a second ladder built with `native_helpers=False`, which
@@ -26,7 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, REPO)
 os.chdir(REPO)
-import modules.calc as calc   # noqa: E402
+import spacemission.calc as calc   # noqa: E402
 
 if calc._ES_LADDER is None:
     raise SystemExit("Rust mode is not on in this process")
@@ -79,12 +79,12 @@ def timed(*a, **kw):
 
 
 calc.evaluate_asteroid = timed
-import run_pipeline           # noqa: E402
+import stage4                 # noqa: E402
 out_dir, rows, flags = sys.argv[1], sys.argv[2], sys.argv[3:]
-sys.argv = ["run_pipeline.py", "--stages", "4", "--rows", rows,
+sys.argv = ["stage4.py", "--stages", "4", "--rows", rows,
             "--workers", "1", "--output", out_dir] + flags
 try:
-    run_pipeline.main()
+    stage4.main()
 except SystemExit:
     pass
 base = search[0] - extra[0] + sum(x[0] for x in d) - sum(x[1] for x in d)

@@ -21,6 +21,8 @@ REPO="$(cd "$HERE/../../.." && pwd)"
 SV="${SPACEVALUE:-$(cd "$REPO/../spacevalue" && pwd)}"
 DEST="${DEST:-cislunar}"
 OUT="$W/out"
+# check 8 reads the work folder, not whichever checkout is beside this one
+export ASTEROID_PIPELINE_OUTPUT_DIR="$OUT"
 B="$W/wheels"
 export PATH="$HOME/.cargo/bin:$PATH"
 PY="python -X utf8"
@@ -205,12 +207,12 @@ PYTHONPATH="$HERE/plants/svshim" $PY $SH "$OUT" 20 $BEN < /dev/null 2>&1 | grep 
 
 echo "== STEP guard: missing spacevalue_cargo_rs"
 python -m pip uninstall -y -q spacevalue_cargo_rs < /dev/null
-ECONOMICSPACE_RUST=1 python -c "import sys; sys.path.insert(0,'.'); import modules.calc" < /dev/null 2>&1 | tail -1; rec guard_missing_sv 1 ${PIPESTATUS[0]}
+ECONOMICSPACE_RUST=1 python -c "import sys; sys.path.insert(0,'.'); import spacemission.calc" < /dev/null 2>&1 | tail -1; rec guard_missing_sv 1 ${PIPESTATUS[0]}
 inst_sv svgood
 
 echo "== STEP plant: planted_defect (solver)"
 inst_es planted_defect
-ECONOMICSPACE_RUST=1 python -c "import sys; sys.path.insert(0,'.'); import modules.calc" < /dev/null 2>&1 | tail -1; rec guard_planted_es 1 ${PIPESTATUS[0]}
+ECONOMICSPACE_RUST=1 python -c "import sys; sys.path.insert(0,'.'); import spacemission.calc" < /dev/null 2>&1 | tail -1; rec guard_planted_es 1 ${PIPESTATUS[0]}
 $PY rust/es_core/verify_rust.py --expect-defect --capture "$W/cap_ben.pkl" "$W/cap_raw.pkl" < /dev/null 2>&1 | tail -3; rec plant_solver_replay 0 ${PIPESTATUS[0]}
 $PY $SH --expect-defect "$OUT" 40 $BEN < /dev/null 2>&1 | grep -E "^SHADOW|^OUTSIDE|^PLANT"; rec plant_solver_shadow 0 ${PIPESTATUS[0]}
 for f in planted_loop_defect planted_ladder_defect planted_memo_defect planted_knapsack_defect planted_capped_defect; do
@@ -297,7 +299,7 @@ inst_es good
 
 echo "== STEP plant: spacevalue planted_knapsack_defect"
 inst_sv svplant
-ECONOMICSPACE_RUST=1 python -c "import sys; sys.path.insert(0,'.'); import modules.calc" < /dev/null 2>&1 | tail -1; rec guard_planted_sv 1 ${PIPESTATUS[0]}
+ECONOMICSPACE_RUST=1 python -c "import sys; sys.path.insert(0,'.'); import spacemission.calc" < /dev/null 2>&1 | tail -1; rec guard_planted_sv 1 ${PIPESTATUS[0]}
 $PY $SH "$OUT" 40 $BEN < /dev/null 2>&1 | grep -E "^SHADOW|^CARGO|^VERDICT"; rec plant_sv_shadow 1 ${PIPESTATUS[0]}
 inst_sv svgood
 python -c "import es_core, spacevalue_cargo_rs; print('reinstalled good:', es_core.planted_defect(), spacevalue_cargo_rs.planted_defect())" < /dev/null

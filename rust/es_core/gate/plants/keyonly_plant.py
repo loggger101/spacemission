@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Plants for the key-only search (calc 1.49.1, M0 of RATIO_SEARCH.md).
 
-    python rust/es_core/gate/plants/keyonly_plant.py MODE OUT_DIR ROWS [run_pipeline flags...]
+    python rust/es_core/gate/plants/keyonly_plant.py MODE OUT_DIR ROWS [stage4 flags...]
 
 Runs Stage 4 in-process, one worker (OUT_DIR must hold Stage 1-3 outputs and
 is written to).  MODE is one of:
@@ -39,7 +39,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(HERE))))
 sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))   # bitsame
 os.chdir(REPO)
-import modules.calc as calc   # noqa: E402
+import spacemission.calc as calc   # noqa: E402
 import bitsame                # noqa: E402
 
 MODES = ("--winner", "--loser", "--audit", "--audit-plant")
@@ -161,11 +161,11 @@ if mode == "--audit-plant":
     calc._mission_cost_tail = planted_tail
 plant["on"] = mode != "--audit"
 
-import run_pipeline           # noqa: E402
-sys.argv = ["run_pipeline.py", "--stages", "4", "--rows", rows,
+import stage4                 # noqa: E402
+sys.argv = ["stage4.py", "--stages", "4", "--rows", rows,
             "--workers", "1", "--output", out_dir] + flags
 try:
-    run_pipeline.main()
+    stage4.main()
 except SystemExit:
     pass
 

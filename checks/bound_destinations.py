@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """verify.py check 8 at every destination, from the pinned price release on disk.
 
-    python campaign/bound_destinations.py [--rows N] [--dest NAME ...] [--cells NAME ...]
+    python checks/bound_destinations.py [--rows N] [--dest NAME ...] [--cells NAME ...]
 
 `verify.py` checks the combo and rung bounds at the one destination Stage 2
 installed, and a bound can be right there and wrong elsewhere: calc 1.49.14's
@@ -11,8 +11,8 @@ after any change to `_combo_key_bound`, `_payload_bound` or
 `_rung_gross_ceiling`.
 
 Each destination's prices are read in place, from Stage 2's cache of the
-pinned release (`asteroid_pipeline/mineral_value/<price_release>/`), by naming
-that table as Stage 4's.  Nothing Stages 1-3 installed is written, no stage
+release installed there (`<inputs>/mineral_value/<release>/`), by naming that
+table as Stage 4's.  Nothing Stages 1-3 installed is written, no stage
 runs, and the catalog keeps its one path, so `ECONOMICSPACE_CATALOG_CACHE`
 holds one copy of it: the cache is keyed by path, and a folder a destination
 would fill a disk.  Serial, a few minutes a destination.
@@ -21,6 +21,7 @@ A destination whose market binds no capped sale (earth_surface) cannot test
 the rung ceiling; that is printed, and is not a failure of the combo bound.
 """
 import argparse
+import json
 import os
 import sys
 import tempfile
@@ -30,8 +31,16 @@ REPO = os.path.dirname(HERE)
 sys.path.insert(0, REPO)
 os.chdir(REPO)
 
-import master    # noqa: E402
 import verify    # noqa: E402
+
+MODEL = verify.load_model()
+
+
+def installed_release(source: str) -> str:
+    """The price release economicspace's Stage 2 installed into `source`."""
+    path = os.path.join(source, "mineral_value_manifest.json")
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)["release_tag"]
 
 
 def price_table(source: str, release: str, dest: str) -> str:
@@ -47,12 +56,12 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--rows", type=int, default=80)
     ap.add_argument("--dest", nargs="+",
-                    default=list(sys.modules["modules.calc"].DELIVERY_ARCHITECTURES))
+                    default=list(MODEL.DELIVERY_ARCHITECTURES))
     ap.add_argument("--cells", nargs="+", default=list(verify.CELLS))
-    ap.add_argument("--input", default=master.CALC_CONFIG.input_dir,
+    ap.add_argument("--input", default=MODEL.CONFIG.input_dir,
                     help="the folder Stages 1-3 installed into")
     a = ap.parse_args()
-    release = master.MINERAL_CONFIG.price_release
+    release = installed_release(a.input)
     bad = []
     tables = {d: price_table(a.input, release, d) for d in a.dest}
     with tempfile.TemporaryDirectory() as tmp:
@@ -61,7 +70,7 @@ def main() -> int:
             print("\n%s, %d rows" % (dest, a.rows), flush=True)
             verify.DESTINATION = dest
             report = {}
-            verify.check_bound(master, a.cells, report, eval_row_cap=a.rows,
+            verify.check_bound(MODEL, a.cells, report, eval_row_cap=a.rows,
                                input_dir=a.input, mineral_catalog_file=tables[dest])
             for cell in a.cells:
                 r = report.get(cell)

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Paired timing of the key-only search (calc 1.49.1), one process.
 
-    python rust/es_core/keyonly_ab.py [--switch NAME] OUT_DIR ROWS [run_pipeline flags...]
+    python rust/es_core/keyonly_ab.py [--switch NAME] OUT_DIR ROWS [stage4 flags...]
 
 `--switch NAME` (calc 1.49.6) pairs on another of calc's boolean switches
 instead (`_NATIVE_BOUND`, `_NATIVE_PREFILTER`, `_NATIVE_SEARCH`, ...): off
@@ -32,7 +32,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, REPO)
 os.chdir(REPO)
-import modules.calc as calc   # noqa: E402
+import spacemission.calc as calc   # noqa: E402
 import bitsame                # noqa: E402  (this script's folder)
 
 SWITCH = "_KEY_ONLY_SEARCH"
@@ -73,12 +73,12 @@ def ab(*a, **kw):
 
 
 calc.evaluate_asteroid = ab
-import run_pipeline           # noqa: E402
+import stage4                 # noqa: E402
 out_dir, rows, flags = sys.argv[1], sys.argv[2], sys.argv[3:]
-sys.argv = ["run_pipeline.py", "--stages", "4", "--rows", rows,
+sys.argv = ["stage4.py", "--stages", "4", "--rows", rows,
             "--workers", "1", "--output", out_dir] + flags
 try:
-    run_pipeline.main()
+    stage4.main()
 except SystemExit:
     pass
 

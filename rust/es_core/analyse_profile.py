@@ -23,7 +23,7 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CALC = os.path.join(os.path.dirname(os.path.dirname(HERE)), "modules", "calc.py")
+CALC = os.path.join(os.path.dirname(os.path.dirname(HERE)), "spacemission", "calc.py")
 EVAL = "_evaluate_combo_at_ratio"
 
 src = open(CALC, encoding="utf-8").read().splitlines()

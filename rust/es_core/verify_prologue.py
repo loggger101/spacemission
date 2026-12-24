@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """M2 of RATIO_SEARCH.md: Rust's `_mission_cost_prologue` against Python's.
 
-    python rust/es_core/verify_prologue.py --capture PKL OUT_DIR ROWS [--set F=V ...] [run_pipeline flags...]
+    python rust/es_core/verify_prologue.py --capture PKL OUT_DIR ROWS [--set F=V ...] [stage4 flags...]
     python rust/es_core/verify_prologue.py --replay PKL [PKL ...] [--expect-defect]
     python rust/es_core/verify_prologue.py --fuzz PKL [PKL ...] [--n N]
 
@@ -37,7 +37,7 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, REPO)
 os.chdir(REPO)
 os.environ["ECONOMICSPACE_RUST"] = "0"
-import modules.calc as calc   # noqa: E402
+import spacemission.calc as calc   # noqa: E402
 import bitsame                # noqa: E402
 import es_core                # noqa: E402
 
@@ -131,11 +131,11 @@ def capture(argv):
         return res
 
     calc._mission_cost_prologue = wrapped
-    import run_pipeline
-    sys.argv = ["run_pipeline.py", "--stages", "4", "--rows", rows,
+    import stage4
+    sys.argv = ["stage4.py", "--stages", "4", "--rows", rows,
                 "--workers", "1", "--output", out_dir] + rest
     try:
-        run_pipeline.main()
+        stage4.main()
     except SystemExit:
         pass
     with open(pkl, "wb") as fh:

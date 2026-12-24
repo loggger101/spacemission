@@ -3,7 +3,7 @@
 boundary of `_evaluate_combo_at_ratio`, captured without editing calc.
 
     python rust/es_core/capture_sections.py --sections
-    python rust/es_core/capture_sections.py --capture GZ OUT_DIR ROWS [--set F=V ...] [run_pipeline flags...]
+    python rust/es_core/capture_sections.py --capture GZ OUT_DIR ROWS [--set F=V ...] [stage4 flags...]
     python rust/es_core/capture_sections.py --check GZ
 
 --sections prints the boundaries and each section's live-in set, derived
@@ -41,7 +41,7 @@ sys.path.insert(0, REPO)
 os.chdir(REPO)
 os.environ["ECONOMICSPACE_RUST"] = "0"
 import numpy as np            # noqa: E402
-import modules.calc as calc   # noqa: E402
+import spacemission.calc as calc   # noqa: E402
 
 FN = calc._evaluate_combo_at_ratio
 CODE = FN.__code__
@@ -217,12 +217,12 @@ def capture(argv):
                                         if k not in ("hold_refining", "cargo_water", "cargo")}
             return (0,)
     calc._ES_LOOP = Recorder()
-    import run_pipeline
-    sys.argv = ["run_pipeline.py", "--stages", "4", "--rows", rows,
+    import stage4
+    sys.argv = ["stage4.py", "--stages", "4", "--rows", rows,
                 "--workers", "1", "--output", out_dir] + rest
     t0 = time.perf_counter()
     try:
-        run_pipeline.main()
+        stage4.main()
     except SystemExit:
         pass
     dt = time.perf_counter() - t0

@@ -50,8 +50,8 @@ def counts(rust: str, plant: str) -> dict:
     os.chdir(REPO)
     os.environ["ECONOMICSPACE_RUST"] = "1" if rust == "full" else "0"
     import verify  # noqa: E402
-    m = verify.load_master()
-    calc = sys.modules["modules.calc"]
+    m = verify.load_model()
+    calc = sys.modules["spacemission.calc"]
     if rust == "ladder":
         import es_core
         calc._ES_LADDER = es_core.ProgrammeLadder()

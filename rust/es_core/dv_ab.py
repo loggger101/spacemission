@@ -24,7 +24,7 @@ os.environ["ECONOMICSPACE_RUST"] = "0"      # attached below, planted or not
 import dataclasses                          # noqa: E402
 import es_core                              # noqa: E402
 import pandas as pd                         # noqa: E402
-import modules.calc as calc                 # noqa: E402
+import spacemission.calc as calc                 # noqa: E402
 
 calc._ES_CORE = es_core
 if es_core.planted_defect() != EXPECT:

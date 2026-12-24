@@ -1,7 +1,7 @@
 """Hold `ECONOMICSPACE_CATALOG_CACHE` to what `pd.read_csv` returns (master v1.99.9).
 
-    py campaign/catalog_cache_check.py                    # synthetic catalog, every path
-    py campaign/catalog_cache_check.py --catalog PATH     # and the real one, hit against parse
+    py checks/catalog_cache_check.py                    # synthetic catalog, every path
+    py checks/catalog_cache_check.py --catalog PATH     # and the real one, hit against parse
 
 Stage 4 reads the asteroid catalog through `calc._read_catalog_csv`, which,
 with the variable set, serves a pickle of the frame `read_csv` parsed.  This
@@ -33,7 +33,7 @@ sys.path.insert(0, ROOT)
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
-from modules import calc  # noqa: E402
+from spacemission import calc  # noqa: E402
 
 ENV = calc._CATALOG_CACHE_ENV
 
