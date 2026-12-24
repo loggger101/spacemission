@@ -65,13 +65,10 @@ Pipeline flow:
 # ─────────────────────────────────────────────────────────────────────────────
 # INSTALLATION
 # ─────────────────────────────────────────────────────────────────────────────
-try:
-    from . import _runtime
-except ImportError:                 # run as a script: modules/ is on sys.path
-    import _runtime
+from . import __version__ as _engine_version
+from . import _runtime
 
-_REQUIRED_PKGS = ["pandas", "numpy", "spacevalue"]
-_runtime.install(_REQUIRED_PKGS)
+_runtime.require()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1948,9 +1945,10 @@ def _parse_minerals_column(col: pd.Series) -> pd.Series:
 # (1.1.0) and `minerals` (1.7.1) could never match and the check fired on every
 # run.
 #
-# The owning module is looked up in `sys.modules` rather than imported: under
-# `master.py` all four are already imported, and a standalone `calc.py` has
-# none of them, so its comparisons are skipped.  See `stamp_check`.
+# The owning module is asked of the application (`_runtime.owner`), never
+# imported: under economicspace all three are already loaded, and an engine
+# run on its own has none of them, so its comparisons are skipped.  See
+# `stamp_check`.
 _CATALOG_PROVENANCE: Dict[str, Tuple[int, str]] = {
     "asteroids":   (1, "catalog"),
     "minerals":    (2, "mineral_value"),
@@ -2394,8 +2392,7 @@ def stamp_check(catalogs: Dict[str, pd.DataFrame]) -> bool:
             unknown.append(key)           # load_all_catalogs' assert should
             continue                      # have caught this; say so anyway
         stage, owner = provenance
-        module = (sys.modules.get(f"{__package__}.{owner}")
-                  if __package__ else None)
+        module = _runtime.owner(owner)
         live = getattr(getattr(module, "CONFIG", None), "pipeline_version", None)
         if not live:
             continue                      # standalone run: nothing to compare
@@ -12301,12 +12298,15 @@ def write_result_manifest(csv_path: str, df: pd.DataFrame) -> str:
     with open(csv_path, "rb") as fh:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             h.update(chunk)
-    src = _runtime.source_commit()
+    engine = _runtime.source()
+    src = _runtime.application_commit() or engine
     manifest = {
         "pipeline_version": str(df["pipeline_version"].iloc[0]),
         "catalog_date": str(df["catalog_date"].iloc[0]),
         "git_commit": src["commit"],
         "git_dirty": src["dirty"],
+        "engine_version": _engine_version,
+        "engine_commit": engine["commit"],
         "file": {"name": os.path.basename(csv_path), "rows": int(len(df)),
                  "sha256": h.hexdigest()},
     }
@@ -12664,14 +12664,15 @@ print("    lookup_asteroid(catalog, 'Bennu')")
 # ─────────────────────────────────────────────────────────────────────────────
 # RUN & PREVIEW
 # ─────────────────────────────────────────────────────────────────────────────
-if __name__ == "__main__":
-    catalog = build_profitability_catalog(CONFIG)
+def preview(config: CalcConfig = CONFIG) -> pd.DataFrame:
+    """Build the catalog and print what won, by body, class and vehicle."""
+    catalog = build_profitability_catalog(config)
 
     if not catalog.empty:
 
         # ── Top-N preview ────────────────────────────────────────────────────────
         print(f"\n{'='*95}")
-        print(f"    TOP {CONFIG.top_n_preview} MOST PROFITABLE ASTEROIDS")
+        print(f"    TOP {config.top_n_preview} MOST PROFITABLE ASTEROIDS")
         print(f"{'='*95}")
         preview_cols = [
             "designation", "name", "spectral_type", "comp_group",
@@ -12680,7 +12681,7 @@ if __name__ == "__main__":
             "vehicle", "propellant",
         ]
         show = [c for c in preview_cols if c in catalog.columns]
-        print(catalog[show].head(CONFIG.top_n_preview).to_string(index=False))
+        print(catalog[show].head(config.top_n_preview).to_string(index=False))
 
         # ── Summary by composition group ─────────────────────────────────────────
         print(f"\n{'='*95}")
@@ -12728,3 +12729,4 @@ if __name__ == "__main__":
                 bar = "█" * max(1, int(val / bar_scale))
                 cat = col.replace("_cost_usd", "").replace("_", " ")
                 print(f"  {cat:25s} {bar:<52s}  ${val:>15,.0f}")
+    return catalog

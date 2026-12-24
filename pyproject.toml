@@ -1,0 +1,40 @@
+[build-system]
+# 77 is the first setuptools that reads PEP 639's `license = "MIT"` string.
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spacemission"
+dynamic = ["version"]
+description = "The best mission to each asteroid: vehicle, propellant, route, power, ore grade and fleet size searched per body, sized by the rocket equation and priced end to end."
+readme = "README.md"
+# 3.12, as spacevalue: Python 3.12 made sum() over floats compensated, and
+# the model and its Rust are held to that answer bit for bit.
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+
+# What a hold is worth is spacevalue's.  It is not on PyPI, so it is pinned to
+# a TAGGED git ref: another release of it is another model.
+dependencies = [
+    "numpy",
+    "pandas",
+    "spacevalue @ git+https://github.com/loggger101/spacevalue@v0.9.2",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7.0", "samebytes @ git+https://github.com/loggger101/samebytes@v0.5.0"]
+
+[project.urls]
+Repository = "https://github.com/loggger101/spacemission"
+Changelog = "https://github.com/loggger101/spacemission/blob/main/CHANGELOG.md"
+economicspace = "https://github.com/loggger101/economicspace"
+
+[tool.setuptools]
+packages = ["spacemission"]
+
+[tool.setuptools.dynamic]
+version = { attr = "spacemission.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
