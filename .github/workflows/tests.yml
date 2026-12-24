@@ -68,8 +68,10 @@ jobs:
       - name: The consumer contract, asked of the wheel
         working-directory: ${{ runner.temp }}
         run: |
-          python -c "import spacemission.calc as c, sys; assert 'site-packages' in c.__file__, c.__file__"
-          python -m pytest -q -p no:cacheprovider --import-mode=importlib "$GITHUB_WORKSPACE/tests/test_consumer_contract.py"
+          # The test file alone: beside its conftest.py it would read the checkout.
+          cp "$GITHUB_WORKSPACE/tests/test_consumer_contract.py" .
+          python -c "import spacemission.calc as c; assert 'site-packages' in c.__file__, c.__file__"
+          python -m pytest -q -p no:cacheprovider test_consumer_contract.py
 
   # .githooks/ holds samebytes' stat-cache hook.  Drift, CRLF or a lost
   # executable bit each make a copy silently useless after a checkout.

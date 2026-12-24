@@ -35,6 +35,9 @@ number, column or default changed.
 - `verify.py` keeps its check numbers. Check 6 recomputes a Stage 2 table, so
   it stayed in economicspace as `verify_stage2.py`.
 - A result's manifest names the engine's commit as well as the application's.
+- An `es_core` that pip built from another commit than the model's is not used,
+  and the message names both. Until now only its interface was compared, so a
+  build left behind by an earlier release could have run without a word.
 - `rust/es_core/bitsame.py`, the rule every comparison of Rust with Python
   uses, is stricter. It took `{1: x}` for `{1.0: x}`, `{0.0: x}` for
   `{-0.0: x}`, `{1}` for `{1.0}` and a date for another with the same count in

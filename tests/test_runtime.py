@@ -82,6 +82,53 @@ def test_a_spacevalue_from_another_revision_is_refused(runtime, monkeypatch):
     assert "main" in str(refused.value) and runtime.SPACEVALUE_TAG in str(refused.value)
 
 
+def _installed(runtime, monkeypatch, **commits):
+    """pip's records say each package was installed from this (tag, commit)."""
+    monkeypatch.setattr(runtime, "_checkout", lambda: None)
+    monkeypatch.setattr(runtime, "_pip_record", lambda name: (
+        {"vcs_info": dict(zip(("requested_revision", "commit_id"), commits[name]))}
+        if name in commits else {}))
+
+
+@pytest.mark.parametrize("engine, crate, named", [
+    (("v0.2.0", "b" * 40), ("v0.1.0", "a" * 40), ["v0.1.0", "v0.2.0"]),
+    (("v0.1.0", "a" * 40), ("main", "b" * 40), ["main", "v0.1.0"]),
+    (("v0.2.0", "a" * 40), ("v0.1.0", "a" * 40), None),
+])
+def test_a_crate_from_another_commit_is_named(runtime, monkeypatch, engine, crate, named):
+    _installed(runtime, monkeypatch, spacemission=engine, es_core=crate)
+    said = runtime.another_commit("es_core")
+    assert (said is None) if named is None else all(tag in said for tag in named)
+
+
+def test_a_crate_nobody_can_compare_is_left_alone(runtime, monkeypatch):
+    """A wheel built here, and a model run from its checkout."""
+    _installed(runtime, monkeypatch, spacemission=("v0.2.0", "b" * 40))
+    assert runtime.another_commit("es_core") is None
+    _installed(runtime, monkeypatch, es_core=("v0.1.0", "a" * 40))
+    assert runtime.another_commit("es_core") is None
+    _installed(runtime, monkeypatch, spacemission=("v0.2.0", "b" * 40),
+               es_core=("v0.1.0", "a" * 40))
+    monkeypatch.setattr(runtime, "_checkout", lambda: HERE)
+    assert runtime.another_commit("es_core") is None
+
+
+def test_a_stale_es_core_is_not_used(runtime, monkeypatch):
+    """Its interface can still match: only its commit says it is another model's."""
+    import spacemission.calc as calc
+    _installed(runtime, monkeypatch, spacemission=("v0.2.0", "b" * 40),
+               es_core=("v0.1.0", "a" * 40))
+    monkeypatch.setitem(sys.modules, "es_core",
+                        types.SimpleNamespace(planted_defect=lambda: False))
+    monkeypatch.setenv("ECONOMICSPACE_RUST", "auto")
+    crate, _, status = calc._load_rust()
+    assert crate is None
+    assert "v0.1.0" in status and "v0.2.0" in status and "--force-reinstall" in status
+    monkeypatch.setenv("ECONOMICSPACE_RUST", "1")
+    with pytest.raises(RuntimeError, match="v0.1.0.*v0.2.0"):
+        calc._load_rust()
+
+
 def test_a_worker_prints_nothing():
     """A pool would otherwise replay the banners into the run's log once each."""
     code, said, err = child("import spacemission.calc; print('here')",

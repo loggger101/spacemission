@@ -7,6 +7,7 @@
     require()            refuses a spacevalue that is not the pinned one
     register()           an application names its Stage 1 to 3 modules and its commit
     source()             the commit this engine was installed or checked out from
+    another_commit()     an es_core left behind by an earlier spacemission
 
 The first three happen when this file is imported, which `calc` does before
 anything else.  Standard library only.  Nothing here installs a package: pip
@@ -103,14 +104,36 @@ def _pip_record(name):
         return {}
 
 
+def _checkout():
+    """The checkout this engine runs from, or None for an installed copy."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return root if os.path.exists(os.path.join(root, ".git")) else None
+
+
+def another_commit(name):
+    """How `name`, built from this repository too, is another commit's: a
+    phrase naming both, or None.
+
+    Installing a new spacemission leaves es_core as it was, and a build from
+    another tag can have the interface this one expects.  Only two installs
+    from git can be compared; a wheel built by hand, and a checkout, cannot.
+    """
+    ours, theirs = (_pip_record(n).get("vcs_info", {}) for n in ("spacemission", name))
+    commits = [r.get("commit_id") for r in (ours, theirs)]
+    if _checkout() or None in commits or commits[0] == commits[1]:
+        return None
+    ours, theirs = (r.get("requested_revision") or r["commit_id"][:7] for r in (ours, theirs))
+    return "the installed %s was built from %s and spacemission is %s" % (name, theirs, ours)
+
+
 def source():
     """{"commit", "dirty"} of this engine; None values when nothing records it.
 
-    A checkout answers from git.  An installed copy cannot be edited without
-    pip knowing nothing of it, so it answers with the commit pip installed.
+    A checkout answers from git, an installed copy with the commit pip
+    installed it from; nothing here looks for an edit to an installed file.
     """
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    if not os.path.exists(os.path.join(root, ".git")):
+    root = _checkout()
+    if root is None:
         commit = _pip_record("spacemission").get("vcs_info", {}).get("commit_id")
         return {"commit": commit, "dirty": None}
 

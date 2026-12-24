@@ -5345,6 +5345,9 @@ def _load_rust():
         raise RuntimeError(
             "es_core was built with a planted_* feature (a deliberate defect "
             "for the gate); rebuild it without any planted_* feature")
+    stale = _runtime.another_commit("es_core")
+    if stale:
+        return unavailable(stale + "; rebuild it with --force-reinstall")
     try:
         import spacevalue_cargo_rs  # noqa: PLC0415
     except ImportError:

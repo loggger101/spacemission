@@ -106,9 +106,12 @@ Rust; the names of the environment variables stayed when the code moved.
 
 Almost every release is argued from **bit-identity**: the claim is not "the
 numbers look right", it is "these are the same floats, and here is the hash".
-`verify.py` is those checks. Take a baseline on a clean tree **before** editing:
+`verify.py` is those checks. It needs a checkout, installed with what the
+checks use, and the catalogs in `asteroid_pipeline/` as any run does. Take a
+baseline on a clean tree **before** editing:
 
 ```bash
+pip install -e ".[test]"
 python verify.py baseline --tag before
 ```
 
