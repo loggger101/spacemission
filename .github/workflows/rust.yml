@@ -165,6 +165,7 @@ jobs:
           "$W/venv/bin/python" run_pipeline.py --stages 4 --destination cislunar --raw --search --rows 300 --yes
           code=0
           ECONOMICSPACE_DIR="$PWD" "$W/venv/bin/python" "$W/spacesheet/verification_sheet.py" --check || code=$?
+          if [ "$code" -eq 3 ]; then echo "::warning::spacesheet has not been checked at this calc release; raise its DERIVES_CALC"; fi
           [ "$code" -eq 0 ] || [ "$code" -eq 3 ]
 
       # A clean line is trusted only once the same check, on this host, has

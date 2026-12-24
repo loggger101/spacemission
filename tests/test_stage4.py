@@ -1,5 +1,6 @@
 """stage4.py: its flags, what it refuses, and that a harness's command line still works."""
 import dataclasses
+import os
 
 import pandas as pd
 import pytest
@@ -106,6 +107,14 @@ def test_an_economicspace_checkouts_live_folder_is_never_written(desk, tmp_path,
                         "--output", str(live / inside)])
     assert code == 2 and not ran
     assert str(live) in capsys.readouterr().out
+
+
+@pytest.mark.skipif(os.path.normcase("A") == "A", reason="here these are two folders")
+def test_the_live_folder_by_another_case_is_the_live_folder(tmp_path):
+    """Windows opens the same folder whatever the case it is typed in."""
+    (tmp_path / "master.py").write_text("")
+    typed = str(tmp_path / "Asteroid_Pipeline")
+    assert stage4.live_folder(typed) == typed
 
 
 def test_another_destinations_prices_are_refused_naming_both(desk, capsys):

@@ -105,7 +105,8 @@ def live_folder(path):
     """The economicspace checkout's `asteroid_pipeline` that `path` is in, or None."""
     while True:
         parent, name = os.path.split(path)
-        if name == "asteroid_pipeline" and os.path.exists(os.path.join(parent, "master.py")):
+        if (os.path.normcase(name) == "asteroid_pipeline"
+                and os.path.exists(os.path.join(parent, "master.py"))):
             return path
         if parent == path:
             return None
