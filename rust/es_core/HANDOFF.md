@@ -1,5 +1,9 @@
 # Handoff: the Rust prototype, from here to a merge
 
+**History.** Everything below happened in economicspace, merged there on
+2026-11-18, and names files where they were then. What is current is
+[README.md](README.md).
+
 Written 2026-11-16 on host `fartbutt` (user `Loggg`) for an agent continuing
 on `DESKTOP-PJS73RO` (user `Owner`) with no access to the conversation that
 built this.  Read this file, then [README.md](README.md) (what the port is,

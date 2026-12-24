@@ -1,4 +1,9 @@
-# es_core: opt-in Rust for Stage 4 (prototype)
+# es_core: Rust for Stage 4
+
+It was written in economicspace, where the model lived until December 2026. A
+"master vX" below is a release of that repository, and its
+[versions.md](https://github.com/loggger101/economicspace/blob/main/versions.md)
+has the note.
 
 **Status:** the default wherever it is installed, since master v1.87.0
 (opt-in from v1.77.0). It answers bit-identically to the Python and is
@@ -249,7 +254,7 @@ price a change").
 ### At full scale: the calc 1.48.0 campaign
 
 Every cell of the 32-cell campaign ([versions.md, master
-v1.88.0](../../versions.md#master-v1880)) counted its Rust calls. One sizing
+v1.88.0](https://github.com/loggger101/economicspace/blob/main/versions.md#master-v1880)) counted its Rust calls. One sizing
 loop runs per candidate mission, so a cell's core time (`stage4_s x
 avg_cores`, from the run's `status.json`) over its loop count is its cost per
 candidate. Ranges are across the eight destinations; nothing here is a
@@ -445,12 +450,12 @@ The planted copies, which only the gate uses:
 The gate also runs spacevalue's own tests, so it needs `pip install pytest`, which
 no requirements file installs.
 
-es_core links spacevalue's `cargo_core` by git at the tag `requirements.txt`
+es_core links spacevalue's `cargo_core` by git at the tag `pyproject.toml`
 pins spacevalue to (`Cargo.toml`; `Cargo.lock` holds its commit). Rust mode
 also needs spacevalue's Python extension; both install with
 `pip install -r requirements-rust.txt` (CARGO_TARGET_DIR outside OneDrive).
 The gate builds the binding and its planted copy from a spacevalue checkout
-next to economicspace, which must be at that tag (`sv_checkout_at_pin`).
+next to this one, which must be at that tag (`sv_checkout_at_pin`).
 
 ## The gate (all of it must pass, and the plants must be caught)
 
@@ -458,7 +463,8 @@ next to economicspace, which must be at that tag (`sv_checkout_at_pin`).
 planted wheels, runs every row below, and swaps the builds in and out. It
 ends with a summary of each step's exit code against what it must be.
 `gate/make_workdir.sh WORKDIR` prepares the work directory (a copy of Stage
-1-3's outputs and the two captures). The plants that are not cargo features
+1-3's outputs, from the economicspace checkout beside this one, and the two
+captures). The plants that are not cargo features
 live in `gate/plants/`. [HANDOFF.md](HANDOFF.md) says how to run it on
 another host.
 

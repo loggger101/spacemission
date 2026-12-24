@@ -1,0 +1,101 @@
+# -*- coding: utf-8 -*-
+"""check_docs.py passes on this checkout and finds a mistake planted for each check."""
+import os
+import shutil
+
+import pytest
+
+import check_docs
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# check, file, the text there now (first occurrence), what a mistake would say
+PLANTS = [
+    ("links", "README.md", "(MODEL.md)", "(MODLE.md)"),
+    ("links", "README.md", "(#installing-it)", "(#instaling-it)"),
+    ("structure", "MODEL.md", "\n## ", "\n#### "),
+    ("dashes", "README.md", "three tables it reads,", "three tables it reads \u2014 "),
+    ("dashes", "spacemission/calc.py", "# The proof is", "# The proof \u2013 is"),
+    ("docstrings", "stage4.py", '    """The command line, from the two tables above."""\n', ""),
+    ("ascii", "stage4.py", "is a long run.", "is a long run\u2026"),
+    ("pairs", "CLAUDE.md", "## The package and who runs it",
+     "The default cell went 11.29% better, 16.3739x to 13.2109x.\n\n## The package and who runs it"),
+    ("help", "spacemission/calc.py", "    contingency_fraction:",
+     "\n    contingency_fraction:"),
+    ("stamps", "README.md", "now `1.50.0`", "now `1.49.0`"),
+    ("stamps", "README.md", "spacemission@v0.1.0", "spacemission@v0.0.9"),
+    ("stamps", "CLAUDE.md", "calc `1.50.0`", "calc `1.49.0`"),
+    ("stamps", "CLAUDE.md", "spacemission `0.1.0`", "spacemission `0.0.9`"),
+    ("stamps", "CHANGELOG.md", "## 0.1.0 - ", "## 0.0.9 - "),
+    ("stamps", "pyproject.toml", 'dynamic = ["version"]', 'version = "0.1.0"'),
+    ("pins", "pyproject.toml", "spacevalue@v0.9.2", "spacevalue@v0.9.1"),
+    ("pins", "requirements-rust.txt", "spacevalue@v0.9.2", "spacevalue@v0.9.1"),
+    ("pins", "rust/es_core/Cargo.toml", 'tag = "v0.9.2"', 'tag = "v0.9.1"'),
+    ("pins", "rust/es_core/Cargo.toml", 'git = "https://github.com/loggger101/spacevalue"',
+     'path = "../../../spacevalue/rust/cargo_core"'),
+    ("pins", "rust/es_core/Cargo.lock", "?tag=v0.9.2#", "?tag=v0.9.1#"),
+    ("pins", "spacemission/_runtime.py", 'SPACEVALUE_TAG = "v0.9.2"',
+     'SPACEVALUE_TAG = "v0.9.1"'),
+    ("pins", "requirements-verify.txt", "samebytes@v0.5.0", "samebytes@v0.4.0"),
+    ("counts", "MODEL.md", "### Launch vehicles", "### Rockets"),
+    ("counts", "spacemission/calc.py", "21 propellants' worth", "20 propellants' worth"),
+    ("destinations", "MODEL.md", "| `geo`", "| `geostationary`"),
+    ("scope", "verify.py", "# 4, 5, 7, 8 only; needs", "# 4, 5, 6, 7, 8 only; needs"),
+    ("scope", "verify.py", "    4. mass ledger", "    9. mass ledger"),
+    ("scope", "README.md", "| 5 | never-worse", "| 6 | never-worse"),
+    ("anchors", "MODEL.md", "\n## Programme scale", "\n## Scale of a programme"),
+]
+
+
+@pytest.fixture
+def copy(tmp_path):
+    """The files the checks read, in a folder a mistake can be planted in."""
+    for name in check_docs.FILES:
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(os.path.join(REPO, name), target)
+    return tmp_path
+
+
+@pytest.mark.parametrize("name", sorted(check_docs.CHECKS))
+def test_a_copy_passes_before_anything_is_planted(copy, name):
+    findings, checked = check_docs.CHECKS[name](str(copy))
+    assert findings == [] and checked > 0
+
+
+@pytest.mark.parametrize("name, file, now, wrong", PLANTS)
+def test_a_planted_mistake_is_found(copy, name, file, now, wrong):
+    path = copy / file
+    text = path.read_text(encoding="utf-8")
+    assert now in text, "the plant's anchor is gone from %s: %r" % (file, now)
+    path.write_text(text.replace(now, wrong, 1), encoding="utf-8", newline="\n")
+    findings, _ = check_docs.CHECKS[name](str(copy))
+    assert findings, "%s did not notice %r" % (name, wrong)
+
+
+def test_every_check_has_a_plant():
+    assert {plant[0] for plant in PLANTS} == set(check_docs.CHECKS)
+
+
+@pytest.mark.parametrize("name", check_docs.FILES)
+def test_a_missing_file_is_a_finding(copy, name):
+    os.remove(copy / name)
+    assert any(check(str(copy))[0] for check in check_docs.CHECKS.values())
+
+
+def test_every_number_in_the_destination_table_is_held(copy):
+    """One digit off in any price, share, ratio or burn is found."""
+    text = (copy / "MODEL.md").read_text(encoding="utf-8")
+    start = text.index(check_docs.DESTINATION_HEADER)
+    end = text.index("\n\n", start)
+    rows = text[start:end].split("\n")[2:]
+    tried = 0
+    for row in rows:
+        for number in ["".join(found) for found in check_docs.HELD.findall(row)]:
+            wrong = number[:-1] + str((int(number[-1]) + 1) % 10)
+            planted = text[:start] + text[start:end].replace(
+                row, row.replace(number, wrong, 1)) + text[end:]
+            (copy / "MODEL.md").write_text(planted, encoding="utf-8", newline="\n")
+            assert check_docs.CHECKS["destinations"](str(copy))[0], (row, number)
+            tried += 1
+    assert tried > 20

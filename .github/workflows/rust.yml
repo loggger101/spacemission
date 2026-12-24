@@ -1,11 +1,11 @@
 # es_core on Linux: builds it, and holds it to calc's Python on the same host.
 #
-# WHY THIS EXISTS.  Stage 4 runs from Rust by default wherever es_core is
-# installed, and until this workflow nothing outside the reference host (the
-# Windows UCRT) had ever compiled it or compared it with the Python it ports.
-# verify.yml cannot see it: `import master` falls back to Python when es_core
-# is absent, which on a runner it always was.  The campaign host is meant to
-# move to aarch64 Linux (SPARK_SETUP.md), so both Linux architectures run.
+# WHY THIS EXISTS.  The model runs from Rust by default wherever es_core is
+# installed, and the reference host is Windows, so this is the only place it is
+# compiled and compared with the Python it ports anywhere else.  tests.yml
+# cannot see it: without es_core the model falls back to Python.  Both Linux
+# architectures run because the full catalogs may move to an arm64 host
+# (economicspace's SPARK_SETUP.md).
 #
 # WHAT A PASS MEANS.  Python and Rust agree bit for bit ON THIS HOST: every
 # comparison here runs both sides in one process or one session.  It says
@@ -15,30 +15,35 @@
 # plants, the captures) stays a local discipline; this runs the part of it
 # that needs no capture and the shadow on a small sample.
 #
-# Stages 1-3 run here into a scratch directory: a runner has no baselines for
-# them to invalidate, and each builds from its pin (catalog release, price
-# release, fuel snapshot), so the inputs are the ones a local run installs.
+# THE TABLES ARE economicspace's.  It is cloned here and runs its Stages 1 to 3
+# from their pins, with this commit as its Stage 4, so the last step also shows
+# that the application accepts what a release of this branch would give it.  A
+# branch there with this one's name is used if it exists, else its main;
+# `economicspace` in a hand-started run names another.
 name: rust
 
 on:
   push:
     branches: [main]
     paths:
-      - 'modules/**'
+      - 'spacemission/**'
       - 'rust/**'
-      - 'master.py'
-      - 'run_pipeline.py'
       - 'requirements*.txt'
+      - 'pyproject.toml'
       - '.github/workflows/rust.yml'
   pull_request:
     paths:
-      - 'modules/**'
+      - 'spacemission/**'
       - 'rust/**'
-      - 'master.py'
-      - 'run_pipeline.py'
       - 'requirements*.txt'
+      - 'pyproject.toml'
       - '.github/workflows/rust.yml'
   workflow_dispatch:
+    inputs:
+      economicspace:
+        description: "Branch of economicspace to take the tables from"
+        required: false
+        default: ""
 
 concurrency:
   group: rust-${{ github.ref }}
@@ -55,13 +60,14 @@ jobs:
     env:
       PYTHONIOENCODING: utf-8
       W: ${{ github.workspace }}/../es_work
+      BRANCH: ${{ inputs.economicspace || github.head_ref || github.ref_name }}
     steps:
-      - name: Check out economicspace
-        uses: actions/checkout@v4
+      - name: Check out spacemission
+        uses: actions/checkout@v7
 
-      # The minor verify.yml uses, for the reason it gives there.
+      # The minor tests.yml uses, for the reason it gives there.
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.14'
 
@@ -74,13 +80,13 @@ jobs:
       - name: Install dependencies and build es_core
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements-lock.txt -r requirements.txt -r requirements-verify.txt
+          python -m pip install -r requirements-lock.txt -e ".[test]"
           python -m pip install maturin==1.9.6
           python -m pip install -r requirements-rust.txt
 
       - name: es_core is the build calc uses
         run: |
-          ECONOMICSPACE_RUST=1 python -c "import sys; sys.path.insert(0, '.'); import modules.calc as c; import es_core; print(c._RUST_STATUS); sys.exit(0 if c._ES_CORE is not None and not es_core.planted_defect() else 1)"
+          ECONOMICSPACE_RUST=1 python -c "import sys; import spacemission.calc as c; import es_core; print(c._RUST_STATUS); sys.exit(0 if c._ES_CORE is not None and not es_core.planted_defect() else 1)"
 
       # extension-module leaves libpython unlinked, which a test binary
       # needs; link it explicitly for this step only.
@@ -104,10 +110,25 @@ jobs:
       - name: Stage 4's result frame against pandas, synthetic frames
         run: python rust/es_core/records_ab.py synth
 
-      - name: Stages 1-3 from their pins, into a scratch directory
+      # Its own interpreter, because its pin guard refuses an editable copy of
+      # this package.  A release is a tag and a repin there; both are made here,
+      # in the clone, for the commit under test.
+      - name: economicspace's Stages 1 to 3 from their pins, with this commit as its Stage 4
         run: |
-          mkdir -p "$W/out"
-          python run_pipeline.py --stages 123 --destination cislunar --output "$W/out" --yes
+          mkdir -p "$W"
+          W="$(realpath "$W")"
+          url=https://github.com/loggger101/economicspace
+          git clone -q --depth 1 --branch "$BRANCH" "$url" "$W/economicspace" 2>/dev/null || git clone -q --depth 1 "$url" "$W/economicspace"
+          TAG="v$(python -c "import spacemission; print(spacemission.__version__)")"
+          git clone -q . "$W/spacemission"
+          git -C "$W/spacemission" tag -f "$TAG"
+          cd "$W/economicspace"
+          git log -1 --format='economicspace %H %s'
+          sed -i -E "s|git\+https://github.com/loggger101/spacemission@v[0-9.]+|git+file://$W/spacemission@$TAG|" requirements.txt modules/_runtime.py
+          python -m venv "$W/venv"
+          "$W/venv/bin/python" -m pip install -q -r requirements-lock.txt -r requirements.txt -r requirements-verify.txt
+          "$W/venv/bin/python" run_pipeline.py --stages 123 --destination cislunar --yes
+          cp -r asteroid_pipeline "$W/out"
 
       # Every evaluator call computed in both modes and compared bit for bit
       # (shadow_rust.py's docstring), as the gate's first two shadow steps.
@@ -122,22 +143,21 @@ jobs:
         run: python rust/es_core/e2e_rust.py "$W/out" 300 2 --destination cislunar --raw --search
 
       # One mission worked out again from the equations, by the repository that
-      # does that (CLAUDE.md, "The worksheet"), on the last catalog the step
-      # above wrote.  A branch there with this one's name is used if it exists,
+      # does that (CLAUDE.md, "The worksheet"), through economicspace running
+      # this commit.  A branch there with this one's name is used if it exists,
       # so a changed equation can be checked with the page that knows it.  Exit
       # 3 is a page whose only complaint is that this calc is newer than the
       # newest one it was checked against: a reminder, not a failure.
-      - name: The worksheet derives that run's best mission
-        env:
-          BRANCH: ${{ github.head_ref || github.ref_name }}
+      - name: The worksheet derives the best mission of a run through economicspace
         run: |
+          W="$(realpath "$W")"
           url=https://github.com/loggger101/spacesheet
           git clone -q --depth 1 --branch "$BRANCH" "$url" "$W/spacesheet" 2>/dev/null || git clone -q --depth 1 "$url" "$W/spacesheet"
-          # Importing the model has already made an empty one here.
-          rm -rf asteroid_pipeline
-          ln -s "$(realpath "$W/out")" asteroid_pipeline
+          cd "$W/economicspace"
+          "$W/venv/bin/python" -c "import sys, master; c = sys.modules['modules.calc']; print(c.__file__); sys.exit(0 if c.__name__ == 'spacemission.calc' else 'this economicspace does not run spacemission')"
+          "$W/venv/bin/python" run_pipeline.py --stages 4 --destination cislunar --raw --search --rows 300 --yes
           code=0
-          ECONOMICSPACE_DIR="$PWD" python "$W/spacesheet/verification_sheet.py" --check || code=$?
+          ECONOMICSPACE_DIR="$PWD" "$W/venv/bin/python" "$W/spacesheet/verification_sheet.py" --check || code=$?
           [ "$code" -eq 0 ] || [ "$code" -eq 3 ]
 
       # A clean line is trusted only once the same check, on this host, has

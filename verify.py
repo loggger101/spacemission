@@ -30,9 +30,9 @@ Other entry points:
     py verify.py baseline --tag 1.17.6        # keep several around
 
 SCOPE.  Checks 1 to 5, 7 and 8 cover the model; 6 is a number kept free, so
-that the release notes that quote the others still mean them.  The tables it reads are
-economicspace's Stages 1 to 3 (`inputs_dir` below says where they are looked
-for); nothing here runs a stage or writes into that folder.
+that the release notes that quote the others still mean them.  The tables it
+reads are economicspace's Stages 1 to 3 (`inputs_dir` below says where they
+are looked for); nothing here runs a stage or writes into that folder.
 
 BUDGET.  A full `check` builds ~20 cells and takes roughly HALF AN HOUR on the
 reference machine.  Most of that is check 2, because turning the pre-filter off

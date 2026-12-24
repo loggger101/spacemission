@@ -1,0 +1,37 @@
+# Changelog
+
+Two numbers, and they mean different things:
+
+    pipeline_version            the MODEL, stamped into every row it writes
+    spacemission.__version__    the PACKAGE release, what an application pins
+
+A change that moves any number a run produces moves the model's stamp. A new
+stamp is not evidence that a number moved. A package release that moves neither
+the stamp nor a number says so.
+
+calc 1.50.0 and everything before it is in economicspace's
+[versions.md](https://github.com/loggger101/economicspace/blob/main/versions.md):
+the releases with the measurement behind each, and the config fields and output
+columns every stamp added, which is what says whether an archived CSV can
+answer a question.
+
+## 0.1.0 - 2026-12-24
+
+**The model leaves economicspace**, with the Rust engine, the harnesses that
+check them and the documents that describe them. calc stays `1.50.0`: no
+number, column or default changed.
+
+- `modules/calc.py` is `spacemission/calc.py`. economicspace's `modules.calc`
+  is this module, so every name read or set there still works.
+- What it took from economicspace's `modules/_runtime.py` is
+  `spacemission/_runtime.py`. It installs nothing: another spacevalue than the
+  pinned one is refused, with the command that fixes it.
+- An application names itself with `register()`. economicspace does, and the
+  tables' stamps are compared with the modules that wrote them as before.
+- New: `stage4.py`, which runs the model from here on tables economicspace's
+  Stages 1 to 3 wrote, with the flags of its `run_pipeline.py`.
+- New: `checks/install_prices.py`, which makes a folder price another
+  destination without running a stage.
+- `verify.py` keeps its check numbers. Check 6 recomputes a Stage 2 table, so
+  it stayed in economicspace as `verify_stage2.py`.
+- A result's manifest names the engine's commit as well as the application's.
