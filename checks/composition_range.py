@@ -23,7 +23,7 @@ the chance the body is better or worse than the guess says.
 It WRITES NOTHING: it never calls `build_profitability_catalog`, and prints
 to stdout unless `--out` names a CSV. It reads the catalogs Stage 4 reads, so
 the destination must match the installed Stage 2 table (`--destination`,
-refused otherwise, as `run_pipeline.preflight` refuses).
+refused otherwise).
 
 F11's prior is biased toward bright S-types, because bodies with a measured
 class are the ones spectroscopy reached first; the spread is a lower bound on
@@ -32,8 +32,8 @@ how far a guessed C could be from the truth, and the S weights are generous.
     py checks/composition_range.py --destination cislunar
     py checks/composition_range.py --destination cislunar --top 50 --out range.csv
 
-Run from the repository root: Stage 4 reads `asteroid_pipeline/` relative to
-the working directory.
+The tables are the ones `verify.py` finds (`inputs_dir` there), and the rows
+come from the result beside them unless `--catalog` names another.
 """
 
 import argparse

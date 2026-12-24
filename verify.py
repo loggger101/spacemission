@@ -2,8 +2,8 @@
 """Release verification harness for the asteroid profitability pipeline.
 
 Run this before and after any change to Stage 4.  It is the checks every
-release in versions.md argues from, written down once instead of rebuilt from
-memory each time:
+release argues from (economicspace's versions.md has the notes), written down
+once instead of rebuilt from memory each time:
 
     1. bit-identity    four cells, column by column and by hash, vs a baseline
     2. prune on/off    the pre-filter agrees with the unpruned search
@@ -29,7 +29,8 @@ Other entry points:
     py verify.py invariants                   # 4, 5, 7, 8 only; needs no baseline
     py verify.py baseline --tag 1.17.6        # keep several around
 
-SCOPE.  Checks 1 to 5, 7 and 8 cover the model.  The tables it reads are
+SCOPE.  Checks 1 to 5, 7 and 8 cover the model; 6 is a number kept free, so
+that the release notes that quote the others still mean them.  The tables it reads are
 economicspace's Stages 1 to 3 (`inputs_dir` below says where they are looked
 for); nothing here runs a stage or writes into that folder.
 
@@ -165,8 +166,7 @@ from typing import Any, Dict, List, Optional, Tuple
 # defect this repo catalogues oftenest.
 import tree_check
 # The run comparison and the baseline's provenance, from samebytes:
-# tree_check's import above has installed the pinned tag
-# (modules/_runtime.py) or refused.
+# tree_check's import above has refused any release but the pinned one.
 from samebytes import frames as _frames  # noqa: E402
 from samebytes import provenance as _sb_provenance  # noqa: E402
 
@@ -179,9 +179,7 @@ REPO = os.path.dirname(os.path.abspath(__file__))
 
 # The launcher to name in a printed instruction.  `py` is the Windows launcher
 # and does not exist anywhere else, so a hint that says it is wrong advice on
-# the host that most needs the hint.  Not shared between files on purpose: the
-# four modules each run standalone, and this is one expression, not a
-# manifest.
+# the host that most needs the hint.
 _PY = "py" if os.name == "nt" else os.path.basename(sys.executable)
 
 def inputs_dir() -> str:

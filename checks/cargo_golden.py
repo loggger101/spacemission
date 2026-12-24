@@ -15,8 +15,8 @@ through `verify.run_cell` (same scratch output dir, same resets, same hash).
     py checks/cargo_golden.py record DIR [--fixtures FILE]   # before a change
     py checks/cargo_golden.py check DIR [--plant NAME]       # after it
 
-Run from the repository root: Stage 4 reads `asteroid_pipeline/` relative to
-the working directory, and every cell is cislunar like verify.py's.
+The tables are the ones `verify.py` finds (`inputs_dir` there), and every cell
+is cislunar like its own.
 
 `--fixtures` wraps the functions calc calls across the seam (BOUNDARY) on
 `spacemission.calc` and keeps a seeded sample of real calls: arguments before and

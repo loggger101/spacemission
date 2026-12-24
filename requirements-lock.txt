@@ -1,0 +1,19 @@
+# The versions the published numbers were measured on, for a host that means
+# to reproduce a hash.  pyproject.toml has the loose list, for running it.
+#
+#     python -m pip install -r requirements-lock.txt
+#     python platform_check.py
+#
+# A line moves only when a measurement says no number moved: numpy picks its
+# kernels per release and per processor, pandas parses the floats Stage 4
+# reads, and pandas 3 keeps its text columns in pyarrow where it is installed.
+# A matching list is necessary and not sufficient, because the C library
+# underneath is not pip's to pin; platform_check.py is what answers.
+#
+# Recorded in economicspace on 2026-10-25, on CPython 3.14.6, Windows, x86-64;
+# its requirements-lock.txt has the account.
+numpy==2.5.2
+pandas==3.0.5
+pyarrow==25.0.1
+python-dateutil==2.9.0.post0
+tzdata==2026.3

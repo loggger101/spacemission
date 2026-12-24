@@ -19,8 +19,8 @@ crate-type = ["cdylib"]
 mimalloc = { version = "=0.1.52", default-features = false }
 pyo3 = { version = "=0.26.0", features = ["extension-module"] }
 # spacevalue's knapsack, linked directly so the sizing loop never crosses into
-# Python for it.  Pinned to the tag requirements.txt pins spacevalue to;
-# verify_docs.py check 7 holds the two (and requirements-rust.txt) together.
+# Python for it.  Pinned to the tag pyproject.toml pins spacevalue to;
+# check_docs.py holds the two (and requirements-rust.txt) together.
 # To build against an unreleased spacevalue checkout, add a [patch] section
 # locally and never commit it.
 spacevalue_cargo_core = { git = "https://github.com/loggger101/spacevalue", tag = "v0.9.2" }
