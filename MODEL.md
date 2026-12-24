@@ -280,8 +280,9 @@ are worth reading twice:
   move in `v0.4.0`, which is why the three shipped-down rows only move with
   their quotes.
 - **Platinum at Mars is exactly $0.** The $92,052/kg downleg from Mars exceeds
-  every terrestrial price in the catalog, and there is no Martian buyer. That
-  is the correct answer, not a bug.
+  what platinum sells for on Earth, and there is no Martian buyer. That is the
+  correct answer, not a bug. Gold, rhodium and iridium sell for more than the
+  downleg, so they keep what is left after it.
 - **Water at Mars captures a quarter of its freight, and at the Moon three
   fifths**: $34,980 of $140,732 against $28,733 of $48,227, because Mars has
   its own ground ice and the Moon's is in permanently shadowed craters.
