@@ -12,7 +12,7 @@ and the stages, the pipeline and `MASTER_CONFIG` below are economicspace's: its
 Stage 1 installs the asteroid catalog, Stage 2 the prices and Stage 3 the
 vehicles, propellants and burns. Its
 [README](https://github.com/loggger101/economicspace/blob/main/README.md) has the Tuning table and the
-current numbers, and its [versions.md](https://github.com/loggger101/economicspace/blob/main/versions.md)
+current numbers, and its [versions.md](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md)
 when each term arrived.
 
 - [Mission model](#mission-model)
@@ -141,13 +141,13 @@ value.
 In space a kilogram of structural metal sells at the launch cost it avoids,
 whatever its nickel, so the minerals move a terrestrial ledger and barely
 touch a depot's. `CALC_CONFIG.model_detailed_phases = False` is the earlier
-model to the bit. See [versions.md](https://github.com/loggger101/economicspace/blob/main/versions.md#master-v1400--catalog-v181--mineral_value-v1120--calc-v1260).
+model to the bit. See [versions.md](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#master-v1400--catalog-v181--mineral_value-v1120--calc-v1260).
 
 ⚠️  The trace metals are worth **nothing** at an in-space destination: none
 is wanted there, and flying a kilogram of gallium home costs more than it
 fetches. They count at `earth_surface` only. The new reference prices are the
 order of USGS's 2024 figures and are approximate. These are samples; see
-[versions.md](https://github.com/loggger101/economicspace/blob/main/versions.md#master-v1380--catalog-v170--mineral_value-v1110--calc-v1240)
+[versions.md](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#master-v1380--catalog-v170--mineral_value-v1110--calc-v1240)
 for the full record.
 
 ### What a kilogram is worth
@@ -649,13 +649,13 @@ are not optima.
 
 The historical curves against a *forced* programme size, and the two
 corrections that reshaped them, are in
-[The programme-scale curves](https://github.com/loggger101/economicspace/blob/main/versions.md#the-programme-scale-curves).
+[The programme-scale curves](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#the-programme-scale-curves).
 
 ## What the model charges for
 
 Each model below was a correction when it landed, and its flag exists to
 isolate an effect, not to be left off. **When each one arrived is in
-[`versions.md`](https://github.com/loggger101/economicspace/blob/main/versions.md); what it charges for is here.**
+[`versions.md`](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md); what it charges for is here.**
 
 `use_beneficiation` and `optimise_programme_scale` are not on this list: they
 are questions ("ship concentrate or ore?", "how big a programme?"), not
@@ -729,7 +729,7 @@ of the calc 1.26.0 default cell only because electric missions were being
 refused by the sizing-loop cliffs calc 1.27.0-1.29.0 removed; with those fixes
 reverted on a sample the share returns, and this charge takes it to zero and
 makes those rows a median 77% worse. See
-[master v1.55.0](https://github.com/loggger101/economicspace/blob/main/versions.md#master-v1550--calc-v1320--transportation-v1230).
+[master v1.55.0](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#master-v1550--calc-v1320--transportation-v1230).
 
 **Learning curve** (`model_learning_curve`, **off** since calc v1.22.0;
 `learning_curve_rate` 0.85). The cumulative mean of a Crawford unit-cost curve
@@ -836,7 +836,7 @@ a consumption budget genuinely displaces a launched kilogram, so it earns full
 launch-cost-avoided; the curve, which had the price already quartered at exactly
 the quantity the base needs, was the term using the number wrongly. What v1.21.1
 did change is that the composition residual now has a ceiling at all. See
-[calc v1.21.1](https://github.com/loggger101/economicspace/blob/main/versions.md#calc-v1211) for the derivation, and for the
+[calc v1.21.1](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#calc-v1211) for the derivation, and for the
 quarter-ceiling alternative measured and declined.
 
 ⚠️  **`earth_surface` is unbounded whichever model you pick.** Its ceilings are
@@ -867,7 +867,7 @@ composition residual sell into one market (the residual is priced at the
 silicates quote because that is what it is), so they draw down one pooled
 allowance, consumed as it is spent. Until calc v1.21.2 each looked its ceiling
 up per phase and a load could place twice the market; see
-[calc v1.21.2](https://github.com/loggger101/economicspace/blob/main/versions.md#calc-v1212).
+[calc v1.21.2](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#calc-v1212).
 
 **Rig service life and terminal value** (`model_rig_service_life`). The rig was
 amortised across `nre_amortization_missions` with no upper bound, so a
@@ -1067,7 +1067,7 @@ that moves numbers. The row carried liquid-argon density, which exists only at
 NBP (cryogenic storage)" and "stored supercritical at ambient temperature",
 three lines apart. Argon was winning ~25% of missions on that combination.
 Split into the two articles that actually exist; see
-[calc v1.12.0](https://github.com/loggger101/economicspace/blob/main/versions.md#calc-v1120--transportation-v1100).
+[calc v1.12.0](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#calc-v1120--transportation-v1100).
 
 **Cargo-water power plant** (`model_water_liberation`). The liberation energy
 for water sold as cargo had sized an array that the cost model paid for and the
@@ -1235,7 +1235,7 @@ interchangeable; quote the improvement.
 ✅  **Launch insurance is essentially all of it.** The flat liability
 premium lands at a median 0.03% to 0.05% of total cost. Full measurement, and
 why the programme search makes insurance matter *more* rather than less, in
-[calc v1.20.0](https://github.com/loggger101/economicspace/blob/main/versions.md#calc-v1200).
+[calc v1.20.0](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#calc-v1200).
 
 ⚠️  **Every measurement committed before 2026-09 was taken with both premiums
 charged**, the 20-cell campaign included; set `charge_insurance` True to
@@ -1253,7 +1253,7 @@ the charge would be **right** and is still not asked for.
 
 Four inputs stood furthest from anything published. Each was swapped for the
 published figure on about 4,200 archived bodies at all eight destinations
-(2026-12-21, [master v1.100.0](https://github.com/loggger101/economicspace/blob/main/versions.md#master-v11000--transportation-v1320--calc-v14913)).
+(2026-12-21, [master v1.100.0](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#master-v11000--transportation-v1320--calc-v14913)).
 One, the xenon tank, was adopted. The owner kept the other three, and this is
 what each is worth. Ranges are across the destinations; worse means cost over
 revenue rises.
@@ -1300,7 +1300,7 @@ Stated plainly so results aren't over-read:
   the vehicle table's current figure, flat. **The direction of that error is
   not the obvious one**, because a kilogram in space is valued at the launch it
   avoids: a falling price cheapens every mission and every delivered price
-  above LEO together, and [master v1.50.0](https://github.com/loggger101/economicspace/blob/main/versions.md#master-v1500--mineral_value-v1140--transportation-v1200)
+  above LEO together, and [master v1.50.0](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#master-v1500--mineral_value-v1140--transportation-v1200)
   measured that pair, the other way round, as worth ~0.5% on the cost side
   against 0.8-5.5% on the revenue side. A projected launch price would make
   the in-space answers WORSE and help only `earth_surface`.
@@ -1416,13 +1416,14 @@ Stated plainly so results aren't over-read:
   1.47.0 the default flies two electric units instead, an outbound one left at
   the body and a smaller return one that flies home (`separate_ep_units`,
   rc-246), and an Earth entry's heat shield scales with its entry speed
-  (`scale_tps_with_entry_speed`, rc-134); see versions.md master v1.85.0.
+  (`scale_tps_with_entry_speed`, rc-134); see
+  [master v1.85.0](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#master-v1850--calc-v1470).
   Whether one shared unit or two flies is searched per candidate since calc
   1.50.0 (`search_ep_layout`): the sizing loop is run to the end with the
   choice made afresh on every pass, with one unit throughout and with two, and
   the best of the three missions flies. Releases
-  [v1.63.0](https://github.com/loggger101/economicspace/blob/main/versions.md#master-v1630--calc-v1360) and
-  [v1.66.0](https://github.com/loggger101/economicspace/blob/main/versions.md#master-v1660--calc-v1390) have each one's effect.
+  [v1.63.0](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#master-v1630--calc-v1360) and
+  [v1.66.0](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#master-v1660--calc-v1390) have each one's effect.
 - **Sixteen more were flags and are the default since calc v1.45.0.** A
   default run now sizes a plant for a raw dig, offers both rendezvous
   apsides, ages a rig while it waits on windows, re-solves a hold the fairing
@@ -1434,7 +1435,7 @@ Stated plainly so results aren't over-read:
   the fairing, carries capture fuel through the cruise home, leaves the rig
   behind on repeat flights, and sells the hold that was engineered. Setting
   the sixteen to `False` reproduces calc v1.44.0;
-  [release v1.73.0](https://github.com/loggger101/economicspace/blob/main/versions.md#master-v1730--calc-v1450) names them and has
+  [release v1.73.0](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#master-v1730--calc-v1450) names them and has
   what moved.
 - **A mission that settles over a ceiling is solved again under it, up to four
   times.** The payload that meets the ceiling is worked out exactly, but the

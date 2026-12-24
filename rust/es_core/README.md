@@ -2,7 +2,7 @@
 
 It was written in economicspace, where the model lived until December 2026. A
 "master vX" below is a release of that repository, and its
-[versions.md](https://github.com/loggger101/economicspace/blob/main/versions.md)
+[versions.md](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md)
 has the note.
 
 **Status:** the default wherever it is installed, since master v1.87.0
@@ -254,7 +254,7 @@ price a change").
 ### At full scale: the calc 1.48.0 campaign
 
 Every cell of the 32-cell campaign ([versions.md, master
-v1.88.0](https://github.com/loggger101/economicspace/blob/main/versions.md#master-v1880)) counted its Rust calls. One sizing
+v1.88.0](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#master-v1880)) counted its Rust calls. One sizing
 loop runs per candidate mission, so a cell's core time (`stage4_s x
 avg_cores`, from the run's `status.json`) over its loop count is its cost per
 candidate. Ranges are across the eight destinations; nothing here is a

@@ -10,7 +10,7 @@ stamp is not evidence that a number moved. A package release that moves neither
 the stamp nor a number says so.
 
 calc 1.50.0 and everything before it is in economicspace's
-[versions.md](https://github.com/loggger101/economicspace/blob/main/versions.md):
+[versions.md](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md):
 the releases with the measurement behind each, and the config fields and output
 columns every stamp added, which is what says whether an archived CSV can
 answer a question.
@@ -20,6 +20,8 @@ answer a question.
 - `stage4.py` refuses an economicspace checkout's live folder in whatever case
   it is typed; on Windows another case opens the same folder. The package is
   as it was at 0.1.0.
+- Links to economicspace's older release notes and its LESSONS.md open them at
+  its tag `notes-v1.105.0`, where they stay whole.
 
 ## 0.1.0 - 2026-12-24
 

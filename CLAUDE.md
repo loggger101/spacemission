@@ -13,12 +13,13 @@ else.
 | [`CITATIONS.md`](CITATIONS.md) | the works behind the model's own constants and comments |
 | [`CHANGELOG.md`](CHANGELOG.md) | releases of this package |
 | [`rust/es_core/README.md`](rust/es_core/README.md) | what the Rust ports, what it measured, and its gate |
-| economicspace's [`versions.md`](https://github.com/loggger101/economicspace/blob/main/versions.md) | every calc release up to 1.50.0, every superseded number and every full run's figures |
-| economicspace's [`LESSONS.md`](https://github.com/loggger101/economicspace/blob/main/LESSONS.md) | how most of these rules were learned (frozen 2026-10-17) |
+| economicspace's [`versions.md`](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md) | every calc release up to 1.50.0, every superseded number and every full run's figures |
+| economicspace's [`LESSONS.md`](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/LESSONS.md) | how most of these rules were learned (frozen 2026-10-17) |
 
 **The code moved from economicspace with its comments unchanged.** A comment
 that names `versions.md`, `LESSONS.md`, `run_pipeline.py`, `master.py`, or the
-README's wall clocks means economicspace's; one that names MODEL.md or
+README's wall clocks means economicspace's, the first two as linked above, at
+the tag that holds them whole; one that names MODEL.md or
 CLAUDE.md means the files here.
 
 ## Before you touch anything
