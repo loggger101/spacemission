@@ -23,3 +23,14 @@ def test_no_clone_can_change_a_line_ending():
                and not line.startswith("i/-text")]
     assert unnamed == []
     assert [rest for index, _, rest in files if index in ("i/crlf", "i/mixed")] == []
+
+
+@pytest.mark.skipif(not os.path.exists(os.path.join(REPO, ".git")),
+                    reason="an unpacked copy has no index to ask")
+def test_git_would_run_the_hooks():
+    """On Linux git skips a hook without the executable bit, and says nothing
+    to most people.  Windows cannot see the bit, so the index is asked."""
+    said = subprocess.run(["git", "-C", REPO, "ls-files", "-s", ".githooks"],
+                          capture_output=True, text=True, check=True).stdout
+    modes = {line.split("\t")[1]: line.split()[0] for line in said.splitlines()}
+    assert modes and set(modes.values()) == {"100755"}
