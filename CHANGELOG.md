@@ -22,6 +22,8 @@ answer a question.
   as it was at 0.1.0.
 - Links to economicspace's older release notes and its LESSONS.md open them at
   its tag `notes-v1.105.0`, where they stay whole.
+- MODEL.md no longer says the downleg from Mars exceeds every price on Earth:
+  it exceeds platinum's, not gold's, rhodium's or iridium's. No number moves.
 
 ## 0.1.0 - 2026-12-24
 
