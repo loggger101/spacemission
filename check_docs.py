@@ -57,7 +57,9 @@ PATHS = ("input_dir", "output_dir", "transportation_subdir", "asteroid_catalog_f
          "delta_v_segments_file", "operational_costs_file", "output_filename")
 
 # MODEL.md headings that economicspace's README, versions.md, LESSONS.md and
-# CITATIONS.md link to by full address, which no check there can follow.
+# CITATIONS.md link to by full address, which no check there can follow.  Its
+# notes at the tag notes-v1.105.0 are among them and cannot be edited, so a
+# heading they name keeps its name.
 LINKED_FROM_OUTSIDE = (
     "beneficiation", "gaps-in-what-the-model-charged-for", "programme-scale",
     "the-propulsion-and-storage-catalog", "what-a-kilogram-is-worth",
