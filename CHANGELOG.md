@@ -15,6 +15,12 @@ the releases with the measurement behind each, and the config fields and output
 columns every stamp added, which is what says whether an archived CSV can
 answer a question.
 
+## Unreleased
+
+- `stage4.py` refuses an economicspace checkout's live folder in whatever case
+  it is typed; on Windows another case opens the same folder. The package is
+  as it was at 0.1.0.
+
 ## 0.1.0 - 2026-12-24
 
 **The model leaves economicspace**, with the Rust engine, the harnesses that

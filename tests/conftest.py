@@ -1,4 +1,4 @@
-"""The checkout is what is tested, whatever is installed; and never in Rust by accident."""
+"""The checkout is what is tested, whatever is installed."""
 import os
 import sys
 
