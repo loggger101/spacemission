@@ -89,8 +89,9 @@ says what it does.
 The search is written twice: in Python, in
 [`spacemission/calc.py`](spacemission/calc.py), and in Rust, in
 [`rust/es_core`](rust/es_core/README.md), which answers the same questions with
-the same bits and is about fifteen times faster on a full catalog. Rust is used
-wherever it is installed; without it the Python runs and says so.
+the same bits and is many times faster (economicspace's README has the measured
+wall clocks). Rust is used wherever it is installed; without it the Python runs
+and says so.
 
 ```bash
 pip install maturin==1.9.6

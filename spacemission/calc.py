@@ -56,6 +56,11 @@ Note: there is NO crew cost line in this cascade; every mission is
 modelled as uncrewed/autonomous (Module 3 v1.2.4+ removed the legacy
 'Crew' line item and replaced it with the autonomous-control NRE).
 
+This file was economicspace's modules/calc.py until calc 1.50.0.  Where a
+comment names versions.md, LESSONS.md, a master version, master.py,
+run_pipeline.py, ui.py, verify_docs.py or campaign/, it means that
+repository's.
+
 Pipeline flow:
     Load 3 upstream catalogs  →  integrity check  →  per-asteroid bulk price
         →  rocket-eq solve max payload  →  cost cascade  →  profit + rank
@@ -1440,7 +1445,7 @@ class CalcConfig:
 # 1.99.9, Stage 4 in Rust with the catalog cache on, measured 2026-12-19/20 in
 # one unattended 16-hour run.  The per-cell records are committed in
 # `campaign/logs/run12_alldest_calc-1.49.10.progress.json`.  The same table is in
-# README.md under "What a first run costs", and `verify_docs.py` check 9 holds
+# its README.md under "What a first run costs", and `verify_docs.py` check 9 holds
 # every cell of it to this dict.
 #
 # 🚨  EVERY user-facing quote of these ratios DERIVES from here: the --help text
@@ -2417,7 +2422,7 @@ def stamp_check(catalogs: Dict[str, pd.DataFrame]) -> bool:
           "will complain, but a reference VALUE may be a release out of date.")
     print("        -> This may be DELIBERATE. Several releases changed no CSV "
           "byte and chose not to re-run their stage; read the release note in "
-          "versions.md before acting on this.")
+          "economicspace's versions.md before acting on this.")
     print("        -> If you do re-run Stage 2 or 3, it rebuilds from its pin "
           "(the price release, the recorded fuel quotes) and overwrites its "
           "CSV, and every verify.py baseline taken against the old one stops "
@@ -12288,7 +12293,7 @@ def write_stage4_csv(df: pd.DataFrame, out_path: str) -> str:
 def write_result_manifest(csv_path: str, df: pd.DataFrame) -> str:
     """Write the identifiers a quoted Stage 4 result needs, beside its CSV.
 
-    CITATIONS.md section 8: a result is reproducible from `pipeline_version`
+    CITATIONS.md, "Citing a result": a result is reproducible from `pipeline_version`
     and `catalog_date`, which every row carries, plus the git commit, which
     no row does (General_Research rc-777).  Written by every build, GUI or
     not; the UI's run manifest records the same commit.  No number changes.
