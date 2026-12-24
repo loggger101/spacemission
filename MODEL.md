@@ -259,35 +259,34 @@ so it is priced by shipping it home rather than written off:
 
 | Commodity | `earth_surface` | `leo` | `cislunar` | `lunar_surface` | `mars_surface` | Route |
 |-----------|----------------|-------|------------|-----------------|----------------|-------|
-| water | $0.001/kg | $2,352 | $7,033 | $28,733 | $46,374 | used in space |
-| iron | $0.32/kg | $1,558 | $4,835 | $21,472 | $74,292 | used in space |
-| nickel | $18.81/kg | $1,577 | $4,854 | $33,547 | $130,203 | used in space |
-| platinum | $59,038/kg | $33,628 | $31,721 | $14,296 | $0 | shipped down |
-| gold | $142,206/kg | $116,796 | $114,889 | $97,464 | $45,812 | shipped down |
-| rhodium | $320,000/kg | $294,590 | $292,683 | $275,258 | $223,606 | shipped down |
-| olivine | $0.05/kg | $433 | $1,603 | $1,241 | $3,520 | used in space |
-| carbon | $0.20/kg | $810 | $2,683 | $19,079 | $3,514 | used in space |
+| water | $0.001/kg | $2,352 | $7,033 | $28,733 | $34,980 | used in space |
+| iron | $0.32/kg | $1,558 | $4,835 | $21,472 | $56,063 | used in space |
+| nickel | $15.44/kg | $1,574 | $4,851 | $33,544 | $98,298 | used in space |
+| platinum | $41,629/kg | $16,259 | $14,467 | $0 | $0 | shipped to Earth |
+| gold | $116,633/kg | $91,263 | $89,472 | $73,103 | $24,581 | shipped to Earth |
+| rhodium | $302,217/kg | $276,847 | $275,056 | $258,686 | $210,165 | shipped to Earth |
+| olivine | $0.05/kg | $433 | $1,603 | $1,241 | $2,609 | used in space |
+| carbon | $0.20/kg | $810 | $2,683 | $19,079 | $2,603 | used in space |
 
-The used-in-space rows are mineral_value 1.15.0 on spacecost `v0.9.0`; the
-shipped-down rows were computed on `v0.4.0` from the 2026-09-09 terrestrial
-quotes frozen under spacesheet's `frozen/stage2/`, and the LEO anchor does not reach them,
-though the lunar ones carry `v0.9.0`'s ascent ($197/kg less downleg). Precious-metal rows carry a recorded futures close, so they
-move when the pinned price release does; the rest are reference prices. Four things in that table
-are worth reading twice:
+Every price is what the pinned spacevalue gives from its quote snapshot
+`metals-2026-12-02`, the one behind the price release economicspace installs,
+and `check_docs.py` derives each again. Gold and platinum carry a recorded
+futures close, so they move when the snapshot does; the rest are reference
+prices. Four things in that table are worth reading twice:
 
 - **Cislunar is worse than LEO for anything shipped down**: it is further from
-  the customer, and the downleg is what sets the price. The downleg did not
-  move in `v0.4.0`, which is why the three shipped-down rows only move with
-  their quotes.
-- **Platinum at Mars is exactly $0.** The $92,052/kg downleg from Mars exceeds
-  what platinum sells for on Earth, and there is no Martian buyer. That is the
-  correct answer, not a bug. Gold, rhodium and iridium sell for more than the
-  downleg, so they keep what is left after it.
+  the customer, and the downleg is what sets the price.
+- **Platinum is worth exactly $0 at Mars, and on the Moon.** The downleg costs
+  $92,052/kg from Mars and $43,531/kg from the Moon, both more than platinum
+  sells for on Earth, and nobody there buys it. That is the correct answer, not
+  a bug. The Moon's is close, so a dearer quote turns it positive. Gold, rhodium
+  and iridium sell for more than either downleg and keep what is left after it.
 - **Water at Mars captures a quarter of its freight, and at the Moon three
-  fifths**: $34,980 of $140,732 against $28,733 of $48,227, because Mars has
-  its own ground ice and the Moon's is in permanently shadowed craters.
-- **Olivine is worth less on the Moon than at a cislunar depot** ($1,241 vs
-  $1,603) even though the surface costs over six times as much to reach.
+  fifths** (its price over the launch cost avoided, in the table of
+  destinations), because Mars has its own ground ice and the Moon's is in
+  permanently shadowed craters.
+- **Olivine is worth less on the Moon than at a cislunar depot** even though the
+  surface costs over six times as much to reach.
   Shipping rock to a body made of rock is not a business.
 
 The `value_route` column records which fate was chosen for every row.

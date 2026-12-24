@@ -40,6 +40,10 @@ PLANTS = [
     ("counts", "MODEL.md", "### Launch vehicles", "### Rockets"),
     ("counts", "spacemission/calc.py", "21 propellants' worth", "20 propellants' worth"),
     ("destinations", "MODEL.md", "| `geo`", "| `geostationary`"),
+    ("prices", "MODEL.md", "| gold |", "| fool's gold |"),
+    ("prices", "MODEL.md", "`metals-2026-12-02`", "`metals-2026-10-26`"),
+    ("prices", "MODEL.md", "| $2,603 | used in space |", "| $2,603 | shipped to Earth |"),
+    ("prices", "MODEL.md", "$92,052/kg from Mars", "$96,394/kg from Mars"),
     ("scope", "verify.py", "# 4, 5, 7, 8 only; needs", "# 4, 5, 6, 7, 8 only; needs"),
     ("scope", "verify.py", "    4. mass ledger", "    9. mass ledger"),
     ("scope", "README.md", "| 5 | never-worse", "| 6 | never-worse"),
@@ -81,6 +85,26 @@ def test_every_check_has_a_plant():
 def test_a_missing_file_is_a_finding(copy, name):
     os.remove(copy / name)
     assert any(check(str(copy))[0] for check in check_docs.CHECKS.values())
+
+
+def test_every_price_in_the_price_table_is_held(copy):
+    """One digit off in any cell is found, and so is a price printed as zero."""
+    text = (copy / "MODEL.md").read_text(encoding="utf-8")
+    tried = 0
+    for name, cells in check_docs._price_rows(text):
+        row = "| %s | %s |" % (name, " | ".join(cells))
+        assert row in text
+        for at, cell in enumerate(cells[:-1]):
+            number = cell.partition("/")[0]
+            for wrong in (number[:-1] + str((int(number[-1]) + 1) % 10), "$0.00"):
+                planted = cells[:at] + [cell.replace(number, wrong)] + cells[at + 1:]
+                (copy / "MODEL.md").write_text(
+                    text.replace(row, "| %s | %s |" % (name, " | ".join(planted))),
+                    encoding="utf-8", newline="\n")
+                if number != "$0" or wrong != "$0.00":
+                    assert check_docs.CHECKS["prices"](str(copy))[0], (name, at, wrong)
+                    tried += 1
+    assert tried > 60
 
 
 def test_every_number_in_the_destination_table_is_held(copy):

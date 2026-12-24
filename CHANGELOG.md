@@ -24,6 +24,9 @@ answer a question.
   its tag `notes-v1.105.0`, where they stay whole.
 - MODEL.md no longer says the downleg from Mars exceeds every price on Earth:
   it exceeds platinum's, not gold's, rhodium's or iridium's. No number moves.
+- MODEL.md's table of what a kilogram sells for is at the pinned prices; it had
+  mixed three dates. Platinum is now worth nothing on the Moon as well as at
+  Mars. `check_docs.py` has a new check, `prices`, that derives every cell.
 
 ## 0.1.0 - 2026-12-24
 
