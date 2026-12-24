@@ -19,6 +19,8 @@ read), and `CHECKS` at the end is the list.
     pins           spacevalue and samebytes, at one tag in every file
     counts         MODEL.md's counts of propellants, vehicles and storage
     destinations   MODEL.md's table of destinations, every number in it
+    prices         MODEL.md's table of what a kilogram sells for, every price
+                   derived again from the quotes it names
     scope          which checks `verify.py` runs, wherever that is written
     anchors        the headings other repositories link to are still there
 
@@ -68,7 +70,9 @@ LINKED_FROM_OUTSIDE = (
     "where-the-material-is-sold")
 
 DESTINATION_HEADER = "| Destination | Launch cost avoided | kg in LEO per kg | Chain |"
-# Every number in that table that a price, a ratio, a burn or a share gives.
+PRICE_HEADER = ("| Commodity | `earth_surface` | `leo` | `cislunar` | `lunar_surface` "
+                "| `mars_surface` | Route |")
+# Every number in the first of those that a price, a ratio, a burn or a share gives.
 HELD = re.compile(r"\$([\d,]+)|\| (\d+\.\d\d) \||([\d,]+) m/s|(\d+)%")
 
 
@@ -287,6 +291,58 @@ def destinations(root):
     return bad, n
 
 
+def _price_rows(text):
+    """[(commodity, its cells)] from MODEL.md's price table, [] when it is gone."""
+    rows = []
+    for line in text.partition(PRICE_HEADER)[2].lstrip("\n").split("\n"):
+        if not line.startswith("|"):
+            break
+        cells = [cell.strip() for cell in line.strip("|").split("|")]
+        if not set(cells[0]) <= set("-:"):
+            rows.append((cells[0], cells[1:]))
+    return rows
+
+
+def prices(root):
+    """MODEL.md's prices are the ones the quotes it names give at this pin."""
+    from spacevalue import catalog
+    text = _text(root, "MODEL.md")
+    rows, bad = _price_rows(text), _here(root, "MODEL.md")
+    named = re.search(r"quote\s+snapshot\s+`(metals-[\w-]+)`", text)
+    if not rows or not named:
+        return bad + ["MODEL.md no longer has its price table, or the quotes it is from"], 0
+    quotes = {q.ticker: q for q in catalog.load_metal_snapshot(named.group(1))}
+    with contextlib.redirect_stdout(io.StringIO()):
+        live = catalog.metal_prices_from_quotes(quotes)
+    on_earth = {row["name"]: row["ref_price_usd_per_kg"] for row in catalog.MINERAL_REFERENCE}
+    on_earth.update(zip(live["name"], live["live_price_usd_per_kg"]))
+    places = re.findall(r"`(\w+)`", PRICE_HEADER)
+    n = 0
+    for name, cells in rows:
+        if name not in on_earth or len(cells) != len(places) + 1:
+            bad.append("%s: no such commodity, or a cell is missing" % name)
+            continue
+        routes = set()
+        for place, cell in zip(places, cells):
+            n += 1
+            sold = catalog.in_space_price_usd_per_kg(name, place, on_earth[name])
+            price, route = sold or (on_earth[name], None)
+            routes.add(route)
+            said = re.fullmatch(r"\$([\d,]+(?:\.(\d+))?)(?:/kg)?", cell)
+            want = "$" + format(price, ",.%df" % len(said.group(2) or "")) if said else "a price"
+            if not said or "$" + said.group(1) != want or (want.strip("$0.") == "" and price):
+                bad.append("%s at %s: MODEL.md says %s, and it derives to $%s"
+                           % (name, place, cell, format(price, ",.3f")))
+        if routes - {None} != {cells[-1]}:
+            bad.append("%s: MODEL.md says %r, and its routes are %s"
+                       % (name, cells[-1], sorted(routes - {None})))
+    for place, spelled in (("mars_surface", "Mars"), ("lunar_surface", "the Moon")):
+        n += _said(root, "MODEL.md", r"\$([\d,]+)/kg\s+from\s+%s" % spelled.replace(" ", r"\s+"),
+                   format(round(catalog.downleg_cost_usd_per_kg(place)), ",d"),
+                   "the downleg from " + spelled, bad)
+    return bad, n
+
+
 def _numbers(phrase):
     """The check numbers in "1, 4, 5 and 7" or "4 to 8"."""
     out = set()
@@ -347,7 +403,8 @@ def anchors(root):
 CHECKS = {"links": links, "structure": structure, "dashes": dashes,
           "docstrings": docstrings, "ascii": ascii_output, "pairs": pairs,
           "help": settings_help, "stamps": stamps, "pins": pins, "counts": counts,
-          "destinations": destinations, "scope": scope, "anchors": anchors}
+          "destinations": destinations, "prices": prices, "scope": scope,
+          "anchors": anchors}
 
 
 def main():
