@@ -35,7 +35,7 @@ charge for and what it cannot capture is in [MODEL.md](MODEL.md).
 pip install git+https://github.com/loggger101/spacemission@v0.1.0
 ```
 
-It needs Python 3.12 or later, numpy, pandas and
+It needs Python 3.12 or later, numpy, pandas below 3.1 and
 [spacevalue](https://github.com/loggger101/spacevalue), which decides what a
 hold is worth. spacevalue is pinned to one release, because another release of
 it is another model: importing `spacemission.calc` beside a different one is

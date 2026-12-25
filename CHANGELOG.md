@@ -36,6 +36,9 @@ answer a question.
   adding up every one counted the hardware twice. `check_docs.py` has a new
   check, `columns`, that holds every column it names to calc.py. A test holds
   the progress line to what economicspace's dashboard reads.
+- The package asks for pandas below 3.1, whose CSV reader moves the last digits
+  of a run. 0.1.0 names no limit, so installed on its own it takes the newest;
+  economicspace's requirements hold it there. No number moves.
 
 ## 0.1.0 - 2026-12-24
 
