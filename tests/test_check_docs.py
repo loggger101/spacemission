@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """check_docs.py passes on this checkout and finds a mistake planted for each check."""
+import json
 import os
 import re
 import shutil
@@ -148,3 +149,13 @@ def test_every_measured_second_is_held(copy):
                 assert check_docs.CHECKS["runtimes"](str(copy))[0], (name, found.group())
                 tried += 1
     assert tried == 2 * check_docs.CHECKS["runtimes"](REPO)[1]
+
+
+def test_a_run_record_is_read_the_way_spaceruns_writes_it(tmp_path):
+    """Its tests hold `record.json` to this reader; these are the keys it uses."""
+    cell = {"calc_version": "1.50.0", "destination": "leo", "ore": "benef",
+            "search": "off", "rc": 0, "wall_s": 12.5}
+    (tmp_path / "record.json").write_text(json.dumps(
+        {"done": [cell, dict(cell, ore="raw", wall_s=None), dict(cell, search="on", rc=1)]}))
+    assert check_docs.timed_cells([str(tmp_path / "record.json")]) == {
+        ("1.50.0", "leo", True, False): 12.5}

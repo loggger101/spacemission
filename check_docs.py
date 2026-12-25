@@ -423,7 +423,7 @@ def timed_cells(paths):
 
     A run made for its results timed nothing, and its cells are left out.
     spaceruns' tests read its own records with this, so its name and what it
-    returns are a contract (`tests/test_consumer_contract.py`).
+    returns are a contract (`tests/test_check_docs.py`).
     """
     got = {}
     for path in paths:
