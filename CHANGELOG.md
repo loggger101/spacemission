@@ -18,8 +18,8 @@ answer a question.
 ## Unreleased
 
 - `stage4.py` refuses an economicspace checkout's live folder in whatever case
-  it is typed; on Windows another case opens the same folder. The package is
-  as it was at 0.1.0.
+  it is typed; on Windows another case opens the same folder. The package's
+  code is as it was at 0.1.0.
 - Links to economicspace's older release notes and its LESSONS.md open them at
   its tag `notes-v1.105.0`, where they stay whole.
 - MODEL.md no longer says the downleg from Mars exceeds every price on Earth:
@@ -27,6 +27,10 @@ answer a question.
 - MODEL.md's table of what a kilogram sells for is at the pinned prices; it had
   mixed three dates. Platinum is now worth nothing on the Moon as well as at
   Mars. `check_docs.py` has a new check, `prices`, that derives every cell.
+- The log of the run behind calc.py's measured wall clocks came from
+  economicspace, into `runtimes/`, and `check_docs.py` has a new check,
+  `runtimes`, that holds every one of them to it. economicspace's checker read
+  four of them, and only after a repin.
 
 ## 0.1.0 - 2026-12-24
 

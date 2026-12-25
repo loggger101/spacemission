@@ -33,7 +33,7 @@ ECONOMICSPACE = (
     "MEASURED_DEST_CALC", "MEASURED_DEST_SECONDS",
     "beneficiation_cost_ratio", "build_profitability_catalog",
     "dest_cost_span", "expected_cell_seconds", "measured_cell_provenance",
-    "preview", "programme_search_cost_ratio",
+    "preview", "programme_search_cost_ratio", "stamp_check",
 )
 
 SPACESHEET = (
@@ -64,8 +64,9 @@ SETTINGS = (
     "transportation_subdir", "use_beneficiation", "use_isru_return_propellant",
 )
 
-# What economicspace's adapter and pin check call on `spacemission._runtime`.
-RUNTIME = ("DEFAULT_OUTPUT_DIR", "SPACEVALUE_TAG", "register")
+# What economicspace's adapter, its tests and its pin check use of
+# `spacemission._runtime`.
+RUNTIME = ("DEFAULT_OUTPUT_DIR", "SPACEVALUE_TAG", "application_commit", "owner", "register")
 
 
 @pytest.mark.parametrize("reader, module, names", [

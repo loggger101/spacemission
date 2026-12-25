@@ -1443,10 +1443,10 @@ class CalcConfig:
 # states and both programme settings, full 1,596,882-row catalog
 # (`data-2026-12-03`), six physical cores / 12 workers, calc 1.49.10 at master
 # 1.99.9, Stage 4 in Rust with the catalog cache on, measured 2026-12-19/20 in
-# one unattended 16-hour run.  The per-cell records are committed in
-# `campaign/logs/run12_alldest_calc-1.49.10.progress.json`.  The same table is in
-# its README.md under "What a first run costs", and `verify_docs.py` check 9 holds
-# every cell of it to this dict.
+# one unattended 16-hour run.  The per-cell records are in this repository's
+# `runtimes/`, and `check_docs.py` holds every cell to them.  The same table is in
+# economicspace's README.md, "What a first run costs", and its `verify_docs.py`
+# check 9 holds every cell of that to this dict.
 #
 # 🚨  EVERY user-facing quote of these ratios DERIVES from here: the --help text
 # and run banner in run_pipeline.py, the MASTER CONFIG READY banner in
@@ -1486,8 +1486,8 @@ MEASURED_DEST_SECONDS: Dict[str, Tuple[int, int, int, int]] = {
 
 # The four cislunar cells, by (use_beneficiation, optimise_programme_scale),
 # AT THE CURRENT RELEASE: what a run costs today, which is what every banner
-# needs.  `verify_docs.py` check 9 reads them from the campaign log in
-# `campaign/logs/` rather than trusting these four digits.
+# needs.  `check_docs.py` reads them from the run's log in `runtimes/` rather
+# than trusting these four digits.
 #
 # 🚨  NEVER DERIVE THIS FROM THE CISLUNAR ROW ABOVE, OR THAT ROW FROM THIS.
 # The row above belongs to a campaign (every destination at one release),
