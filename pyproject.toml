@@ -16,9 +16,14 @@ license-files = ["LICENSE"]
 
 # What a hold is worth is spacevalue's.  It is not on PyPI, so it is pinned to
 # a TAGGED git ref: another release of it is another model.
+#
+# pandas stops below 3.1, which reads a CSV's decimals correctly rounded where
+# the ones before it are off in the last bits of some.  The loader reads its
+# tables that way, so the last digits of a run move and no recorded hash is
+# reproduced (measured in economicspace master v1.106.1).
 dependencies = [
     "numpy",
-    "pandas",
+    "pandas<3.1",
     "spacevalue @ git+https://github.com/loggger101/spacevalue@v0.9.2",
 ]
 
