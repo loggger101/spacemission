@@ -28,7 +28,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=7.0", "samebytes @ git+https://github.com/loggger101/samebytes@v0.5.0"]
+test = ["pytest>=7.0", "samebytes @ git+https://github.com/loggger101/samebytes@v0.6.0"]
 
 [project.urls]
 Repository = "https://github.com/loggger101/spacemission"
