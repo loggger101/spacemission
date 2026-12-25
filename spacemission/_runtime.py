@@ -48,7 +48,7 @@ DEFAULT_OUTPUT_DIR = (os.environ.get("ASTEROID_PIPELINE_OUTPUT_DIR")
 # The spacevalue whose cargo valuation this model was measured with.  Typed in
 # pyproject.toml, requirements-rust.txt and rust/es_core/Cargo.toml as well;
 # check_docs.py holds the four together.
-SPACEVALUE_TAG = "v0.9.2"
+SPACEVALUE_TAG = "v0.10.1"
 
 _owner = None
 _commit = None

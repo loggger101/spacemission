@@ -32,7 +32,7 @@ charge for and what it cannot capture is in [MODEL.md](MODEL.md).
 ## Installing it
 
 ```bash
-pip install git+https://github.com/loggger101/spacemission@v0.1.1
+pip install git+https://github.com/loggger101/spacemission@v0.1.2
 ```
 
 It needs Python 3.12 or later, numpy, pandas below 3.1 and
@@ -241,7 +241,7 @@ repository, so that stays a check you run before committing.
 
 - `spacemission.__version__` counts releases of this package, and is what an
   application pins. [CHANGELOG.md](CHANGELOG.md) has them.
-- `calc.CalcConfig.pipeline_version`, now `1.50.0`, is the model's own line. It
+- `calc.CalcConfig.pipeline_version`, now `1.50.1`, is the model's own line. It
   is stamped into every row, and moves when a release can move a number a run
   produces. It carried on from economicspace's, whose
   [versions.md](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#module-changelogs)

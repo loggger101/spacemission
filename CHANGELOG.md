@@ -15,6 +15,33 @@ the releases with the measurement behind each, and the config fields and output
 columns every stamp added, which is what says whether an archived CSV can
 answer a question.
 
+## 0.1.2 - 2026-12-25
+
+**spacevalue `v0.10.1`, calc `1.50.1`.** No code here changes, and on the same
+tables no row does. The stamp moves because this is the model that is flown on
+the price release built from that tag, `prices-2026-12-02c`, whose numbers are
+not `prices-2026-12-02b`'s: a row says by its stamp which of the two it read.
+
+- **`spacevalue.cargo`, the part this model imports, is `v0.9.2`'s** with the
+  comments left out, and so is the Rust that `es_core` links.
+- **What the prices move**, the default cell on 20,000 bodies spread over the
+  catalog, the old table against the new, paired by body:
+
+  | destination | bodies | best case | paired median | the most any body moves |
+  |---|---:|---|---:|---:|
+  | `mars_surface` | 11,142 | unmoved | -0.00003% | -0.001% |
+  | `lunar_surface` | 8,169 | unmoved | none | -0.001% |
+  | `mars_orbit` | 12,030 | unmoved | none | -0.008% |
+  | `cislunar` | 10,202 | unmoved | none | -0.010% |
+  | `geo` | 10,445 | unmoved | none | -0.035% |
+  | `gto` | 11,457 | unmoved | none | -0.057% |
+  | `leo` | 11,444 | unmoved | none | -0.028% |
+  | `earth_surface` | 11,572 | -0.80% | -0.77% | -9.7% |
+
+  A minus is a lower cost for what it earns. The same bodies close, and none
+  turns a profit. The best case is the sample's, not the catalog's.
+- No config field or output column is added.
+
 ## 0.1.1 - 2026-12-25
 
 **A new install reads its tables the way the recorded numbers were measured.**
