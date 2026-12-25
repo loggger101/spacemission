@@ -4,4 +4,4 @@
 #     pip install --no-deps -r requirements-verify.txt
 #
 # This line is the pin; tree_check.py refuses any other release.
-samebytes @ git+https://github.com/loggger101/samebytes@v0.5.0
+samebytes @ git+https://github.com/loggger101/samebytes@v0.6.0

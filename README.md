@@ -32,7 +32,7 @@ charge for and what it cannot capture is in [MODEL.md](MODEL.md).
 ## Installing it
 
 ```bash
-pip install git+https://github.com/loggger101/spacemission@v0.1.0
+pip install git+https://github.com/loggger101/spacemission@v0.1.1
 ```
 
 It needs Python 3.12 or later, numpy, pandas below 3.1 and

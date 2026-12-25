@@ -15,7 +15,12 @@ the releases with the measurement behind each, and the config fields and output
 columns every stamp added, which is what says whether an archived CSV can
 answer a question.
 
-## Unreleased
+## 0.1.1 - 2026-12-25
+
+**A new install reads its tables the way the recorded numbers were measured.**
+calc stays `1.50.0`: the package's Python is 0.1.0's but for two comments and
+the version, and the Rust is 0.1.0's, so no number, column or default moves.
+
 
 - `stage4.py` refuses an economicspace checkout's live folder in whatever case
   it is typed; on Windows another case opens the same folder. The package's
@@ -37,8 +42,12 @@ answer a question.
   check, `columns`, that holds every column it names to calc.py. A test holds
   the progress line to what economicspace's dashboard reads.
 - The package asks for pandas below 3.1, whose CSV reader moves the last digits
-  of a run. 0.1.0 names no limit, so installed on its own it takes the newest;
-  economicspace's requirements hold it there. No number moves.
+  of a run. 0.1.0 names no limit, so installed on its own it takes the newest.
+- samebytes v0.6.0, whose host check asks how pandas reads a decimal: v0.5.0
+  said a pandas 3.1 host matched. `platform_reference.json` is recorded again
+  with the new answer, on one host and the lock file's packages; every earlier
+  one is as it was. An arm64 Mac differs on it whatever the pandas, so runs
+  there are compared with a tolerance.
 
 ## 0.1.0 - 2026-12-24
 

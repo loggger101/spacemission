@@ -68,7 +68,7 @@ CLAUDE.md means the files here.
 
 ## Releases and stamps
 
-Current: calc `1.50.0`, spacemission `0.1.0` (checked by `check_docs.py`).
+Current: calc `1.50.0`, spacemission `0.1.1` (checked by `check_docs.py`).
 
 - **Changing any number a run produces means bumping `pipeline_version`.**
   Bumping it does not mean a number moved. Comments, docstrings and console
