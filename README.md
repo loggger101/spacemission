@@ -166,7 +166,7 @@ The rest, each on its own:
 |---|---|
 | `checks/bound_destinations.py` | check 8 at all eight destinations. A bound right at one can be wrong at another; run it after any change to a bound |
 | `rust/es_core/gate/gate_all.sh` | the whole Rust gate: every ported part against the Python, and every planted fault caught. [Its README](rust/es_core/README.md) says how to run it |
-| `check_docs.py` | the documents still describe the code: counts, links, tables, pins and stamps, in about a second |
+| `check_docs.py` | the documents still describe the code: counts, links, tables, pins, stamps and measured wall clocks, in about a second |
 | `tree_check.py` | the files on disk are the ones git holds; every harness runs it first |
 | `platform_check.py` | whether this computer can reproduce the recorded hashes. A difference in the last bit is not a fault |
 | `python -m pytest` | the package, the command line and the small tools |
@@ -206,6 +206,7 @@ checks/                Checks run on their own:
     composition_range.py      a body re-priced under each class it could be
     install_prices.py         make a folder price another destination
 rust/es_core/          The Rust engine, its measurements and its gate
+runtimes/              The log behind the wall clocks calc.py quotes
 check_docs.py          The documents still describe the code
 tree_check.py          Does the disk hold what git says it holds?
 platform_check.py      Can this computer reproduce the recorded hashes?

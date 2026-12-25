@@ -19,10 +19,12 @@ economicspace's `verify_docs.py` (WORKSHEET_READS and RUNS_READS).
 
 import dataclasses
 import inspect
+import json
 import re
 
 import pytest
 
+import check_docs
 import spacemission
 import spacemission.calc as calc
 from spacemission import _runtime
@@ -33,7 +35,7 @@ ECONOMICSPACE = (
     "MEASURED_DEST_CALC", "MEASURED_DEST_SECONDS",
     "beneficiation_cost_ratio", "build_profitability_catalog",
     "dest_cost_span", "expected_cell_seconds", "measured_cell_provenance",
-    "preview", "programme_search_cost_ratio",
+    "preview", "programme_search_cost_ratio", "stamp_check",
 )
 
 SPACESHEET = (
@@ -64,8 +66,9 @@ SETTINGS = (
     "transportation_subdir", "use_beneficiation", "use_isru_return_propellant",
 )
 
-# What economicspace's adapter and pin check call on `spacemission._runtime`.
-RUNTIME = ("DEFAULT_OUTPUT_DIR", "SPACEVALUE_TAG", "register")
+# What economicspace's adapter, its tests and its pin check use of
+# `spacemission._runtime`.
+RUNTIME = ("DEFAULT_OUTPUT_DIR", "SPACEVALUE_TAG", "application_commit", "owner", "register")
 
 
 @pytest.mark.parametrize("reader, module, names", [
@@ -89,6 +92,16 @@ def test_the_stamp_is_a_literal_in_the_source():
     found = re.findall(r'^    pipeline_version: str = "([\d.]+)"$',
                        inspect.getsource(calc.CalcConfig), re.M)
     assert found == [calc.CalcConfig.pipeline_version]
+
+
+def test_a_run_record_is_read_the_way_spaceruns_writes_it(tmp_path):
+    """Its tests hold `record.json` to this reader; these are the keys it uses."""
+    cell = {"calc_version": "1.50.0", "destination": "leo", "ore": "benef",
+            "search": "off", "rc": 0, "wall_s": 12.5}
+    (tmp_path / "record.json").write_text(json.dumps(
+        {"done": [cell, dict(cell, ore="raw", wall_s=None), dict(cell, search="on", rc=1)]}))
+    assert check_docs.timed_cells([str(tmp_path / "record.json")]) == {
+        ("1.50.0", "leo", True, False): 12.5}
 
 
 def test_the_package_version_is_a_tag():

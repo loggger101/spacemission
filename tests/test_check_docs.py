@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """check_docs.py passes on this checkout and finds a mistake planted for each check."""
 import os
+import re
 import shutil
 
 import pytest
@@ -48,6 +49,12 @@ PLANTS = [
     ("scope", "verify.py", "    4. mass ledger", "    9. mass ledger"),
     ("scope", "README.md", "| 5 | never-worse", "| 6 | never-worse"),
     ("anchors", "MODEL.md", "\n## Programme scale", "\n## Scale of a programme"),
+    ("runtimes", "spacemission/calc.py", 'MEASURED_CELL_CALC = "1.49.10"',
+     'MEASURED_CELL_CALC = "1.50.0"'),
+    ("runtimes", "spacemission/calc.py", 'MEASURED_DEST_CALC = "1.49.10"',
+     'MEASURED_DEST_CALC = "1.50.0"'),
+    ("runtimes", "spacemission/calc.py", "(True,  True):    2_052,", "(True,  True):    2_050,"),
+    ("runtimes", check_docs.RUNTIME_LOGS[0], '"wall_s": 365.6', '"wall_s": null'),
 ]
 
 
@@ -123,3 +130,21 @@ def test_every_number_in_the_destination_table_is_held(copy):
             assert check_docs.CHECKS["destinations"](str(copy))[0], (row, number)
             tried += 1
     assert tried > 20
+
+
+def test_every_measured_second_is_held(copy):
+    """A second or more off in any cell of either table is found."""
+    text = (copy / "spacemission/calc.py").read_text(encoding="utf-8")
+    tried = 0
+    for name in ("MEASURED_DEST_SECONDS", "MEASURED_CELL_SECONDS"):
+        start = text.index("\n%s: " % name)
+        end = text.index("\n}", start)
+        for found in re.finditer(r"(?<=[ (:])\d[\d_]*(?=[,)])", text[start:end]):
+            for off in (-2, 2):
+                at = start + found.start(), start + found.end()
+                wrong = str(int(found.group().replace("_", "")) + off)
+                (copy / "spacemission/calc.py").write_text(
+                    text[:at[0]] + wrong + text[at[1]:], encoding="utf-8", newline="\n")
+                assert check_docs.CHECKS["runtimes"](str(copy))[0], (name, found.group())
+                tried += 1
+    assert tried == 2 * check_docs.CHECKS["runtimes"](REPO)[1]

@@ -86,8 +86,10 @@ Current: calc `1.50.0`, spacemission `0.1.0` (checked by `check_docs.py`).
   together, and economicspace's check 7 holds this one to its own. A repin can
   move numbers: verify it like any other change.
 - Measured runtimes live in `MEASURED_CELL_SECONDS` and
-  `MEASURED_DEST_SECONDS` in calc.py, and economicspace's check 9 holds its
-  README and launchers to them. A re-measurement is a release here first.
+  `MEASURED_DEST_SECONDS` in calc.py. `check_docs.py` holds each to the log of
+  the run that took it, copied from spaceruns into `runtimes/` and named in
+  `RUNTIME_LOGS`; economicspace's check 9 holds its README and launchers to the
+  constants. A re-measurement is a release here first.
 
 ## The Rust engine
 
