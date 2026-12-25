@@ -92,5 +92,16 @@ def test_the_stamp_is_a_literal_in_the_source():
     assert found == [calc.CalcConfig.pipeline_version]
 
 
+def test_the_progress_line_is_the_one_the_dashboard_reads():
+    """economicspace's `ui.py` sizes its bar with this expression, `_COUNT_RE`.
+
+    Reworded, the line still prints and the bar stops moving, with no error.
+    """
+    line, = re.findall(r'print\(f"(.*) evaluated ', inspect.getsource(calc))
+    shown = line.format(i=1234, n=1596882) + " evaluated"
+    found = re.search(r"([\d,]+)\s*/\s*([\d,]+)\s+evaluated", shown)
+    assert found and found.groups() == ("1,234", "1,596,882")
+
+
 def test_the_package_version_is_a_tag():
     assert re.fullmatch(r"\d+\.\d+\.\d+", spacemission.__version__)

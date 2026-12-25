@@ -31,6 +31,11 @@ answer a question.
   economicspace, into `runtimes/`, and `check_docs.py` has a new check,
   `runtimes`, that holds every one of them to it. economicspace's checker read
   four of them, and only after a repin.
+- README has the guide to `profitability_catalog.csv` that was in
+  economicspace's, and says which cost columns are already sums of others:
+  adding up every one counted the hardware twice. `check_docs.py` has a new
+  check, `columns`, that holds every column it names to calc.py. A test holds
+  the progress line to what economicspace's dashboard reads.
 
 ## 0.1.0 - 2026-12-24
 
