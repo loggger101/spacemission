@@ -23,6 +23,7 @@ read), and `CHECKS` at the end is the list.
                    derived again from the quotes it names
     scope          which checks `verify.py` runs, wherever that is written
     anchors        the headings other repositories link to are still there
+    columns        every output column README explains is one calc.py writes
     runtimes       every measured wall clock in calc.py, against the log of
                    the run that took it
 
@@ -69,12 +70,14 @@ PATHS = ("input_dir", "output_dir", "transportation_subdir", "asteroid_catalog_f
 # CITATIONS.md link to by full address, which no check there can follow.  Its
 # notes at the tag notes-v1.105.0 are among them and cannot be edited, so a
 # heading they name keeps its name.
-LINKED_FROM_OUTSIDE = (
-    "beneficiation", "gaps-in-what-the-model-charged-for", "programme-scale",
-    "the-propulsion-and-storage-catalog", "what-a-kilogram-is-worth",
-    "what-the-model-charges-for", "what-the-model-deliberately-does-not-charge-for",
-    "what-the-model-does-not-capture", "what-the-rock-is-made-of",
-    "where-the-material-is-sold")
+LINKED_FROM_OUTSIDE = {
+    "README.md": ("reading-profitability_catalogcsv",),
+    "MODEL.md": (
+        "beneficiation", "gaps-in-what-the-model-charged-for", "programme-scale",
+        "the-propulsion-and-storage-catalog", "what-a-kilogram-is-worth",
+        "what-the-model-charges-for", "what-the-model-deliberately-does-not-charge-for",
+        "what-the-model-does-not-capture", "what-the-rock-is-made-of",
+        "where-the-material-is-sold")}
 
 DESTINATION_HEADER = "| Destination | Launch cost avoided | kg in LEO per kg | Chain |"
 PRICE_HEADER = ("| Commodity | `earth_surface` | `leo` | `cislunar` | `lunar_surface` "
@@ -401,10 +404,35 @@ def scope(root):
 
 
 def anchors(root):
-    """The MODEL.md headings economicspace links to by full address."""
-    have = docs.slugs(_text(root, "MODEL.md"))
-    return ["MODEL.md has no heading for #%s, which economicspace links to" % anchor
-            for anchor in LINKED_FROM_OUTSIDE if anchor not in have], len(LINKED_FROM_OUTSIDE)
+    """The headings economicspace links to by full address."""
+    bad, read = [], 0
+    for name, wanted in LINKED_FROM_OUTSIDE.items():
+        have = docs.slugs(_text(root, name))
+        read += len(wanted)
+        bad += ["%s has no heading for #%s, which economicspace links to" % (name, anchor)
+                for anchor in wanted if anchor not in have]
+    return bad, read
+
+
+def columns(root):
+    """Every column README's guide to the output names is a key in calc.py.
+
+    The guide came from economicspace on 2026-12-24, where nothing would have
+    noticed a column renamed here.  `x_*` stands for every column that starts
+    or ends that way, and at least one has to.
+    """
+    text = _text(root, "README.md")
+    at = text.find("\n## Reading `profitability_catalog.csv`")
+    guide = text[at:text.find("\n## ", at + 1)] if at >= 0 else ""
+    named = [name for row in re.findall(r"^\| (`[^|]*)\|", guide, re.M)
+             for name in re.findall(r"`([^`]+)`", row)]
+    keys = set(re.findall(r"""["']([A-Za-z][\w$]*)["']""", _text(root, CALC)))
+    bad = [] if named else ["README has no table of output columns this check can read"]
+    for name in named:
+        want = re.compile(re.escape(name).replace(r"\*", r"\w*") + r"\Z")
+        if not any(want.match(key) for key in keys):
+            bad.append("README explains the column %s, and calc.py writes no such name" % name)
+    return bad, len(named)
 
 
 def _constants(text, prefix):
@@ -472,7 +500,7 @@ CHECKS = {"links": links, "structure": structure, "dashes": dashes,
           "docstrings": docstrings, "ascii": ascii_output, "pairs": pairs,
           "help": settings_help, "stamps": stamps, "pins": pins, "counts": counts,
           "destinations": destinations, "prices": prices, "scope": scope,
-          "anchors": anchors, "runtimes": runtimes}
+          "anchors": anchors, "columns": columns, "runtimes": runtimes}
 
 
 def main():
