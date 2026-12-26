@@ -41,7 +41,6 @@ SPACESHEET = (
     "_fleet_refinement_cached", "_load_csv", "_market_mode", "_ops_value",
     "_programme_ladder_cached", "window_phasing_au", "G0_M_S2",
     "asteroid_refinery",        # its `__module__` is how the page finds cargo.py
-    "with_composition",
 )
 
 # The orbital constants its page cites by the line they are assigned on, in
