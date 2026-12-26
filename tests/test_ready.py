@@ -126,6 +126,52 @@ def test_each_column_is_missed_by_name(desk, field, column):
     assert found[0][2] == ready.WITHOUT.get(field, {}).get(column, ready.UNKNOWN)
 
 
+# ------------------------------------------------ what a destination's prices leave out
+def priced(desk, destination, without):
+    """The desk's price table, for `destination`, without some columns."""
+    write(path_of(desk, "mineral_catalog_file"),
+          [name for name in TABLES["mineral_catalog_file"] if name not in without],
+          "mineral_catalog_file", delivery_destination=destination)
+    desk.delivery_destination = destination
+
+
+@pytest.mark.parametrize("destination", sorted(ready.LEAVES_OUT))
+def test_what_a_destination_leaves_out_is_not_missing(desk, destination, capsys):
+    """Every earth_surface run was called stale from 0.2.0 to 0.4.0, and
+    spaceruns archives no result that is."""
+    priced(desk, destination, ready.LEAVES_OUT[destination])
+    assert ready.gaps(desk) == []
+    checking.schema_check(desk)
+    assert "STALE" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("destination", sorted(calc.DELIVERY_ARCHITECTURES))
+def test_a_destination_is_excused_nothing_else(desk, destination):
+    """Each of those columns elsewhere, and any other column there."""
+    excused = ready.LEAVES_OUT.get(destination, ())
+    for column in ready.READS["mineral_catalog_file"]:
+        if column == "delivery_destination":
+            continue
+        priced(desk, destination, [column])
+        assert [what for _name, what, _does in ready.gaps(desk)] == (
+            [] if column in excused else [column])
+
+
+def test_a_table_that_names_no_destination_is_excused_nothing(desk):
+    """Not by the run's own destination: the prices may be for another."""
+    left_out = ready.LEAVES_OUT["earth_surface"]
+    priced(desk, "earth_surface", [*left_out, "delivery_destination"])
+    assert {what for _name, what, _does in ready.gaps(desk)} == {
+        *left_out, "delivery_destination"}
+
+
+def test_what_is_left_out_is_of_a_destination_and_a_column_there_is():
+    """An entry that matches nothing would excuse something later."""
+    assert set(ready.LEAVES_OUT) <= set(calc.DELIVERY_ARCHITECTURES)
+    for columns in ready.LEAVES_OUT.values():
+        assert columns and set(columns) <= set(ready.READS["mineral_catalog_file"])
+
+
 @pytest.mark.parametrize("column", ready.READS["asteroid_catalog_file"])
 def test_each_column_of_a_split_catalog_is_missed_from_its_own_file(split, column):
     told = column in ready.COMPOSITION

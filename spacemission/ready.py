@@ -85,6 +85,14 @@ WITHOUT = {
 }
 UNKNOWN = "the model reads it, and nothing else says it is missing"
 
+# The columns a destination's price table never has, by the destination it says
+# it is for.  They are not missing: nothing is repriced on Earth, so spacevalue
+# writes no in-space columns there, and the model goes without (`loading.py`).
+LEAVES_OUT = {
+    "earth_surface": ("refining_kwh_per_kg", "price_before_processing_usd_per_kg",
+                      "value_route"),
+}
+
 # The operational costs are one figure a ROW, so a figure an older table lacks
 # is a missing row.  `_ops_value` has a default for each, silent and
 # flattering; these are the ones whose default takes a term out of the model
@@ -195,8 +203,11 @@ def gaps(config):
         reads["composition_file"] = COMPOSITION
         reads["asteroid_catalog_file"] = [
             column for column in READS["asteroid_catalog_file"] if column not in COMPOSITION]
+    left_out = LEAVES_OUT.get(priced_for(config), ())
     for field, path, _stage in tables:
         name, have = os.path.basename(path), set(_columns(path))
+        if field == "mineral_catalog_file":
+            have.update(left_out)
         out += [(name, column, WITHOUT.get(field, {}).get(column, UNKNOWN))
                 for column in reads[field] if column not in have]
         if field == "operational_costs_file" and "category" in have:

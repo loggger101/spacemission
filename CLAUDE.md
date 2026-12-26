@@ -76,7 +76,7 @@ CLAUDE.md means the files here.
 
 ## Releases and stamps
 
-Current: calc `1.50.1`, spacemission `0.4.0` (checked by `check_docs.py`).
+Current: calc `1.50.1`, spacemission `0.4.1` (checked by `check_docs.py`).
 
 - **Changing any number a run produces means bumping `pipeline_version`.**
   Bumping it does not mean a number moved. Comments, docstrings and console
@@ -429,6 +429,8 @@ there first. `rust.yml` runs the check on Linux.
   table without it moves the answer in silence. `tests/test_ready.py` holds the
   list to the source against `tests/table_columns.json`, and `verify.py` holds
   that file to the tables.
+- **A column a destination's prices never have goes in `ready.LEAVES_OUT`**, or
+  every run there is called stale and spaceruns archives none of them.
 
 ## Correctness invariants
 

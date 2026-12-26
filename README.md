@@ -32,7 +32,7 @@ charge for and what it cannot capture is in [MODEL.md](MODEL.md).
 ## Installing it
 
 ```bash
-pip install git+https://github.com/loggger101/spacemission@v0.4.0
+pip install git+https://github.com/loggger101/spacemission@v0.4.1
 ```
 
 It needs Python 3.12 or later, numpy and pandas below 3.1, and nothing else.
@@ -236,12 +236,12 @@ Python 3.12 and later. Nothing has to be compiled:
 
 | computer | file |
 |---|---|
-| Windows, Intel or AMD | `es_core-0.4.0-cp312-abi3-win_amd64.whl` |
-| Linux, Intel or AMD | `es_core-0.4.0-cp312-abi3-manylinux_2_28_x86_64.whl` |
-| Linux, ARM | `es_core-0.4.0-cp312-abi3-manylinux_2_28_aarch64.whl` |
+| Windows, Intel or AMD | `es_core-0.4.1-cp312-abi3-win_amd64.whl` |
+| Linux, Intel or AMD | `es_core-0.4.1-cp312-abi3-manylinux_2_28_x86_64.whl` |
+| Linux, ARM | `es_core-0.4.1-cp312-abi3-manylinux_2_28_aarch64.whl` |
 
 ```bash
-pip install https://github.com/loggger101/spacemission/releases/download/v0.4.0/es_core-0.4.0-cp312-abi3-win_amd64.whl
+pip install https://github.com/loggger101/spacemission/releases/download/v0.4.1/es_core-0.4.1-cp312-abi3-win_amd64.whl
 ```
 
 `SHA256SUMS`, beside them, has each file's checksum; pip checks it if the

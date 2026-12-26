@@ -15,6 +15,30 @@ the releases with the measurement behind each, and the config fields and output
 columns every stamp added, which is what says whether an archived CSV can
 answer a question.
 
+## 0.4.1 - 2026-12-26
+
+**calc `1.50.1`, unchanged: no number moves.** A run at `earth_surface` is no longer
+called stale.
+
+Nothing is repriced on Earth, so spacevalue's table for it has no in-space columns, and
+three of those are on the list of columns the model reads. From 0.2.0, which made that
+list whole, to 0.4.0, every `earth_surface` run said `The input is STALE` and had
+`stale_tables` in its manifest, and spaceruns archives no result that has it. No result
+was lost: no full run is on record with those releases.
+
+`ready.LEAVES_OUT` says which columns a destination's price table never has, and
+`ready.gaps` does not count them as missing from a table that says it is for that
+destination. Any other column is still missed there, and those three still are at every
+other destination and in a table that names none.
+
+**Measured** on `data-2026-12-03b` and `prices-2026-12-02c` in Rust, against 0.4.0:
+20,000 asteroids at `earth_surface` (11,572 rows) and at `cislunar` (10,202) give the
+same result files to the byte, and the published rows of calc 1.50.1 in every column but
+`catalog_date`. At `earth_surface` the manifest no longer has `stale_tables`, and
+spaceruns' check of a finished cell takes the result it refused.
+
+No config field or output column is added.
+
 ## 0.4.0 - 2026-12-26
 
 **calc `1.50.1`, unchanged: no number moves.** What goes on before a run and after
