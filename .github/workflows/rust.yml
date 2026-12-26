@@ -165,7 +165,8 @@ jobs:
 
       # Its own interpreter, because its pin guard refuses an editable copy of
       # this package.  A release is a tag and a repin there; both are made here,
-      # in the clone, for the commit under test.
+      # in the clone, for the commit under test.  Its list of engine files is
+      # emptied, or it would fetch the last release's over the one built here.
       - name: economicspace's Stages 1 to 3 from their pins, with this commit as its Stage 4
         run: |
           url=https://github.com/loggger101/economicspace
@@ -176,6 +177,7 @@ jobs:
           cd "$W/economicspace"
           git log -1 --format='economicspace %H %s'
           sed -i -E "s|git\+https://github.com/loggger101/spacemission@v[0-9.]+|git+$HERE/spacemission@$TAG|" requirements.txt modules/_runtime.py
+          : > requirements-rust.txt
           python -m venv "$W/venv"
           "$BIN/python" -m pip install -q -r requirements-lock.txt -r requirements.txt -r requirements-verify.txt
           "$BIN/python" run_pipeline.py --stages 123 --destination cislunar --yes

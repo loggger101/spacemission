@@ -313,6 +313,8 @@ What counts as evidence:
 from the equations and holds it to the row this model wrote. **Before merging a
 model change**, run its `py verification_sheet.py --check` against an
 economicspace checkout with this branch installed, on a row the branch wrote.
+That checkout fetches the engine of the release it pins by itself: empty its
+`requirements-rust.txt` first, or the branch is run with the last release's.
 If an equation changed, its change is ready first and merges just after; a
 clean run that exits 3 means only that its `DERIVES_CALC` is to be raised. The
 names it reads are in `tests/test_consumer_contract.py`: rename or drop one
