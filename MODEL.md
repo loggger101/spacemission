@@ -152,189 +152,23 @@ for the full record.
 
 ### What a kilogram is worth
 
-The pricing is [spacevalue](https://github.com/loggger101/spacevalue)'s, which
-was this pipeline's Stage 2 until master v1.59.0; Stage 2 now installs one of
-its published price releases. This section describes what those tables hold.
+The prices are [spacevalue](https://github.com/loggger101/spacevalue)'s, and
+its [PRICING.md](https://github.com/loggger101/spacevalue/blob/main/PRICING.md)
+explains them: what each destination's launch costs a buyer, what a commodity
+sells for there, why the factors differ by destination, and which results look
+wrong and are not. What this model needs to know of them:
 
-In-space prices are the launch cost avoided, **derived** rather than
-tabulated: the cheapest LEO price a buyer can book today (Falcon Heavy
-expendable, chosen by a rule spacecost asserts at import), carried further by
-walking a chain of real stages backwards from the payload (`delivered_cost_usd_per_kg` over
-`_DELIVERY_LEGS`, both re-exported here from spacevalue, which takes them from
-`spacecost.delivery`, where every leg's Δv is a lookup into the same table
-Stage 3 reads). Staging is modelled
-leg-by-leg because it matters, a
-single stage flying the whole 6,100 m/s to the lunar surface needs 12.81 kg
-in LEO per kg landed against 5.28 kg for the tug-plus-lander pair that would
-actually be flown.
-
-| Destination | Launch cost avoided | kg in LEO per kg | Chain |
-|-------------|--------------------|------------------|-------|
-| `earth_surface` *(default)* | - | - | Terrestrial commodity prices |
-| `leo` | $2,555/kg | 1.00 | Falcon Heavy (expendable) $/kg-to-LEO |
-| `gto` | $5,168/kg ($414 of it stage hardware) | 1.86 | LEO to GTO (2,455 m/s), the perigee burn alone, no plane change |
-| `geo` | $8,462/kg ($937 of it stage hardware) | 2.95 | LEO to GTO (2,455 m/s), then 1,836 m/s to circularise and remove 28.5 deg |
-| `cislunar` | $7,236/kg ($742 of it stage hardware) | 2.54 | TLI + NRHO insertion (3,600 m/s), cryo tug |
-| `lunar_surface` | $48,227/kg ($34,738 of it stage hardware) | 5.28 | TLI + LOI (4,050 m/s) tug, then 2,050 m/s lander |
-| `mars_orbit` | $9,154/kg ($1,046 of it stage hardware) | 3.17 | TMI (3,600 m/s) + MOI (900 m/s) into the 1-sol staging orbit |
-| `mars_surface` | $140,732/kg ($119,085 of it stage hardware) | 8.47 | TMI (3,600 m/s), then entry and landing at 30% surviving mass, the descent stage inside it (spacecost v0.23.0) |
-
-`gto` is a refuelling depot in a standard 28.5 deg transfer orbit, topping up
-GEO-bound satellites before their apogee burn. Its chain is the first leg of
-`geo`'s, so a kilogram there is never the dearer of the two, and it sits
-under the cheapest direct launch to GTO, which spacecost tests. It serves
-GEO's customers one burn earlier, so it takes `geo`'s utility profile by
-reference rather than a second copy; what differs is the price and the
-market, whose ceiling is anchored on the apogee propellant of a year's
-launches to GTO rather than on station-keeping for the standing fleet.
-Capture only binds the ellipse at perigee, as at cislunar, and no plane
-change is charged, which is optimistic for a high-inclination arrival; see
-`_gto_capture_dv_km_s`. It is wired in and has **not** been through a
-campaign: no cell in the matrices below is a `gto` cell.
-
-`geo` is a geostationary servicing depot, and it is the only destination in
-this model with a **paying customer today**: roughly 610 active satellites,
-and MEV-1 and MEV-2 have already docked with and station-kept commercial GEO
-spacecraft. It is also the only one that pays a **plane change**. An asteroid
-arrives near the ecliptic and GEO is equatorial, so 23.44 deg has to be bought
-out on arrival; a launch from Canaveral parks at 28.5 deg and buys a slightly
-bigger one. Those are two different numbers for the same manoeuvre, 1,730 and
-1,836 m/s against 1,477 coplanar, and the model keeps them apart on purpose.
-
-Its market is the narrow one. A depot refuels and services satellites, so the
-volatiles hold most of their value and the structural metals lose most of
-theirs: water is worth $9,818/kg there against cislunar's $10,607, while iron
-is worth **$1,649/kg against cislunar's $7,337**. It is the first destination
-whose utility overrides run downward on the metals rather than the volatiles,
-and the argument is different in kind: the lunar and martian discounts are
-about local **supply**, and this one is about local **demand**. Nobody launches
-a kilogram of copper to geostationary orbit, so asteroid copper substitutes for
-nothing there.
-
-`mars_orbit` is the 250 x 33,793 km 1-sol elliptical staging orbit NASA
-DRA 5.0 parks a Mars vehicle in; its period matches a sol to within a minute.
-Capture there only has to **bind** the ellipse rather than circularise it, so
-MOI is 900 m/s where a 200-km orbit costs 2,100 at the same arrival energy,
-the same trade NRHO wins on at the Moon. It is the only Mars destination that
-enters no atmosphere and lands nothing, so it pays neither the entry-survival
-fraction below nor a lander, and it is the one in-space destination whose
-**utility profile is the base one**: everything martian sits 4,100 m/s of
-ascent away, so a depot there competes with Earth freight, not with the crust.
-
-Mars' entry survival fraction is measured, not assumed: MSL landed 899 kg of
-a 3,153 kg entry mass (28.5%) and Perseverance 1,026 of 3,369 (30.5%), on
-JPL's best-estimated entry trajectories. The
-lander dry-mass fraction of 0.20 is the Apollo LM descent stage (2,134 kg dry
-on 8,200 kg of propellant).
-
-⚠️ **The two surface figures are marginal-transport lower bounds.** They price
-the propellant, the launch of every stage and, since spacecost `v0.4.0`, what
-building the expended stages costs, on the cheapest LEO price a buyer can book,
-with no first-of-kind development, no programme overhead and no cadence limit.
-Real delivered cost today is far higher; CLPS lunar landers run on the order of
-$1M/kg at ~100 kg scale. Read them as "what it could cost at industrial scale",
-not "what it costs now".
-
-The surface figures include building the stages a chain expends (since
-spacecost `v0.4.0`): that is 72% of the lunar price and 85% of the Mars one,
-against 8-11% at the orbital destinations, which is why both surfaces rose
-while every orbit fell at that repin.
-
-A kilogram sitting at a depot is worth **the better of its two fates**, and
-the pipeline picks per commodity:
-
-- **Used in space**: worth its terrestrial price **plus** the launch bill
-  delivering it avoids, scaled by the in-space utility factor (base profile:
-  water 1.00, structural metals 0.70, silicates 0.25, carbon 0.40, organics
-  0.20), less the cost of refining it into a usable article on site. Note the
-  *plus*: the launch cost is on top of the material, not instead of it.
-- **Shipped down**: worth its terrestrial price **minus** the downleg:
-  capsule + TPS + recovery + depot-departure burn, derived from the same
-  Stage 3 rates Stage 4 charges for an Earth return. ~$25,400/kg from LEO,
-  ~$27,200/kg from NRHO. Coming down is far cheaper than going up.
-
-This is what puts an honest number on platinum at a depot. Its in-space
-utility is 0.00, nobody in orbit wants platinum, but it is still platinum,
-so it is priced by shipping it home rather than written off:
-
-| Commodity | `earth_surface` | `leo` | `cislunar` | `lunar_surface` | `mars_surface` | Route |
-|-----------|----------------|-------|------------|-----------------|----------------|-------|
-| water | $0.001/kg | $2,352 | $7,033 | $28,733 | $34,980 | used in space |
-| iron | $0.32/kg | $1,558 | $4,835 | $21,472 | $56,063 | used in space |
-| nickel | $15.44/kg | $1,574 | $4,851 | $33,544 | $98,298 | used in space |
-| platinum | $41,629/kg | $16,259 | $14,467 | $0 | $0 | shipped to Earth |
-| gold | $116,633/kg | $91,263 | $89,472 | $73,103 | $24,581 | shipped to Earth |
-| rhodium | $302,217/kg | $276,847 | $275,056 | $258,686 | $210,165 | shipped to Earth |
-| olivine | $0.05/kg | $433 | $1,603 | $1,241 | $2,609 | used in space |
-| carbon | $0.20/kg | $810 | $2,683 | $19,079 | $2,603 | used in space |
-
-Every price is what the pinned spacevalue gives from its quote snapshot
-`metals-2026-12-02`, the one behind the price release economicspace installs,
-and `check_docs.py` derives each again. Gold and platinum carry a recorded
-futures close, so they move when the snapshot does; the rest are reference
-prices. Four things in that table are worth reading twice:
-
-- **Cislunar is worse than LEO for anything shipped down**: it is further from
-  the customer, and the downleg is what sets the price.
-- **Platinum is worth exactly $0 at Mars, and on the Moon.** The downleg costs
-  $92,052/kg from Mars and $43,531/kg from the Moon, both more than platinum
-  sells for on Earth, and nobody there buys it. That is the correct answer, not
-  a bug. The Moon's is close, so a dearer quote turns it positive. Gold, rhodium
-  and iridium sell for more than either downleg and keep what is left after it.
-- **Water at Mars captures a quarter of its freight, and at the Moon three
-  fifths** (its price over the launch cost avoided, in the table of
-  destinations), because Mars has its own ground ice and the Moon's is in
-  permanently shadowed craters.
-- **Olivine is worth less on the Moon than at a cislunar depot** even though the
-  surface costs over six times as much to reach.
-  Shipping rock to a body made of rock is not a business.
-
-The `value_route` column records which fate was chosen for every row.
-
-⚠️ The prices and the downleg are derived; the utility fractions are
-**engineering judgements**. They are the softest assumption in the pipeline
-and live in one table for exactly that reason.
-
-#### Utility is per destination, because the alternative to importing is not always launching
-
-The freight table above says what Earth would pay to put a kilogram somewhere.
-It does **not** say whether anyone there wants it, and that answer is not a
-function of distance. It is a function of what the destination can dig up for
-itself.
-
-- **LEO and cislunar** are empty space. Nothing is available locally at any
-  price, so the only substitute for asteroid material is the same material
-  launched from Earth. These carry the base profile unchanged, and every other
-  destination is defined as a deviation from them.
-- **The lunar surface** sits on silicate regolith carrying 5-15 wt% FeO plus
-  mare ilmenite, and on polar water ice. Water drops to 0.60 (the ice is in
-  permanently shadowed craters at ~40 K with no sunlight to work by), iron and
-  Fe-Ni to 0.45, silicates to 0.03. Carbon is *not* discounted; solar-wind
-  implantation leaves it at ~100 ppm, which is not a resource.
-- **The Martian surface** has metres-thick mid-latitude ground ice, 1-3 wt%
-  hydrated regolith measured by Curiosity's SAM, a 95.1% CO₂ atmosphere and a
-  globally oxidised crust. Water drops to 0.25, carbon to 0.02, silicates to
-  0.02, iron to 0.40.
-- **Nickel, cobalt and copper are undiscounted everywhere.** No concentrated
-  ore of any of them is known on either body, and they are what motors,
-  batteries and wiring are made of.
-
-⚠️  **Prices still rise with distance**, and reading this table as though they
-do not is the standard mistake: Mars freight is 10.6 kg-in-LEO per kg delivered
-and that still dominates. They simply no longer rise as *fast* as the freight
-does, and the volatiles that once carried the Mars result rise least, water at
-Mars is 2.7× its LEO price now against 11× before. **Every override runs
-downward**, deliberately; why that constraint exists, and why a PGM settlement
-market was considered and rejected, are in
-[CLAUDE.md](CLAUDE.md#the-model-load-bearing-assumptions-do-not-fix).
-
-**The import budget is split per commodity class.** One shared depot budget
-meant a 20 t/yr Mars base absorbing 20 t of water *and* 20 t of platinum *and*
-20 t of olivine. `_DEMAND_SHARE_BY_CLASS` partitions it, propellant 0.55,
-structural 0.25, shielding 0.15, chemical 0.05, and `annual_market_kg` is
-**routed**, so a commodity flown home saturates the terrestrial market rather
-than a depot's import budget. Platinum at LEO was capped at the depot's
-500 t/yr against the world's actual 180 t/yr.
+- **A price belongs to one destination.** Stage 2 installs one destination's
+  table, and `destination_check()` compares it with the mission's.
+- **A kilogram at a depot takes the better of two fates**, used there or
+  shipped home, and `value_route` says which. A commodity shipped home already
+  has the trip down taken off its price, so the mission never pays for it.
+- **`annual_market_kg` follows the route**: the Earth market for a commodity
+  shipped home, the depot's import budget, split by kind of cargo, for one used
+  there. That ceiling is what stops a large mission selling everything at the
+  first kilogram's price.
+- **The utility factors in a price are judgement**, the softest input to any
+  result here.
 
 ### What it costs to get there
 
@@ -351,7 +185,19 @@ The destination is a different mission, not a different label:
 reads as a bug and is not one: capturing into LEO must kill the entire
 arrival hyperbola, while capturing into an NRHO depot only has to *bind* the
 orbit, with the burn taking the Oberth benefit at low perigee. The advantage
-widens as arrival energy falls: 5.6× at v_inf = 1 km/s, 2.7× at 5 km/s.
+widens as arrival energy falls: 5.6× at v_inf = 1 km/s, 2.6× at 5 km/s.
+
+**GEO is the only destination that pays a plane change.** An asteroid arrives
+near the ecliptic and GEO is equatorial, so 23.44 degrees has to be bought out.
+That makes the last burn 1,730 m/s against 1,477 with no plane change. The same
+burn for a kilogram launched from Earth is 1,836, because Canaveral parks at
+28.5 degrees. The price of the cargo uses that one and the mission this one, and
+they are kept apart on purpose (`_geo_capture_dv_km_s`).
+
+**GTO and Mars orbit only have to bind an ellipse**, as the cislunar depot does.
+At Mars that is 900 m/s where a 200 km circular orbit costs 2,100 at the same
+arrival speed. At GTO no plane change is charged, which is optimistic for an
+asteroid whose orbit is steeply inclined (`_gto_capture_dv_km_s`).
 
 **Mars is a different journey, not a discounted Earth return.**
 `_asteroid_to_mars_dv_km_s` runs the heliocentric transfer from the
@@ -376,125 +222,35 @@ produced it.
 
 ## The propulsion and storage catalog
 
-These tables live in [`spacecost`](https://github.com/loggger101/spacecost);
-economicspace's Stage 3 drives the package, and `check_docs.py` holds every
-count below to the tables themselves.
+The tables are [spacecost](https://github.com/loggger101/spacecost)'s, and
+economicspace's Stage 3 writes them. What the rows hold and how to read them,
+the storage classes, the tank percentages and the launchers that are not
+rockets among them, is in
+[its README](https://github.com/loggger101/spacecost#reading-the-propulsion-and-storage-rows).
+`check_docs.py` holds every count below to the tables. What this model does
+with them:
 
-### Propellants: 41 rows
-
-Each carries specific impulse, blended density, $/kg, boil-off rate, a
-low-thrust Δv penalty, a **storage class**, a derived
-**tankage mass**, a maturity **status**, and whether the asteroid itself can
-supply it.
-
-| Status | Count | Rows |
-|---|---|---|
-| operational | 23 | kerolox, hydrolox, methalox, MMH/NTO, UDMH/NTO, Aerozine-50/NTO, hydrazine, green monoprop (ASCENT), HTP mono + bi, cold gas, solid APCP, xenon, krypton, argon, iodine, water electrothermal, water ion, hydrazine arcjet, electrospray, FEEP, PPT, solar sail |
-| development | 8 | nuclear thermal, nuclear electric, solar-thermal H2, solar-thermal steam, VASIMR, MPD, metal/water (ALICE), cryogenic argon |
-| concept | 9 | Li/F2/H2, CO/LOX, mass driver, Orion nuclear pulse, direct fusion drive, antimatter, magsail/e-sail, momentum tether, beamed laser-thermal |
-| retired | 1 | mercury ion, banned under the Minamata Convention |
-
-**Only the 23 operational rows are in the default search, and only 21 of those
-can fly this mission profile.** Solid APCP is excluded because it cannot be
-relit for a return burn years later; the solar sail because it is
-propellantless and the rocket equation would report that it moves any payload
-for free. Set `operational_propellants_only = False` to admit the rest, but
-understand that a profit-maximising search will then fly every asteroid on
-antimatter, which is why the gate exists.
-
-Three of the additions matter more than the row count suggests:
-
-- **Krypton** is, by unit count, the most-flown electric propellant in history,
-  every Starlink v1.0 Hall thruster ran it, and it was absent. It is about
-  13× cheaper than xenon at two-thirds the Isp ($794/kg since spacecost
-  `v0.10.0`, the centre of a $300-$2,100 band; 33× at the unsourced $300
-  before it), and it pays for that with a much
-  worse tank (0.872 kg/L supercritical against xenon's 1.868, so 7.9% of its
-  own mass by the COPV formula against the 5.1% Dawn flew for xenon).
-- **Iodine** stores as a *solid* at ambient pressure, ρ 4.93 kg/L, so its
-  reservoir is 0.2% of the propellant it holds, the best storage density of
-  anything flying. ThrustMe flew it in 2020. It wins a large share of targets
-  in the current model precisely because of that.
-- **Water, electrothermally heated**, is the propellant the idea of a
-  self-refuelling mining craft actually rests on: 1.00 kg of asteroid water
-  per kg of propellant against hydrolox's 1.286, with no electrolyser and no
-  cryogenic tank, at 190 s of Isp against 452. Honeybee's WINE demonstrated
-  the full mine-boil-thrust loop in a vacuum chamber in 2018.
-
-### Storage classes and tankage
-
-Tank mass scales with the **volume** enclosed, not the propellant mass inside
-it. `tank_kg_per_L` is derived per class, a flight-anchored multiple of
-0.025 kg/L for the unpressurised classes, and `1.5·p/(PV/W)` off a 40 km COPV
-performance factor for the pressurised ones. Xenon is the exception since
-spacecost `v0.24.0`: it carries the tank Dawn flew, 21.6 kg around 425 kg,
-because the COPV formula came out two and a half times lighter. No flown tank
-mass was found for argon, krypton or nitrogen, so they keep the formula and are
-flattered beside xenon.
-
-The percentage column below is therefore a *consequence* of the named
-propellant's density, not a property of the class: two propellants in the same
-class pay different fractions if they store at different densities, which is
-the whole point of putting volume in the model.
-
-| Storage class | Named propellant | Tank as % of that propellant's mass |
-|---|---|---|
-| sublimating solid | iodine (4.93 kg/L) | 0.2% |
-| supercritical gas, 10 MPa | xenon (1.868 kg/L) | 5.1%, as Dawn flew it; the formula gives 2.05% |
-| storable liquid | MMH/NTO (1.16 kg/L) | 2.2% |
-| benign liquid | water (1.0 kg/L) | 2.3% |
-| mild cryogen | LOX (1.14 kg/L) | 2.5% |
-| solid motor | APCP (1.80 kg/L) | 6.9%, Star 48B measures 6.2-6.5% (short and long nozzle; Northrop Grumman *Propulsion Products Catalog*, 2016) |
-| deep cryogen, blended | hydrolox (0.361 kg/L) | 9.7%, Centaur III measures ~9.7% |
-| supercritical gas, 18 MPa | krypton (0.872 kg/L) | 7.9% |
-| supercritical gas, 30 MPa | cold gas N2 (0.302 kg/L) | 38% |
-| deep cryogen, neat | LH2 for NTP (0.0708 kg/L) | 53% |
-
-### Launch vehicles: 76 rows
-
-48 operational and Earth-based (the default search), twelve in development
-(Starship, New Glenn 9x4, Neutron, Terran R, Nova, Eclipse, Tianlong-3, Long
-March 9 and 10, Soyuz-5, Epsilon S, Hyperbola-3), seven retired benchmarks, and
-nine concepts: eight **non-rocket** ones plus SLS Block 1B, which never flew.
-Since spacecost `v0.4.0` every row also says who can buy it (`availability`)
-and carries a low/high band on its price and payload, with the headline at the
-band's geometric centre.
-
-⚠️  **Stage 4 flies every `operational` row**, and spacecost `v0.4.0`
-took that from 17 to 48, most of the new ones Chinese and Russian vehicles a
-Western buyer cannot book.
-
-On the non-rocket rows, read `max_accel_g` before the price. SpinLaunch is
-~10,000 g and a light-gas gun ~30,000 g: that passes propellant, water and
-steel billets and destroys every mining rig, optic, reaction wheel and radio
-in the catalog. They do not have a cost problem, they have a payload problem,
-and this pipeline cannot represent a split manifest.
-
-The lunar mass driver and lunar space elevator are excluded structurally
-rather than by maturity, Stage 4 departs from Earth, and their payload
-columns are annual throughput, so reading them would be a unit error. The
-**lunar elevator** is the one worth not dismissing: unlike Earth's it needs no
-new material, because the Moon's shallow gravity well and the Earth-Moon L1
-balance point put the required specific strength inside what Zylon and M5
-already deliver (Pearson 1979; Eubanks & Radley 2016).
-
-### Storage systems: 20 rows
-
-A new `storage_systems.csv`, covering four domains that had previously been
-represented by a single column:
-
-- **propellant**: the tankage constants above, MLI, vapour-cooled shields,
-  and zero-boil-off cryocoolers (80 W of input per W lifted at 20 K, ~5 kg/W)
-- **cargo**: bulk ore restraint, volatile containment, sintering, dust seals
-- **energy**: Li-ion, regenerative fuel cells, flywheels, RTGs, Kilopower-class
-  fission, and the eclipse fraction that should be sizing all of them
-- **depot**: cryogenic depot boil-off, tanker flights per departure, transfer
-  losses, ISRU propellant depots
-
-Stage 4 reads the tankage figures, the RTG rows and the tanker count. It does
-**not** read the volatile-containment, eclipse or cryocooler rows; those are
-documented gaps, and all three currently run in the optimistic direction. See
-[What the model does not capture](#what-the-model-does-not-capture).
+- **Propellants.** Of the 41 rows only the 23 operational ones are in the
+  default search, and only 21 of those can fly this mission. Solid APCP cannot
+  be relit for a return burn years later. The solar sail is propellantless, and
+  the rocket equation would report that it moves any payload for free.
+- **`operational_propellants_only = False` admits the rest, and then one
+  concept takes everything**: nuclear pulse flew all 300 bodies of a cislunar
+  sample on 2026-12-25. That is why the gate exists.
+- **The most common propellant is not the best one's.** In a 2,000-row sample of
+  the default cislunar cell on the same day, xenon flew 50% of the bodies and
+  the water ion thruster 46%. Iodine flew 3%, and 11 of the best 20.
+- **Launch vehicles.** Of the 76 rows the default search flies all 48
+  operational ones, though only 20 of them are open to any buyer: the table
+  says who can book each (`availability`), and this model does not read it. It
+  leaves out anything over `max_payload_accel_g`, because it cannot send the
+  fragile half of a mission on another launcher, and anything that does not
+  start from Earth.
+- **Storage systems.** This model does not load the table. A tank's mass comes
+  with its propellant's row, tanker flights with the vehicle's, and the
+  radioisotope plant, the dark fraction and the sealed hold for volatiles with
+  the operational costs. The one with no term here is the cryocooler; see
+  [What the model does not capture](#what-the-model-does-not-capture).
 
 ## Beneficiation
 

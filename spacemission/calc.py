@@ -1273,7 +1273,7 @@ class CalcConfig:
     # v1.11.0.  Module 3 v1.9.0 grew the propellant table from 7 rows to 40,
     # and 17 of the additions are development or concept hardware: nuclear
     # thermal, VASIMR, fusion, an Orion pulse drive.  Left ungated, a search
-    # that maximises profit would fly every asteroid on antimatter.  This
+    # that maximises profit flies every asteroid on the Orion drive.  This
     # mirrors `operational_vehicles_only` exactly: True keeps the search to
     # propellants that have actually moved a spacecraft.  Retired rows
     # (mercury ion) are excluded either way.

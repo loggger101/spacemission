@@ -17,10 +17,7 @@ read), and `CHECKS` at the end is the list.
     help           every setting has the comment economicspace's dashboard shows
     stamps         the two versions, everywhere they are written
     pins           spacevalue and samebytes, at one tag in every file
-    counts         MODEL.md's counts of propellants, vehicles and storage
-    destinations   MODEL.md's table of destinations, every number in it
-    prices         MODEL.md's table of what a kilogram sells for, every price
-                   derived again from the quotes it names
+    counts         MODEL.md's counts of propellants and vehicles
     scope          which checks `verify.py` runs, wherever that is written
     anchors        the headings other repositories link to are still there
     columns        every output column README explains is one calc.py writes
@@ -34,7 +31,6 @@ whether those are what was measured is `runtimes` here.
 """
 
 import ast
-import contextlib
 import io
 import json
 import os
@@ -78,12 +74,6 @@ LINKED_FROM_OUTSIDE = {
         "what-the-model-charges-for", "what-the-model-deliberately-does-not-charge-for",
         "what-the-model-does-not-capture", "what-the-rock-is-made-of",
         "where-the-material-is-sold")}
-
-DESTINATION_HEADER = "| Destination | Launch cost avoided | kg in LEO per kg | Chain |"
-PRICE_HEADER = ("| Commodity | `earth_surface` | `leo` | `cislunar` | `lunar_surface` "
-                "| `mars_surface` | Route |")
-# Every number in the first of those that a price, a ratio, a burn or a share gives.
-HELD = re.compile(r"\$([\d,]+)|\| (\d+\.\d\d) \||([\d,]+) m/s|(\d+)%")
 
 
 def _text(root, name):
@@ -200,7 +190,7 @@ def _spelled(number):
 
 
 def counts(root):
-    """How many propellants, vehicles and storage systems, and how many fly.
+    """How many propellants and vehicles there are, and how many fly.
 
     The tables are spacecost's, at the tag spacevalue pins.  What the default
     search can use is what its filters leave: operational, able to relight for
@@ -216,20 +206,17 @@ def counts(root):
     usable = [row for row in flown(fuels)
               if row.get("restartable", True) and not row.get("propellantless", False)]
     claims = [
-        ("MODEL.md", r"^### Propellants: (\d+) rows$", len(fuels)),
-        ("MODEL.md", r"^### Launch vehicles: (\d+) rows$", len(rockets)),
-        ("MODEL.md", r"^### Storage systems: (\d+) rows$", len(spacecost.STORAGE_REFERENCE)),
-        ("MODEL.md", r"Only the (\w+) operational rows are in the default search",
+        ("MODEL.md", r"Of the (\d+) rows only the \d+ operational ones are in", len(fuels)),
+        ("MODEL.md", r"Of the \d+ rows only the (\d+) operational ones are in",
          len(flown(fuels))),
-        ("MODEL.md", r"default search, and only (\w+) of those", len(usable)),
-        ("MODEL.md", r"^(\w+) operational and Earth-based \(the default search\)",
+        ("MODEL.md", r"default search, and only (\d+) of those", len(usable)),
+        ("MODEL.md", r"Of the (\d+) rows the default search flies all", len(rockets)),
+        ("MODEL.md", r"the default search flies all (\d+)\s+operational ones",
          len(flown(rockets))),
-        ("MODEL.md", r"took that from \d+ to (\w+)", len(flown(rockets))),
+        ("MODEL.md", r"though only (\d+) of them are open to any buyer",
+         sum(row.get("availability") == "open" for row in flown(rockets))),
         (CALC, r"(\w+) propellants' worth of answers", len(usable)),
     ]
-    for status in sorted({str(row.get("status")) for row in fuels}):
-        claims.append(("MODEL.md", r"^\| %s \| (\d+) \|" % re.escape(status),
-                       sum(row.get("status") == status for row in fuels)))
     bad, n = _here(root, "MODEL.md", CALC), 0
     for name, pattern, want in claims:
         found = re.findall(pattern, _text(root, name), re.M)
@@ -238,118 +225,6 @@ def counts(root):
             bad.append("%s: nothing matches %r any more (expected %d)" % (name, pattern, want))
         bad += ["%s says %s where the tables give %d (%s)" % (name, said, want, pattern)
                 for said in found if said not in _spelled(want)]
-    return bad, n
-
-
-def _destination_rows(text):
-    """{destination: its cells} from MODEL.md's table, {} when it is not there."""
-    rows = {}
-    for line in text.partition(DESTINATION_HEADER)[2].lstrip("\n").split("\n"):
-        if not line.startswith("|"):
-            break
-        cells = [cell.strip() for cell in line.strip("|").split("|")]
-        key = re.match(r"`([a-z_]+)`", cells[0])
-        if key and len(cells) == 4:
-            rows[key.group(1)] = cells
-    return rows
-
-
-def destinations(root):
-    """MODEL.md's table: the same places the model flies to, priced as derived."""
-    import spacecost
-    from spacevalue import DELIVERY_DESTINATIONS, catalog
-    with contextlib.redirect_stdout(io.StringIO()):      # the model's banner
-        from spacemission import calc
-    rows = _destination_rows(_text(root, "MODEL.md"))
-    bad = _here(root, "MODEL.md")
-    if set(rows) != set(calc.DELIVERY_ARCHITECTURES):
-        bad.append("MODEL.md tabulates %s and the model flies to %s"
-                   % (sorted(rows), sorted(calc.DELIVERY_ARCHITECTURES)))
-    if set(DELIVERY_DESTINATIONS) != set(calc.DELIVERY_ARCHITECTURES):
-        bad.append("spacevalue prices %s and the model flies to %s"
-                   % (sorted(DELIVERY_DESTINATIONS), sorted(calc.DELIVERY_ARCHITECTURES)))
-    n = 2
-    for key, (_, price, ratio, chain) in sorted(rows.items()):
-        if key not in DELIVERY_DESTINATIONS:
-            continue
-        usd = DELIVERY_DESTINATIONS[key]["usd_per_kg"]
-        if usd == 0.0:                          # Earth's surface avoids no launch
-            want_price = want_ratio = "-"
-        else:
-            hardware = round(spacecost.delivery_hardware_usd_per_kg(key))
-            want_price = "$%s/kg" % format(round(usd), ",d")
-            if hardware:
-                want_price += " ($%s of it stage hardware)" % format(hardware, ",d")
-            want_ratio = "%.2f" % spacecost.delivery_mass_ratio(key)
-        n += 2
-        if price != want_price:
-            bad.append("%s: MODEL.md says %s, and it derives to %s" % (key, price, want_price))
-        if ratio != want_ratio:
-            bad.append("%s: MODEL.md says %s kg in LEO, and it derives to %s"
-                       % (key, ratio, want_ratio))
-        burns = {"%s" % format(round(float(leg[1])), ",d")
-                 for leg in catalog._DELIVERY_LEGS.get(key) or [] if leg[0] == "burn"}
-        said = set(re.findall(r"([\d,]+) m/s", chain))
-        n += len(said)
-        bad += ["%s: %s m/s is no burn of its chain (%s)" % (key, burn, ", ".join(sorted(burns)))
-                for burn in sorted(said - burns)]
-        for share in re.findall(r"(\d+)% surviving mass", chain):
-            n += 1
-            landed = round(100 * spacecost.MARS_LANDED_MASS_FRACTION)
-            if int(share) != landed:
-                bad.append("%s: MODEL.md lands %s%%, and spacecost %d%%" % (key, share, landed))
-    return bad, n
-
-
-def _price_rows(text):
-    """[(commodity, its cells)] from MODEL.md's price table, [] when it is gone."""
-    rows = []
-    for line in text.partition(PRICE_HEADER)[2].lstrip("\n").split("\n"):
-        if not line.startswith("|"):
-            break
-        cells = [cell.strip() for cell in line.strip("|").split("|")]
-        if not set(cells[0]) <= set("-:"):
-            rows.append((cells[0], cells[1:]))
-    return rows
-
-
-def prices(root):
-    """MODEL.md's prices are the ones the quotes it names give at this pin."""
-    from spacevalue import catalog
-    text = _text(root, "MODEL.md")
-    rows, bad = _price_rows(text), _here(root, "MODEL.md")
-    named = re.search(r"quote\s+snapshot\s+`(metals-[\w-]+)`", text)
-    if not rows or not named:
-        return bad + ["MODEL.md no longer has its price table, or the quotes it is from"], 0
-    quotes = {q.ticker: q for q in catalog.load_metal_snapshot(named.group(1))}
-    with contextlib.redirect_stdout(io.StringIO()):
-        live = catalog.metal_prices_from_quotes(quotes)
-    on_earth = {row["name"]: row["ref_price_usd_per_kg"] for row in catalog.MINERAL_REFERENCE}
-    on_earth.update(zip(live["name"], live["live_price_usd_per_kg"]))
-    places = re.findall(r"`(\w+)`", PRICE_HEADER)
-    n = 0
-    for name, cells in rows:
-        if name not in on_earth or len(cells) != len(places) + 1:
-            bad.append("%s: no such commodity, or a cell is missing" % name)
-            continue
-        routes = set()
-        for place, cell in zip(places, cells):
-            n += 1
-            sold = catalog.in_space_price_usd_per_kg(name, place, on_earth[name])
-            price, route = sold or (on_earth[name], None)
-            routes.add(route)
-            said = re.fullmatch(r"\$([\d,]+(?:\.(\d+))?)(?:/kg)?", cell)
-            want = "$" + format(price, ",.%df" % len(said.group(2) or "")) if said else "a price"
-            if not said or "$" + said.group(1) != want or (want.strip("$0.") == "" and price):
-                bad.append("%s at %s: MODEL.md says %s, and it derives to $%s"
-                           % (name, place, cell, format(price, ",.3f")))
-        if routes - {None} != {cells[-1]}:
-            bad.append("%s: MODEL.md says %r, and its routes are %s"
-                       % (name, cells[-1], sorted(routes - {None})))
-    for place, spelled in (("mars_surface", "Mars"), ("lunar_surface", "the Moon")):
-        n += _said(root, "MODEL.md", r"\$([\d,]+)/kg\s+from\s+%s" % spelled.replace(" ", r"\s+"),
-                   format(round(catalog.downleg_cost_usd_per_kg(place)), ",d"),
-                   "the downleg from " + spelled, bad)
     return bad, n
 
 
@@ -499,7 +374,7 @@ def runtimes(root):
 CHECKS = {"links": links, "structure": structure, "dashes": dashes,
           "docstrings": docstrings, "ascii": ascii_output, "pairs": pairs,
           "help": settings_help, "stamps": stamps, "pins": pins, "counts": counts,
-          "destinations": destinations, "prices": prices, "scope": scope,
+          "scope": scope,
           "anchors": anchors, "columns": columns, "runtimes": runtimes}
 
 

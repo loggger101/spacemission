@@ -39,13 +39,14 @@ PLANTS = [
     ("pins", "spacemission/_runtime.py", 'SPACEVALUE_TAG = "v0.10.1"',
      'SPACEVALUE_TAG = "v0.9.1"'),
     ("pins", "requirements-verify.txt", "samebytes@v0.6.0", "samebytes@v0.5.0"),
-    ("counts", "MODEL.md", "### Launch vehicles", "### Rockets"),
+    ("counts", "MODEL.md", "Of the 41 rows", "Of the 40 rows"),
+    ("counts", "MODEL.md", "only the 23 operational", "only the 22 operational"),
+    ("counts", "MODEL.md", "only 21 of those", "only 20 of those"),
+    ("counts", "MODEL.md", "Of the 76 rows", "Of the 75 rows"),
+    ("counts", "MODEL.md", "flies all 48", "flies all 47"),
+    ("counts", "MODEL.md", "only 20 of them", "only 21 of them"),
+    ("counts", "MODEL.md", "Of the 76 rows the default search flies", "The default search flies"),
     ("counts", "spacemission/calc.py", "21 propellants' worth", "20 propellants' worth"),
-    ("destinations", "MODEL.md", "| `geo`", "| `geostationary`"),
-    ("prices", "MODEL.md", "| gold |", "| fool's gold |"),
-    ("prices", "MODEL.md", "`metals-2026-12-02`", "`metals-2026-10-26`"),
-    ("prices", "MODEL.md", "| $2,603 | used in space |", "| $2,603 | shipped to Earth |"),
-    ("prices", "MODEL.md", "$92,052/kg from Mars", "$96,394/kg from Mars"),
     ("scope", "verify.py", "# 4, 5, 7, 8 only; needs", "# 4, 5, 6, 7, 8 only; needs"),
     ("scope", "verify.py", "    4. mass ledger", "    9. mass ledger"),
     ("scope", "README.md", "| 5 | never-worse", "| 6 | never-worse"),
@@ -98,44 +99,6 @@ def test_every_check_has_a_plant():
 def test_a_missing_file_is_a_finding(copy, name):
     os.remove(copy / name)
     assert any(check(str(copy))[0] for check in check_docs.CHECKS.values())
-
-
-def test_every_price_in_the_price_table_is_held(copy):
-    """One digit off in any cell is found, and so is a price printed as zero."""
-    text = (copy / "MODEL.md").read_text(encoding="utf-8")
-    tried = 0
-    for name, cells in check_docs._price_rows(text):
-        row = "| %s | %s |" % (name, " | ".join(cells))
-        assert row in text
-        for at, cell in enumerate(cells[:-1]):
-            number = cell.partition("/")[0]
-            for wrong in (number[:-1] + str((int(number[-1]) + 1) % 10), "$0.00"):
-                planted = cells[:at] + [cell.replace(number, wrong)] + cells[at + 1:]
-                (copy / "MODEL.md").write_text(
-                    text.replace(row, "| %s | %s |" % (name, " | ".join(planted))),
-                    encoding="utf-8", newline="\n")
-                if number != "$0" or wrong != "$0.00":
-                    assert check_docs.CHECKS["prices"](str(copy))[0], (name, at, wrong)
-                    tried += 1
-    assert tried > 60
-
-
-def test_every_number_in_the_destination_table_is_held(copy):
-    """One digit off in any price, share, ratio or burn is found."""
-    text = (copy / "MODEL.md").read_text(encoding="utf-8")
-    start = text.index(check_docs.DESTINATION_HEADER)
-    end = text.index("\n\n", start)
-    rows = text[start:end].split("\n")[2:]
-    tried = 0
-    for row in rows:
-        for number in ["".join(found) for found in check_docs.HELD.findall(row)]:
-            wrong = number[:-1] + str((int(number[-1]) + 1) % 10)
-            planted = text[:start] + text[start:end].replace(
-                row, row.replace(number, wrong, 1)) + text[end:]
-            (copy / "MODEL.md").write_text(planted, encoding="utf-8", newline="\n")
-            assert check_docs.CHECKS["destinations"](str(copy))[0], (row, number)
-            tried += 1
-    assert tried > 20
 
 
 def test_every_measured_second_is_held(copy):
