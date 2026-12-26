@@ -16,7 +16,7 @@ read), and `CHECKS` at the end is the list.
     pairs          CLAUDE.md quotes no measurement README or MODEL.md quotes
     help           every setting has the comment economicspace's dashboard shows
     stamps         the two versions, everywhere they are written
-    pins           spacevalue and samebytes, at one tag in every file
+    pins           samebytes at one tag, and nothing es_core links that can move
     counts         MODEL.md's counts of propellants and vehicles
     scope          which checks `verify.py` runs, wherever that is written
     anchors        the headings other repositories link to are still there
@@ -41,13 +41,13 @@ REPO = os.path.dirname(os.path.abspath(__file__))
 CALC = "spacemission/calc.py"
 SETTINGS = "spacemission/settings.py"
 TRAJECTORY = "spacemission/trajectory.py"
-MODEL = [CALC, SETTINGS, TRAJECTORY, "spacemission/dials.py"]
+MODEL = [CALC, SETTINGS, TRAJECTORY, "spacemission/dials.py", "spacemission/cargo.py"]
 CURRENT = ["README.md", "MODEL.md", "CLAUDE.md", "CITATIONS.md", "CHANGELOG.md"]
 RUST_DOCS = ["rust/es_core/README.md", "rust/es_core/HANDOFF.md",
              "rust/es_core/RATIO_SEARCH.md", "rust/es_core/COMBO_LOOP.md"]
 SCRIPTS = ["stage4.py", "verify.py", "check_docs.py", "tree_check.py", "platform_check.py",
            "spacemission/__init__.py", "spacemission/_runtime.py",
-           "checks/bound_destinations.py", "checks/cargo_golden.py",
+           "checks/bound_destinations.py", "checks/cargo_codec.py", "checks/cargo_golden.py",
            "checks/catalog_cache_check.py", "checks/composition_range.py",
            "checks/install_prices.py"]
 PIN_FILES = ["pyproject.toml", "requirements-rust.txt", "requirements-verify.txt",
@@ -151,27 +151,17 @@ def stamps(root):
 
 
 def pins(root):
-    """spacevalue at one tag in the five files that name it, samebytes in two."""
-    bad = _here(root, "spacemission/_runtime.py", *PIN_FILES)
-    want = re.findall(r'^SPACEVALUE_TAG = "(v[\d.]+)"$',
-                      _text(root, "spacemission/_runtime.py"), re.M)
-    if len(want) != 1:
-        return bad + ["spacemission/_runtime.py states no single SPACEVALUE_TAG"], 1
-    want, git = want[0], "https://github.com/loggger101/spacevalue"
-    n = 0
-    for name, pattern in (
-            ("pyproject.toml", r'^    "spacevalue @ git\+%s@([^"]+)",$' % re.escape(git)),
-            ("requirements-rust.txt", r"^spacevalue_cargo_rs @ git\+%s@([^#\s]+)"
-                                      r"#subdirectory=rust/cargo_py$" % re.escape(git)),
-            # A path would link whatever a sibling checkout holds today.
-            ("rust/es_core/Cargo.toml", r'^spacevalue_cargo_core = \{ git = "%s", '
-                                        r'tag = "([^"]+)" \}$' % re.escape(git)),
-            ("rust/es_core/Cargo.lock", r'^source = "git\+%s\?tag=([^#"]+)#[0-9a-f]{40}"$'
-                                        % re.escape(git))):
-        n += _said(root, name, pattern, want, "spacevalue's tag", bad)
-    more, m = docs.pins(root, ["pyproject.toml", "requirements-verify.txt"], "loggger101",
-                        packages=["samebytes"])
-    return bad + more, n + m
+    """samebytes at one tag in both files, and es_core from this checkout alone."""
+    bad = _here(root, *PIN_FILES)
+    linked = re.findall(r"^\s*([\w-]+)\s*=\s*\{[^}\n]*\b(?:git|path)\s*=",
+                        _text(root, "rust/es_core/Cargo.toml"), re.M)
+    linked += re.findall(r'^source = "git\+([^"]+)"$',
+                         _text(root, "rust/es_core/Cargo.lock"), re.M)
+    # From crates.io a version is fixed; a path links whatever is there today.
+    bad += ["rust/es_core links %s from git or a folder" % name for name in linked]
+    more, n = docs.pins(root, ["pyproject.toml", "requirements-verify.txt"], "loggger101",
+                        packages=["samebytes", "spacecost"])
+    return bad + more, n + 2
 
 
 def _spelled(number):
@@ -184,7 +174,7 @@ def _spelled(number):
 def counts(root):
     """How many propellants and vehicles there are, and how many fly.
 
-    The tables are spacecost's, at the tag spacevalue pins.  What the default
+    The tables are spacecost's, at the tag pyproject.toml pins.  What the default
     search can use is what its filters leave: operational, able to relight for
     a return burn years later, and not a sail.
     """

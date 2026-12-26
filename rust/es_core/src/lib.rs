@@ -20,6 +20,8 @@
 //!   * A result containing any NaN is recomputed by Python
 //!     (`Outcome::has_nan`): NaN sign and payload are not portable.
 
+mod cargo;
+mod cargo_py;
 mod combo_loop;
 mod cost;
 mod csv_out;
@@ -69,8 +71,8 @@ pub(crate) enum Outcome {
     },
 }
 
-/// M9: every Rust allocation in this module (es_core's and the linked
-/// spacevalue knapsack's) goes to mimalloc, not the process heap.  Python
+/// M9: every Rust allocation in this module goes to mimalloc, not the process
+/// heap.  Python
 /// objects still come from Python's allocator; nothing allocated here is
 /// freed anywhere else.
 #[global_allocator]
@@ -540,6 +542,7 @@ fn planted_defect() -> bool {
         || cfg!(feature = "planted_ladder_defect")
         || cfg!(feature = "planted_memo_defect")
         || cfg!(feature = "planted_knapsack_defect")
+        || cfg!(feature = "planted_cargo_defect")
         || cfg!(feature = "planted_hook_defect")
         || cfg!(feature = "planted_helper_defect")
         || cfg!(feature = "planted_sec_m3e")
@@ -1537,6 +1540,7 @@ fn es_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("M3F_EVENTS", ("solve", "ladder"))?;
     // calc's `_LOAD_RESIZE_TRIES`, which the native body-budget resize repeats
     m.add("LOAD_RESIZE_TRIES", frame::LOAD_RESIZE_TRIES)?;
+    cargo_py::register(m)?;
     m.add_function(wrap_pyfunction!(helper_learning_curve, m)?)?;
     m.add_function(wrap_pyfunction!(helper_calendar, m)?)?;
     m.add_function(wrap_pyfunction!(helper_mining_reliability, m)?)?;

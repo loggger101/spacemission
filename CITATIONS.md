@@ -13,7 +13,7 @@ owes those sources too:
 | input | cited in |
 |---|---|
 | the asteroids: diameters, albedos, masses, orbits, spectral types | [economicspace's `CITATIONS.md`](https://github.com/loggger101/economicspace/blob/main/CITATIONS.md#1-upstream-data-sources), section 1. Two of the surveys ask to be cited as a condition of use, and one is non-commercial |
-| what a mineral sells for, how much a market takes, and what a hold is worth | [spacevalue's `CITATIONS.md`](https://github.com/loggger101/spacevalue/blob/main/CITATIONS.md) |
+| what a mineral sells for, and how much a market takes | [spacevalue's `CITATIONS.md`](https://github.com/loggger101/spacevalue/blob/main/CITATIONS.md) |
 | vehicles, propellants, storage, burns and services | the `notes` on each row of [spacecost](https://github.com/loggger101/spacecost)'s tables, and its `CITATIONS.md` |
 
 Which destination a mission may fly to, and what it takes to arrive, are
@@ -74,7 +74,13 @@ reaches a value. The rc- numbers are General_Research revision candidates.
 - **Bogmans, Pescatori, Petrella, Prifti & Stuermer (2024)**, *The Power of
   Prices: How Fast Do Commodity Markets Adjust to Shocks?*, IMF Working Paper
   2024/077, doi:10.5089/9798400271953.001.A001: measured metal demand
-  elasticities beside `demand_elasticity` (rc-123).
+  elasticities beside `demand_elasticity` (rc-123), platinum-group metals not
+  among them; and **Banque de France**, *Eco Notepad* 419, whose ~0.5 for them
+  is a supply response (rc-507).
+- **Kulkarni et al. (2024)**, *Lunar regolith beneficiation testbed*, Frontiers
+  in Space Technologies 4:1328341, doi:10.3389/frspt.2023.1328341, Table 5: the
+  ilmenite a dry process recovers beside the one recovery `optimal_payload_mix`
+  gives every phase (rc-971).
 - **Whitley, S. & Shinn, S. (2012)**, *The Economics of NASA Mission Cost
   Reserves*, IEEE Aerospace Conference, NTRS 20120002314; and **National
   Research Council (2010)**, *Controlling Cost Growth of NASA Earth and Space

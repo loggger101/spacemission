@@ -40,6 +40,7 @@ SPACESHEET = (
     "_LOAD_RESIZE_TRIES", "_PHASE_MARKET_ALIAS", "_RESIDUAL_PHASE",
     "_fleet_refinement_cached", "_load_csv", "_market_mode", "_ops_value",
     "_programme_ladder_cached", "window_phasing_au", "G0_M_S2",
+    "asteroid_refinery",        # its `__module__` is how the page finds cargo.py
 )
 
 # The orbital constants its page cites by the line they are assigned on, in
@@ -78,7 +79,7 @@ SETTINGS = (
 # `spacemission._runtime`.
 DIALS = ("BOUNDS", "CHOICES", "GROUPS", "PATHS")
 READY = ("inputs", "mismatch", "priced_for", "unusable")
-RUNTIME = ("DEFAULT_OUTPUT_DIR", "SPACEVALUE_TAG", "application_commit", "owner", "register")
+RUNTIME = ("DEFAULT_OUTPUT_DIR", "application_commit", "owner", "register")
 
 
 @pytest.mark.parametrize("reader, module, names", [

@@ -4,7 +4,6 @@
     console encoding     UTF-8 on stdout and stderr, before anything prints
     worker quiet mode    a spawned worker's stdout goes to devnull
     DEFAULT_OUTPUT_DIR   where the catalogs are read and written unless told not to
-    require()            refuses a spacevalue that is not the pinned one
     register()           an application names its Stage 1 to 3 modules and its commit
     source()             the commit this engine was installed or checked out from
     another_commit()     an es_core left behind by an earlier spacemission
@@ -45,11 +44,6 @@ if os.environ.get("ASTEROID_PIPELINE_WORKER") == "1":
 DEFAULT_OUTPUT_DIR = (os.environ.get("ASTEROID_PIPELINE_OUTPUT_DIR")
                       or os.path.join(os.getcwd(), "asteroid_pipeline"))
 
-# The spacevalue whose cargo valuation this model was measured with.  Typed in
-# pyproject.toml, requirements-rust.txt and rust/es_core/Cargo.toml as well;
-# check_docs.py holds the four together.
-SPACEVALUE_TAG = "v0.10.1"
-
 _owner = None
 _commit = None
 
@@ -74,26 +68,6 @@ def owner(name):
 def application_commit():
     """The application's {"commit", "dirty"}, or None when there is none."""
     return _commit() if _commit else None
-
-
-def require():
-    """Refuse any spacevalue but the pinned one.
-
-    `spacevalue.cargo` decides what a hold is worth, so another release is
-    another model.  The version is read off the copy that imports, and the
-    revision off pip's record of the install, because `__version__` moves only
-    on a release and a branch past the tag still reports the tag's.
-    """
-    import spacevalue
-    fix = ("pip install --force-reinstall --no-deps "
-           "git+https://github.com/loggger101/spacevalue@" + SPACEVALUE_TAG)
-    if spacevalue.__version__ != SPACEVALUE_TAG[1:]:
-        raise RuntimeError("spacevalue %s is installed and spacemission needs %s.  Run:  %s"
-                           % (spacevalue.__version__, SPACEVALUE_TAG, fix))
-    revision = _pip_record("spacevalue").get("vcs_info", {}).get("requested_revision")
-    if revision not in (None, SPACEVALUE_TAG):
-        raise RuntimeError("spacevalue was installed from %r and spacemission needs %s.  Run:  %s"
-                           % (revision, SPACEVALUE_TAG, fix))
 
 
 def _pip_record(name):

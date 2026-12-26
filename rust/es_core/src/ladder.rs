@@ -27,7 +27,7 @@
 //!
 //! calc 1.49.2 (M1 of RATIO_SEARCH.md): a capped rung on a hold that is not
 //! engineered (the default, `price_engineered_hold`) is sold HERE, by
-//! spacevalue's own `capped_sale_value` over the same `sale_terms`, instead of
+//! `cargo.rs`'s `capped_sale_value` over the same `sale_terms`, instead of
 //! calling Python's `_price_programme` back.  An engineered hold, an
 //! elasticity market, a NaN price, a non-exact input or a NaN answer still
 //! calls back.  Every native sale's value goes to `sale_hook` (verify.py
@@ -40,7 +40,7 @@
 
 use crate::helpers;
 use crate::{py_div, py_max, py_min};
-use spacevalue_cargo_core as core;
+use crate::cargo;
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
@@ -729,7 +729,7 @@ struct Rung {
 /// One rung, as `_price_programme(n, f, w, full=False, incumbent)`; `None`
 /// is the rung bound's skip.  `Err`/`Ok(None)` at the outer level is fallback.
 fn price_rung(
-    x: &In, terms: Option<&[core::SaleTerm<'_>]>, p: &Pro, n: i64, fleet: i64, w: Option<i64>,
+    x: &In, terms: Option<&[cargo::SaleTerm<'_>]>, p: &Pro, n: i64, fleet: i64, w: Option<i64>,
     incumbent: Option<(f64, f64)>,
     cb: &mut Cbs, caps: &mut FxMap<(i64, i64), Cap>, stats: &mut [u64; 7],
 ) -> Step<Option<Rung>> {
@@ -773,7 +773,7 @@ fn price_rung(
                     };
                     tryo!(py_div(x.mission_duration_yr + (waves - 1) as f64 * x.cadence_yr, n as f64))
                 } else {
-                    // spacevalue.cargo._delivery_window_yr
+                    // spacemission.cargo._delivery_window_yr
                     let nn = n.max(1);
                     let ff = fleet.max(1);
                     let first = py_max(0.0, x.mission_duration_yr);
@@ -813,7 +813,7 @@ fn price_rung(
                     // Python takes and every input is exact.
                     let native = match (terms, &x.native_sale) {
                         (Some(t), Some((_, surplus))) => {
-                            let (v, u, sk) = core::capped_sale_value(t, window, *surplus);
+                            let (v, u, sk) = cargo::capped_sale_value(t, window, *surplus);
                             if v.is_nan() || u.is_nan() || sk.is_nan() { None } else { Some((planted_capped(v), u, sk)) }
                         }
                         _ => None,
@@ -949,8 +949,8 @@ fn run_ladder_in(
     caps: &mut FxMap<(i64, i64), Cap>,
 ) -> Step<(i64, i64, Option<i64>, i64, f64, f64, Option<(f64, f64, f64)>)> {
     // borrowed once per ladder from the owned terms in `x`
-    let owned_terms: Option<Vec<core::SaleTerm<'_>>> = x.native_sale.as_ref().map(|(t, _)| {
-        t.iter().map(|(kg, price, mkt, key)| core::SaleTerm { kg: *kg, price: *price, mkt: *mkt, key: key.as_str() }).collect()
+    let owned_terms: Option<Vec<cargo::SaleTerm<'_>>> = x.native_sale.as_ref().map(|(t, _)| {
+        t.iter().map(|(kg, price, mkt, key)| cargo::SaleTerm { kg: *kg, price: *price, mkt: *mkt, key: key.as_str() }).collect()
     });
     let terms = owned_terms.as_deref();
     let (mut best_n, mut best_f, mut best_w) = x.programmes[0];
@@ -1483,8 +1483,8 @@ pub(crate) fn key_native(x: &ProgIn, pro: &Pro, tr: Option<&mut LadderTrace>) ->
     let why = if engineered && x.capacity_applies { "engineered" } else { "ladder" };
     let res = if single {
         let (n, f, w) = programmes[0];
-        let terms: Option<Vec<core::SaleTerm<'_>>> = li.native_sale.as_ref().map(|(t, _)| {
-            t.iter().map(|(kg, price, mkt, key)| core::SaleTerm { kg: *kg, price: *price, mkt: *mkt, key: key.as_str() }).collect()
+        let terms: Option<Vec<cargo::SaleTerm<'_>>> = li.native_sale.as_ref().map(|(t, _)| {
+            t.iter().map(|(kg, price, mkt, key)| cargo::SaleTerm { kg: *kg, price: *price, mkt: *mkt, key: key.as_str() }).collect()
         });
         match price_rung(&li, terms.as_deref(), pro, n, f, Some(w), None, &mut cb, &mut sc.caps, &mut stats) {
             Ok(Some(Some(r))) => Some((n, f, Some(w), 1i64, r.total, r.g)),

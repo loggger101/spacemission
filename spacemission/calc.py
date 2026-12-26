@@ -9,7 +9,7 @@ Reads the catalogs produced by Modules 1-3 and computes, for every asteroid:
     4.  Net profit, ROI, and $/kg-returned-cost        (the headline number)
 
 Step 2 (what a hold is worth: phases, refinery, market ceilings, the payload
-knapsack) is `spacevalue.cargo` since calc 1.33.0; see CARGO VALUATION below.
+knapsack) is `spacemission.cargo`; see CARGO VALUATION below.
 
 The mission model is a return-sample architecture, UNCREWED throughout; 
 the spacecraft is an autonomous mining platform with no life-support, no
@@ -72,8 +72,6 @@ Pipeline flow:
 # ─────────────────────────────────────────────────────────────────────────────
 from . import __version__ as _engine_version
 from . import _runtime
-
-_runtime.require()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -878,16 +876,14 @@ def stamp_check(catalogs: Dict[str, pd.DataFrame]) -> bool:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# CARGO VALUATION  (spacevalue.cargo since calc 1.33.0)
+# CARGO VALUATION  (cargo.py)
 # ─────────────────────────────────────────────────────────────────────────────
 # What a hold is worth -- the mineral and phase walk, the flown refinery,
-# the market ceilings and the payload knapsack -- moved VERBATIM to
-# spacevalue, beside the prices it reads (spacevalue 0.2.0).  A change
-# there that moves one float moves every number here, so it is a calc
-# release: repin, bump, re-measure.  The names from RARE_METAL_ELEMENTS on
-# are imported only so `master.<name>` still reaches them for the worked
-# calculation and verify.py.
-from spacevalue.cargo import (  # noqa: E402
+# the market ceilings and the payload knapsack.  It is part of this model: a
+# change there that moves one float is a calc release.  The names from
+# RARE_METAL_ELEMENTS on are imported only so `master.<name>` still reaches
+# them for the worked calculation and verify.py.
+from spacemission.cargo import (  # noqa: E402
     market_table, _PHASES_COL, _DETAILED_COL, _parse_phases, _row_phases,
     _row_water_fraction, _REFINING_COLS, _NET_PRICE_COL, asteroid_refinery,
     refinery_plant_kg, _hold_refining, asteroid_bulk_value_usd_per_kg,
@@ -3137,13 +3133,13 @@ def max_return_payload_kg(
 
 
 # ── Rust for Stage 4: the default wherever it is installed ──────────────────
-# `es_core` (rust/es_core) answers the payload solver, the sizing loop and the
-# programme ladder, and spacevalue's `spacevalue_cargo_rs` the knapsack, each
-# bit-identically to the Python here, which stays the fallback for any call
-# they cannot reproduce exactly (rust/es_core/README.md).
-#     ECONOMICSPACE_RUST unset or "auto"   Rust when both extensions are
-#                                          installed and built for this
-#                                          calc.py, otherwise Python
+# `es_core` (rust/es_core) answers the payload solver, the sizing loop, the
+# programme ladder and the cargo knapsack, each bit-identically to the Python
+# here, which stays the fallback for any call it cannot reproduce exactly
+# (rust/es_core/README.md).
+#     ECONOMICSPACE_RUST unset or "auto"   Rust when es_core is installed and
+#                                          built for this calc.py, otherwise
+#                                          Python
 #     ECONOMICSPACE_RUST=1                 Rust, or refuse to start
 #     ECONOMICSPACE_RUST=0                 Python
 # A planted build (the gate's deliberate defects) is refused in every mode but
@@ -3192,8 +3188,8 @@ _ES_FRAME_EVENTS = ("solve", "ladder")
 
 
 def _load_rust():
-    """`(es_core, spacevalue_cargo_rs, status)` for this process, or
-    `(None, None, status)` to run the Python; see the block above."""
+    """`(es_core, status)` for this process, or `(None, status)` to run the
+    Python; see the block above."""
     raw = os.environ.get("ECONOMICSPACE_RUST", "")
     mode = raw.strip().lower() or "auto"
     if mode not in ("auto", "1", "0"):
@@ -3201,14 +3197,14 @@ def _load_rust():
             "ECONOMICSPACE_RUST=%r: set it to 1, 0 or auto, or leave it unset"
             % raw)
     if mode == "0":
-        return None, None, "off (ECONOMICSPACE_RUST=0)"
+        return None, "off (ECONOMICSPACE_RUST=0)"
     install = "pip install -r requirements-rust.txt; see rust/es_core/README.md"
 
     def unavailable(why):
         """Python for this process, or with `=1` a refusal to start."""
         if mode == "1":
             raise RuntimeError("ECONOMICSPACE_RUST=1 but %s (%s)" % (why, install))
-        return None, None, "off: %s (%s)" % (why, install)
+        return None, "off: %s (%s)" % (why, install)
     try:
         import es_core  # noqa: PLC0415
     except ImportError:
@@ -3220,14 +3216,6 @@ def _load_rust():
     stale = _runtime.another_commit("es_core")
     if stale:
         return unavailable(stale + "; rebuild it with --force-reinstall")
-    try:
-        import spacevalue_cargo_rs  # noqa: PLC0415
-    except ImportError:
-        return unavailable("spacevalue_cargo_rs is not installed")
-    if spacevalue_cargo_rs.planted_defect():
-        raise RuntimeError(
-            "spacevalue_cargo_rs was built with planted_knapsack_defect; "
-            "rebuild it without the feature")
     if (tuple(getattr(es_core.SizingLoop, "STATE_NAMES", ())) != _ES_STATE_NAMES
             or tuple(getattr(es_core.ProgrammeLadder, "ANSWER_NAMES", ()))
             != _ES_LADDER_ANSWER
@@ -3243,16 +3231,16 @@ def _load_rust():
             or not getattr(es_core.LoopGrid, "SEARCHES_LAYOUT", False)
             or not getattr(es_core.LoopGrid, "LINKS_WINNER", False)
             or not getattr(es_core.LoopGrid, "TAKES_BODY", False)
-            or not hasattr(es_core, "DvOptions")):
+            or not hasattr(es_core, "DvOptions")
+            or not hasattr(es_core, "cargo_counts")):
         return unavailable(
             "the installed es_core was built from an older calc.py; rebuild "
             "it with --force-reinstall")
-    return es_core, spacevalue_cargo_rs, (
-        "on (ECONOMICSPACE_RUST=1)" if mode == "1"
-        else "on (auto: es_core and spacevalue_cargo_rs installed)")
+    return es_core, ("on (ECONOMICSPACE_RUST=1)" if mode == "1"
+                     else "on (auto: es_core installed)")
 
 
-_ES_CORE, _sv_cargo_rs, _RUST_STATUS = _load_rust()
+_ES_CORE, _RUST_STATUS = _load_rust()
 os.environ["ECONOMICSPACE_RUST"] = "1" if _ES_CORE is not None else "0"
 if _ES_CORE is not None:
     max_return_payload_kg = _ES_CORE.Solver(max_return_payload_kg, G0_M_S2)
@@ -3262,9 +3250,9 @@ if _ES_CORE is not None:
 
 
 def _rust_cargo(rs, py_hold):
-    """(`_capped_sale_value`, `_hold_refining`) answered by spacevalue's Rust
-    cargo crate (`spacevalue_cargo_rs`, bit-identical, falling back to
-    spacevalue's Python on any input it cannot reproduce exactly).  Only a
+    """(`_capped_sale_value`, `_hold_refining`) answered by `rs` (es_core:
+    bit-identical, falling back to cargo.py's Python on any input it cannot
+    reproduce exactly).  Only a
     knapsack hold goes to Rust: every other `_hold_refining` call is one
     multiply in Python, cheaper than the crossing (measured per call)."""
     rs_hold = rs._hold_refining
@@ -3279,7 +3267,7 @@ def _rust_cargo(rs, py_hold):
 
 
 if _ES_CORE is not None:
-    _capped_sale_value, _hold_refining = _rust_cargo(_sv_cargo_rs, _hold_refining)
+    _capped_sale_value, _hold_refining = _rust_cargo(_ES_CORE, _hold_refining)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -5066,7 +5054,7 @@ def _rust_counters() -> Optional[Tuple[int, ...]]:
     st = _ES_LADDER.stats()
     return (_ES_SOLVER.counts() + _ES_LOOP.counts() + _ES_LOOP.knapsack_counts()
             + (st["fast"], st["fallback"], st["selfcheck_mismatch"])
-            + tuple(_sv_cargo_rs.counts()) + tuple(_FRAME_COUNTS)
+            + tuple(_ES_CORE.cargo_counts()) + tuple(_FRAME_COUNTS)
             + tuple(_PREFILTER_COUNTS) + tuple(_BOUND_COUNTS))
 
 
@@ -5644,8 +5632,8 @@ def _evaluate_combo_at_ratio(
                 asteroid_row, phases, p, f, beneficiate, config,
                 ctx.cargo_ice_frac),
             # The same three objects the two callbacks close over, so the
-            # loop can answer the knapsack with spacevalue's Rust crate
-            # instead of calling back; unreadable inputs keep the callbacks.
+            # loop can answer the knapsack in Rust instead of calling back;
+            # unreadable inputs keep the callbacks.
             cargo=(refinery, phases, config.beneficiation_recovery),
         )
         if _rs[0] not in (0, 1, 2, 3, 4):
@@ -6885,7 +6873,7 @@ def _evaluate_combo_at_ratio(
             rung_hook=_ES_LADDER_HOOK,
             # calc 1.49.2: what a capped rung's sale reads, so a hold that is
             # not engineered (`price_engineered_hold`, the default) is sold in
-            # Rust by spacevalue's own `capped_sale_value` rather than by
+            # Rust by es_core's `capped_sale_value` rather than by
             # calling `_price_programme` back.  An engineered hold still is.
             sale_terms=sale_terms, surplus_frac=surplus_frac,
             engineered=bool(beneficiate and payload_mix

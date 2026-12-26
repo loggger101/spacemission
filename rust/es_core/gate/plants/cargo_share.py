@@ -1,25 +1,26 @@
-"""Plant: route every 'Rust' call in spacevalue's tests/test_cargo_rust.py to
-the Python.  Each fuzz test must FAIL on its fast-share check (it would
-otherwise compare the Python with itself).  Exit 0 when all three are caught.
+"""Plant: route every 'Rust' call in tests/test_cargo_rust.py to the Python.
+Each fuzz test must FAIL on its fast-share check (it would otherwise compare
+the Python with itself).  Exit 0 when all three are caught.
 
-    python sv_share.py SPACEVALUE_CHECKOUT
+    python cargo_share.py
 """
 import os
 import sys
 import types
 
-SV = os.path.abspath(sys.argv[1])
-sys.path.insert(0, os.path.join(SV, "tests"))
-sys.path.insert(0, SV)
+REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), *[".."] * 4))
+sys.path.insert(0, os.path.join(REPO, "tests"))
+sys.path.insert(0, REPO)
+os.environ["ECONOMICSPACE_RUST"] = "1"
 import test_cargo_rust as t  # noqa: E402
-from spacevalue import cargo  # noqa: E402
+from spacemission import cargo  # noqa: E402
 
 real = t.rs
 t.rs = types.SimpleNamespace(
     optimal_payload_mix=cargo.optimal_payload_mix,
     _hold_refining=cargo._hold_refining,
     _capped_sale_value=cargo._capped_sale_value,
-    counts=real.counts)
+    cargo_counts=real.cargo_counts)
 caught = 0
 for name in ("test_rust_mix_matches_python_on_hostile_inputs",
              "test_rust_hold_refining_matches_python",

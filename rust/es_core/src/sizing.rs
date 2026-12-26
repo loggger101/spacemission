@@ -27,12 +27,12 @@
 //!
 //! The knapsack (`_hold_refining`, and `_cargo_water_kg`'s concentrating
 //! branch) is called back into Python, unless `cargo=(refinery, phases,
-//! recovery)` is given and reads exactly: then spacevalue's own Rust crate
-//! (`spacevalue_cargo_core`) answers it here, with no crossing.  Inputs it
-//! cannot read exactly leave the callbacks in charge; both are correct.
+//! recovery)` is given and reads exactly: then `cargo.rs` answers it here,
+//! with no crossing.  Inputs it cannot read exactly leave the callbacks in
+//! charge; both are correct.
 
 use crate::{exact_small_int, py_div, py_exp, py_max, py_min, solve, to_dict, Outcome};
-use spacevalue_cargo_core as svc;
+use crate::cargo;
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyList, PyString, PyTuple};
@@ -191,7 +191,7 @@ pub(crate) struct Native {
     phases: Vec<(String, f64, f64)>,
     refinery: Option<(Vec<(String, f64)>, f64)>,
     recovery: f64,
-    /// `svc::by_price`'s permutation of `phases`, sorted once (M7): the
+    /// `cargo::by_price`'s permutation of `phases`, sorted once (M7): the
     /// same stable sort on the same prices, so the same order
     order: Vec<usize>,
     /// each phase's refinery rate, as `hold`'s lookup finds it by name (M7)
@@ -244,7 +244,7 @@ fn read_native(v: &Bound<'_, PyAny>) -> Option<Native> {
         }
     }
     let recovery = t.get_item(2).ok()?.downcast_exact::<PyFloat>().ok()?.value();
-    // M7: the order `svc::by_price` gives, as indices (a stable sort on the
+    // M7: the order `cargo::by_price` gives, as indices (a stable sort on the
     // same key); the prices are not NaN (refused above), so it cannot panic
     let mut order: Vec<usize> = (0..phases.len()).collect();
     order.sort_by(|&a, &b| (-phases[a].2).partial_cmp(&(-phases[b].2)).unwrap());
@@ -261,22 +261,22 @@ fn read_native(v: &Bound<'_, PyAny>) -> Option<Native> {
 /// The ordered phase table (`_PHASE_ORDER_CACHE`'s list), built once a run.
 struct NativeView<'a> {
     n: &'a Native,
-    ordered: Vec<svc::Phase<'a>>,
+    ordered: Vec<cargo::Phase<'a>>,
 }
 
 impl<'a> NativeView<'a> {
     fn new(n: &'a Native) -> Self {
-        // M7: the handle's order, not a sort per call (`svc::by_price`'s)
+        // M7: the handle's order, not a sort per call (`cargo::by_price`'s)
         let ordered = n.order.iter().map(|&i| {
             let (name, f, p) = &n.phases[i];
-            svc::Phase { name: name.as_str(), frac: *f, price: *p }
+            cargo::Phase { name: name.as_str(), frac: *f, price: *p }
         }).collect();
         NativeView { n, ordered }
     }
     /// `_hold_refining(refinery, phases, p, f, beneficiate, recovery)`.
     fn hold(&self, p: f64, f: f64, beneficiate: bool) -> Step<(f64, Option<f64>)> {
         let r = match &self.n.refinery {
-            None => svc::hold_refining(None, &self.ordered, p, f, beneficiate, self.n.recovery),
+            None => cargo::hold_refining(None, &self.ordered, p, f, beneficiate, self.n.recovery),
             Some((m, raw)) => {
                 // M7: a phase's name is the handle's own string, so its address
                 // finds its rate; any other name scans as before
@@ -303,16 +303,16 @@ impl<'a> NativeView<'a> {
                     }
                     m.iter().find(|(k, _)| k == name).map(|(_, v)| *v).unwrap_or(0.0)
                 };
-                svc::hold_refining(Some((&per, *raw)), &self.ordered, p, f, beneficiate, self.n.recovery)
+                cargo::hold_refining(Some((&per, *raw)), &self.ordered, p, f, beneficiate, self.n.recovery)
             }
         };
         Ok(r.filter(|(wh, w)| !wh.is_nan() && !w.is_some_and(|v| v.is_nan())))
     }
     /// `float(optimal_payload_mix(p, f, phases, recovery, want_phase="water"))`.
     fn water(&self, p: f64, f: f64) -> Step<f64> {
-        match svc::optimal_payload_mix::<svc::CapsVec>(p, f, &self.ordered, self.n.recovery,
+        match cargo::optimal_payload_mix::<cargo::CapsVec>(p, f, &self.ordered, self.n.recovery,
                                                          Some("water"), None, 0.0) {
-            svc::MixOut::Want(v) if !v.is_nan() => Ok(Some(v)),
+            cargo::MixOut::Want(v) if !v.is_nan() => Ok(Some(v)),
             _ => Ok(None),
         }
     }
@@ -379,7 +379,7 @@ pub(crate) fn py_log(x: f64) -> Option<f64> {
     }
 }
 
-/// `spacevalue.cargo.refinery_plant_kg`.
+/// `spacemission.cargo.refinery_plant_kg`.
 #[inline(always)]
 fn refinery_plant_kg(hold_kg: f64, stay_yr: f64, rate: f64) -> Option<f64> {
     if hold_kg <= 0.0 || stay_yr <= 0.0 || rate <= 0.0 {
@@ -1381,7 +1381,7 @@ pub(crate) fn run_native(
     })
 }
 
-/// `spacevalue.cargo.refinery_plant_kg`, for the evaluator's hardware total.
+/// `spacemission.cargo.refinery_plant_kg`, for the evaluator's hardware total.
 pub(crate) fn refinery_plant_kg_pub(hold_kg: f64, stay_yr: f64, rate: f64) -> Option<f64> {
     refinery_plant_kg(hold_kg, stay_yr, rate)
 }
@@ -1485,15 +1485,15 @@ impl Ran {
 }
 
 /// M3d: `optimal_payload_mix(m_payload, feed_kg, phases, recovery)` on the
-/// body's own phases, through spacevalue's crate.  `Some(None)` is the empty
+/// body's own phases, through `cargo.rs`.  `Some(None)` is the empty
 /// load (zero value, no mix, no dominant phase); `None` hands back (the
 /// Python raises, or a NaN in the answer).
 #[allow(clippy::type_complexity)]
 pub(crate) fn full_mix(native: &Native, p: f64, f: f64) -> Option<Option<(f64, f64, Vec<(String, f64)>, String, f64)>> {
     let nv = NativeView::new(native);
-    match svc::optimal_payload_mix::<svc::CapsVec>(p, f, &nv.ordered, native.recovery, None, None, 0.0) {
-        svc::MixOut::Full(None) => Some(None),
-        svc::MixOut::Full(Some(m)) => {
+    match cargo::optimal_payload_mix::<cargo::CapsVec>(p, f, &nv.ordered, native.recovery, None, None, 0.0) {
+        cargo::MixOut::Full(None) => Some(None),
+        cargo::MixOut::Full(Some(m)) => {
             if m.value_usd.is_nan() || m.usd_per_kg.is_nan() || m.dominant_frac.is_nan()
                 || m.mix_kg.iter().any(|(_, v)| v.is_nan())
             {

@@ -53,15 +53,16 @@ CLAUDE.md means the files here.
   and spaceruns read. Removing or renaming one is a breaking release: change
   the reader first.
 - `spacemission/_runtime.py` holds what must happen before the model's own
-  code: UTF-8, the spawned worker's silence, the default folder, the spacevalue
-  pin (`require()`), and what an application tells the model
+  code: UTF-8, the spawned worker's silence, the default folder, and what an
+  application tells the model
   (`register()`: its Stage 1 to 3 modules, for `stamp_check`, and its commit,
   for the result's manifest). Run from here, nothing registers, and both
   answer "nothing to compare with".
 - **Nothing here installs a package.** pip does, or economicspace's own guard.
 - `spacemission/__init__.py` imports no model, because a worker imports
-  `spacemission.calc` alone. `spacevalue.cargo` imports nothing else from
-  spacevalue and no spacecost, for the same reason.
+  `spacemission.calc` alone. numpy and pandas are all that loads
+  (`tests/test_runtime.py`): the tables carry everything else a run needs, so
+  no release of spacecost or spacevalue can stop one.
 - The environment variables kept their names (`ECONOMICSPACE_RUST`,
   `ECONOMICSPACE_CATALOG_CACHE`, `ASTEROID_PIPELINE_*`): scripts and scheduled
   jobs set them.
@@ -80,11 +81,6 @@ Current: calc `1.50.1`, spacemission `0.1.2` (checked by `check_docs.py`).
 - **A release is three steps**: merge here, tag, repin in economicspace (five
   places; its check 7 holds them together). It releases a master version of its
   own for the repin.
-- **The spacevalue pin is typed in four files**: `pyproject.toml`,
-  `requirements-rust.txt`, `rust/es_core/Cargo.toml` (with `Cargo.lock`'s
-  commit) and `SPACEVALUE_TAG` in `_runtime.py`. `check_docs.py` holds them
-  together, and economicspace's check 7 holds this one to its own. A repin can
-  move numbers: verify it like any other change.
 - Measured runtimes are economicspace's (`run_times.py`, held to the log of the
   run that took them by its check 9). Nothing here prints one.
 
@@ -159,12 +155,21 @@ Traps in that table:
   GEO deorbit burn is 1,490 m/s against a row of 1,488: both are asserted at
   import rather than derived, because deriving them moves published prices.
   That is a release with a re-measurement, never a tidy-up.
-- **The cargo valuation lives in `spacevalue.cargo`** since calc 1.33.0
-  (phases, refinery, market ceilings, the payload knapsack), moved verbatim;
-  its CLAUDE.md lists the rules not to "fix" (the knapsack, `_phase_value`,
-  `_INSEPARABLE`). A change there that moves a float is a spacevalue release,
-  a repin and a calc bump; its `test_cargo_golden.py` fails first. A
-  refinement moves a number only where a **source** moves it.
+- **`cargo.py` is what a hold is worth** (phases, refinery, market ceilings, the
+  payload knapsack), in Python and, for the knapsack, in
+  `rust/es_core/src/cargo.rs`. A change that moves one float, re-associating an
+  expression included, is a calc release: `tests/test_cargo_golden.py` replays
+  recorded calls for the last bit, and is re-recorded only with such a release,
+  never to pass. A refinement moves a number only where a **source** moves it.
+- **Cargo rules not to "fix":** the payload mix is a fractional knapsack
+  (`optimal_payload_mix`, greedy by $/kg, provably optimal); a mineral is
+  worth the better of its price and its yields (`_phase_value`), in the phase
+  walk only; inseparable phases sell as one product (`_INSEPARABLE`), and a
+  phase is split only where a process separates it; the composition residual
+  is valued at a bulk-silicate floor; ISRU water is the water phase, not the
+  ice fraction. `caps=None` must stay bit-identical to the unbounded walk (the
+  sizing path calls it so); `caps` is keyed by market (`phase_market_key`) and
+  consumed as spent.
 - **The mission architecture is searched per asteroid** (vehicle, propellant,
   return mode, ISRU, rendezvous apsis, concentration ratio, power source).
   Add a new choice to the search, never as a catalog-wide `CalcConfig` global,

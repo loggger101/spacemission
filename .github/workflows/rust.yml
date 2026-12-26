@@ -81,8 +81,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       # requirements-rust.txt's own instructions, so this also proves they
-      # work on a clean machine.  The binding builds from spacevalue's pinned
-      # tag; es_core from this checkout.
+      # work on a clean machine.
       - name: Install dependencies and build es_core
         run: |
           python -m pip install --upgrade pip
@@ -103,6 +102,10 @@ jobs:
           LDV=$(python -c "import sysconfig; print(sysconfig.get_config_var('LDVERSION'))")
           export LD_LIBRARY_PATH="$LIBDIR"
           RUSTFLAGS="-C link-arg=-L$LIBDIR -C link-arg=-lpython$LDV" cargo test --release -q --lib
+
+      # =1 because without es_core these skip, and a skip here proves nothing.
+      - name: The knapsack against the Python, recorded calls and a fuzz
+        run: ECONOMICSPACE_RUST=1 python -m pytest -q tests/test_cargo_rust.py
 
       - name: bitsame self-check
         run: python rust/es_core/bitsame.py
@@ -173,10 +176,14 @@ jobs:
       - name: Plants are caught on this host
         working-directory: rust/es_core
         run: |
-          for f in planted_loop_defect planted_records_defect; do
+          for f in planted_loop_defect planted_records_defect planted_knapsack_defect; do
             python -m maturin build --release --features $f -o "$W/wheels/$f"
           done
           python -m pip install -q --force-reinstall --no-deps "$W"/wheels/planted_loop_defect/es_core-*.whl
           (cd ../.. && python rust/es_core/shadow_rust.py --expect-defect "$W/out" 40 --destination cislunar --beneficiated --search)
           python -m pip install -q --force-reinstall --no-deps "$W"/wheels/planted_records_defect/es_core-*.whl
           (cd ../.. && python rust/es_core/records_ab.py --expect-defect synth)
+          python -m pip install -q --force-reinstall --no-deps "$W"/wheels/planted_knapsack_defect/es_core-*.whl
+          (cd ../.. && ! ECONOMICSPACE_RUST=1 python -m pytest -q tests/test_cargo_rust.py > "$W/knapsack.txt")
+          tail -1 "$W/knapsack.txt"
+          grep -Eq "^6 failed in" "$W/knapsack.txt"

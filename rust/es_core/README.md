@@ -11,7 +11,7 @@ faster, so the Python is the fallback, not the path to prefer.
 
 | `ECONOMICSPACE_RUST` | Stage 4 runs |
 |---|---|
-| unset, empty or `auto` | Rust when `es_core` and `spacevalue_cargo_rs` are both installed and `es_core` was built for this calc.py (its `SizingLoop.STATE_NAMES` and, since master v1.91.0, `ProgrammeLadder.ANSWER_NAMES` match), otherwise Python |
+| unset, empty or `auto` | Rust when `es_core` is installed and was built for this calc.py (it has the knapsack, and its `SizingLoop.STATE_NAMES` and, since master v1.91.0, `ProgrammeLadder.ANSWER_NAMES` match), otherwise Python |
 | `1` | Rust, or refuses to start, naming what is missing |
 | `0` | Python |
 
@@ -53,7 +53,7 @@ Two rules keep it the default:
    carries the winning rung's `total_cost` and `g`, which the key-only
    search (RATIO_SEARCH.md, M0) reads instead of pricing that rung again.
    Since master v1.91.0 (M1) a capped rung on a hold that is not engineered
-   is sold in the ladder by spacevalue's `capped_sale_value`, not called
+   is sold in the ladder by `cargo.rs`'s `capped_sale_value`, not called
    back; the winner's sale comes back with the choice so calc can seed
    `cap_by_programme`, and every native sale goes to `sale_hook` for
    verify.py check 8. An engineered hold or an elasticity market still
@@ -117,11 +117,10 @@ Two rules keep it the default:
    patterns, used only for non-zero, non-NaN exact floats, where bit equality
    is Python's cache equality; anything else asks Python as before.
 4. **The knapsack inside the sizing loop** (`_hold_refining`, and
-   `_cargo_water_kg`'s concentrating branch). This port lives in
-   **spacevalue**, which owns the knapsack: its `rust/cargo_core` crate, on
-   spacevalue's branch `rust-cargo-prototype`, held there to the golden
-   fixture and a fuzz against the Python by `tests/test_cargo_rust.py`.
-   es_core links that crate directly, so the loop no longer calls back into
+   `_cargo_water_kg`'s concentrating branch), in `src/cargo.rs`, held to
+   `spacemission/cargo.py` by `tests/test_cargo_rust.py`: the golden fixture
+   and a fuzz. It was spacevalue's crate until spacemission 0.2.0, when both
+   sides of it came here. The loop calls it directly, not back into
    Python for it. calc.py passes `cargo=(refinery, phases, recovery)`, the
    same three objects its two callbacks close over; if they do not read
    exactly, the callbacks still answer.
@@ -129,9 +128,8 @@ Two rules keep it the default:
    `_capped_sale_value` (the capped rungs the ladder hands to
    `_price_programme`) and every `_hold_refining` on a knapsack hold (the
    containment and plant settles, repairs). calc.py rebinds both names to
-   spacevalue's own Python extension, `spacevalue_cargo_rs` (the same crate,
-   which falls back to spacevalue's Python on any input it cannot reproduce
-   exactly). A raw hold stays Python: it is one multiply, cheaper than the
+   es_core's own (`src/cargo_py.rs`, which hands any input it cannot reproduce
+   exactly to `cargo.py`). A raw hold stays Python: it is one multiply, cheaper than the
    crossing (`_rust_cargo` in calc.py says which goes where).
 
 The loop can end five ways, and calc.py takes each exactly as the Python
@@ -447,15 +445,12 @@ The planted copies, which only the gate uses:
     python -m maturin build --release --features planted_sec_m3c2a -o dist-plantm3c2a
     python -m maturin build --release --features planted_sec_m3c2b -o dist-plantm3c2b
 
-The gate also runs spacevalue's own tests, so it needs `pip install pytest`, which
-no requirements file installs.
+The gate also runs `tests/test_cargo_rust.py`, so it needs `pip install pytest`,
+which no requirements file installs.
 
-es_core links spacevalue's `cargo_core` by git at the tag `pyproject.toml`
-pins spacevalue to (`Cargo.toml`; `Cargo.lock` holds its commit). Rust mode
-also needs spacevalue's Python extension; both install with
-`pip install -r requirements-rust.txt` (CARGO_TARGET_DIR outside OneDrive).
-The gate builds the binding and its planted copy from a spacevalue checkout
-next to this one, which must be at that tag (`sv_checkout_at_pin`).
+`es_core` is the only extension Rust mode needs, and links nothing outside
+crates.io: `pip install -r requirements-rust.txt` (CARGO_TARGET_DIR outside
+OneDrive).
 
 ## The gate (all of it must pass, and the plants must be caught)
 
@@ -498,7 +493,8 @@ tests link libpython explicitly, since `extension-module` leaves it out.
 | `verify_sections.py --m3b` (master v1.94.0) | M3b against live frames: the native loop against `SizingLoop.run` on Python's keywords, and Rust's next move (refuse, the nested calls' arguments, or the hardware total at the volume cap) against the frame's; `--expect-defect` catches `planted_sec_m3b` | a scratch output dir |
 | `verify_sections.py --m3a / --m3a-fuzz` (master v1.93.0) | M3a against live Python frames: every loop keyword Rust computes, every passthrough against its source, refusals; then hostile calls of the evaluator itself; `--expect-defect` catches `planted_sec_m3a` | a scratch output dir |
 | `ladder_ab.py OUT ROWS ...` (master v1.91.0) | per-ladder paired timing of native capped sales against calling back, every answer compared | a scratch output dir |
-| `shadow_rust.py OUT ROWS ...` with spacevalue's planted `spacevalue_cargo_rs` installed | VERDICT FAIL, with mismatches (the shadow swaps calc's cargo calls per mode too) | that build installed |
+| `tests/test_cargo_rust.py` with `ECONOMICSPACE_RUST=1` | the knapsack, the refined hold and the capped sale against `cargo.py`: recorded calls and a fuzz, arguments afterwards included; every test fails on `planted_knapsack_defect` | |
+| `shadow_rust.py --expect-defect OUT ROWS ...` on `planted_cargo_defect` | the shadow swaps calc's own cargo calls per mode too, and sees one ulp in them | that build installed |
 | `shadow_rust.py --set field=value ...` | the same, with a `CalcConfig` dial set for the run, to reach paths the defaults never take | |
 | `e2e_rust.py OUT ROWS WORKERS ...` | Stage 4 run Python, Rust, Python: `profitability_catalog.csv` byte-identical, in-process and through the pool; the catalog is deleted before each run and a run that writes none fails | a scratch output dir |
 | `bench_rust.py OUT ROWS ...` | timing only, but every asteroid's two results are also compared; Rust mode is everything `ECONOMICSPACE_RUST=1` turns on (since 2026-11-16 including calc's cargo calls, item 5; the speed rows above were taken without them) | a scratch output dir |
@@ -557,11 +553,12 @@ bypass lives in calc.py.
   so it stays a host-side step. (Done 2026-11-17: the install. Rust mode is
   never auto-installed, because it needs a Rust toolchain; it is
   `pip install -r requirements-rust.txt`, and calc's import guard names that
-  file when either extension is missing.)
+  file when it is missing.)
 - (Done 2026-11-18.) Run one full campaign cell with `ECONOMICSPACE_RUST=1`
   and compare it with the archived cell: the cislunar default cell, IDENTICAL
   to calc 1.46.0's Python archive on every row (HANDOFF.md, item 7).
-- (Done 2026-11-17.) Pin `spacevalue_cargo_core` by git tag: `Cargo.toml`
+- (Done 2026-11-17, and since spacemission 0.2.0 no longer needed: the crate is
+  `src/cargo.rs`.) Pin `spacevalue_cargo_core` by git tag: `Cargo.toml`
   links it at `v0.7.1`, the spacevalue pin in `requirements.txt`, and
   `verify_docs.py` check 7 (`rust_pin_findings`) holds the two and
   `requirements-rust.txt` together. The gate's `sv_checkout_at_pin` step
@@ -580,7 +577,7 @@ bypass lives in calc.py.
   of the evaluator, not another piece of it.
 - (Done 2026-11-17.) Report fallbacks from production runs: Stage 4 now
   prints each counter (Solver, SizingLoop, ProgrammeLadder,
-  `spacevalue_cargo_rs`) at its end, summed over the pool's workers, WARNs on
+  calc's cargo calls) at its end, summed over the pool's workers, WARNs on
   a component that ran entirely in Python, and raises on a ladder self-check
   mismatch outside the gate.
 - (Done 2026-11-17.) `verify.py` check 8 (the combo and rung bounds) wraps

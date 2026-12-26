@@ -8,9 +8,8 @@ import re
 import types
 
 import pytest
-import spacevalue.cargo
 
-from spacemission import calc, ready, trajectory
+from spacemission import calc, cargo, ready, trajectory
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(HERE, "table_columns.json"), encoding="utf-8") as fh:
@@ -61,7 +60,7 @@ def named(source, columns):
 def test_the_list_is_what_the_model_names(field):
     """Both ways: a column it starts to read, and one it stops reading."""
     source = ""
-    for module in (calc, trajectory, spacevalue.cargo):
+    for module in (calc, trajectory, cargo):
         with open(module.__file__, encoding="utf-8") as fh:
             source += fh.read()
     assert ready.READS[field] == named(source, TABLES[field])

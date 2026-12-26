@@ -1,5 +1,4 @@
 """What the engine asks of the process it is imported into."""
-import json
 import os
 import subprocess
 import sys
@@ -56,30 +55,13 @@ def test_register_answers_by_name(runtime):
     assert runtime.application_commit() == {"commit": "abc", "dirty": False}
 
 
-def test_another_spacevalue_is_refused_with_both_versions(runtime, monkeypatch):
-    """The cargo valuation is spacevalue's, so another release is another model."""
-    import spacevalue
-    runtime.require()
-    monkeypatch.setattr(spacevalue, "__version__", "0.0.7")
-    with pytest.raises(RuntimeError) as refused:
-        runtime.require()
-    assert "0.0.7" in str(refused.value) and runtime.SPACEVALUE_TAG in str(refused.value)
-
-
-def test_a_spacevalue_from_another_revision_is_refused(runtime, monkeypatch):
-    """`__version__` moves only on a release; pip's record says what was asked for."""
-    class Installed:
-        """pip's record of an install from a branch."""
-
-        def read_text(self, name):
-            """The one file that is read."""
-            assert name == "direct_url.json"
-            return json.dumps({"vcs_info": {"requested_revision": "main"}})
-
-    monkeypatch.setattr(runtime.metadata, "distribution", lambda name: Installed())
-    with pytest.raises(RuntimeError) as refused:
-        runtime.require()
-    assert "main" in str(refused.value) and runtime.SPACEVALUE_TAG in str(refused.value)
+def test_the_model_needs_no_other_package_of_the_family():
+    """numpy and pandas are all a run imports: a repin elsewhere cannot stop it."""
+    code, said, err = child("import sys, spacemission.calc; print(sorted({m.split('.')[0] for m in"
+                            " sys.modules} & {'spacevalue', 'spacecost', 'samebytes'}))",
+                            ECONOMICSPACE_RUST="0")
+    assert code == 0, err
+    assert said.strip().endswith("[]"), said
 
 
 def _installed(runtime, monkeypatch, **commits):
@@ -122,7 +104,7 @@ def test_a_stale_es_core_is_not_used(runtime, monkeypatch):
     monkeypatch.setitem(sys.modules, "es_core",
                         types.SimpleNamespace(planted_defect=lambda: False))
     monkeypatch.setenv("ECONOMICSPACE_RUST", "auto")
-    crate, _, status = calc._load_rust()
+    crate, status = calc._load_rust()
     assert crate is None
     assert "v0.1.0" in status and "v0.2.0" in status and "--force-reinstall" in status
     monkeypatch.setenv("ECONOMICSPACE_RUST", "1")

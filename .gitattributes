@@ -33,6 +33,11 @@ Dockerfile   text eol=lf
 *.yml        text eol=lf
 *.yaml       text eol=lf
 
+# The price tables and recorded calls the cargo tests read are bytes: CSVs here
+# are CRLF on every platform, and nothing may rewrite them.
+*.csv   -text
+*.gz    binary
+
 # Batch files are CRLF by convention, and this one is all labels, goto and
 # call -- which is exactly where an LF-only .bat is known to misbehave.
 *.bat   text eol=crlf

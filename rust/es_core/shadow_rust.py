@@ -10,7 +10,7 @@ and every recursive repair inside them, is evaluated in BOTH modes:
 
     python  the Python solver, sizing loop, programme ladder and cargo calls
     rust    es_core.Solver, es_core.SizingLoop, es_core.ProgrammeLadder (in
-            audit mode) and calc's cargo calls through spacevalue_cargo_rs
+            audit mode) and calc's own cargo calls through es_core
 
 and the two results must be identical: same type, same keys in order,
 floats and numpy scalars equal as bit patterns, recursively.  The call then
@@ -24,9 +24,7 @@ nothing, and each Rust path that ran (loop, ladder, in-loop knapsack, calc's
 cargo calls) answered most of its calls itself: a gate that only exercised
 the fallback compares the Python with itself and proves nothing.
 `--expect-defect` (an es_core build with any `planted_*` feature) exits 0
-only if a comparison or the ladder's self-check CATCHES the plant.  A
-planted spacevalue_cargo_rs is run WITHOUT --expect-defect (that flag keys on
-es_core's build) and must exit 1 with VERDICT FAIL.
+only if a comparison or the ladder's self-check CATCHES the plant.
 """
 import os
 import sys
@@ -122,18 +120,17 @@ RS_LOOP = calc._ES_LOOP
 assert RS_LOOP is not None
 ORIG = calc._evaluate_combo_at_ratio
 
-# calc's Python-side cargo calls, routed to spacevalue's Rust crate in Rust
-# mode exactly as calc routes them (`_rust_cargo`), swapped per mode below.
-import spacevalue_cargo_rs   # noqa: E402
+# calc's Python-side cargo calls, routed to es_core in Rust mode exactly as
+# calc routes them (`_rust_cargo`), swapped per mode below.
 PY_CARGO = (calc._capped_sale_value, calc._hold_refining)
-_RS_SALE, _RS_HOLD = calc._rust_cargo(spacevalue_cargo_rs, calc._hold_refining)
-# Rust-mode cargo calls that MUST reach the crate, judged here from the
+_RS_SALE, _RS_HOLD = calc._rust_cargo(es_core, calc._hold_refining)
+# Rust-mode cargo calls that MUST reach es_core, judged here from the
 # arguments and not from `_rust_cargo`'s own routing: every capped sale, and
 # every hold refined out of the knapsack (a refinery, a concentrated hold and
-# its phases).  The crate's call count must equal this, so a route that
-# bypassed spacevalue_cargo_rs fails; a sample with none (no refinery flies
-# and no market ceiling binds, e.g. beneficiated earth_surface) has nothing
-# for the crate to answer and is reported, not failed.
+# its phases).  es_core's count of them must equal this, so a route that
+# bypassed it fails; a sample with none (no refinery flies and no market
+# ceiling binds, e.g. beneficiated earth_surface) has nothing for it to answer
+# and is reported, not failed.
 cargo_due = [0]
 
 
@@ -219,7 +216,7 @@ def dual_solver(*a, **kw):
 
 
 calc.max_return_payload_kg = dual_solver
-SV_COUNTS0 = spacevalue_cargo_rs.counts()
+CARGO_COUNTS0 = es_core.cargo_counts()
 
 import stage4                 # noqa: E402
 sys.argv = ["stage4.py", "--stages", "4", "--rows", rows,
@@ -249,13 +246,13 @@ print("KNAP    knapsack evaluations inside Rust-answered loops: in Rust %d, call
       % (knative, kcall, 100 * kshare))
 print("OUTSIDE solver calls outside the evaluator (pre-filter, bound) %d compared, %d mismatches"
       % (stats["outside_calls"], stats["outside_mismatch"]))
-sv_fast, sv_slow = (n - n0 for n, n0 in zip(spacevalue_cargo_rs.counts(), SV_COUNTS0))
-sv_share = sv_fast / max(1, sv_fast + sv_slow)
-print("CARGO   calc's cargo calls answered by spacevalue_cargo_rs %d, handed to Python %d (%.1f%% Rust); due to reach the crate %d"
-      % (sv_fast, sv_slow, 100 * sv_share, cargo_due[0]))
+cargo_fast, cargo_slow = (n - n0 for n, n0 in zip(es_core.cargo_counts(), CARGO_COUNTS0))
+cargo_share = cargo_fast / max(1, cargo_fast + cargo_slow)
+print("CARGO   calc's cargo calls answered in Rust %d, handed to Python %d (%.1f%% Rust); due to reach es_core %d"
+      % (cargo_fast, cargo_slow, 100 * cargo_share, cargo_due[0]))
 unexercised = [k for k, v in coverage.items() if v == 0 and k != "fallback"]
 if cargo_due[0] == 0:
-    unexercised.append("cargo crate")
+    unexercised.append("calc's cargo calls")
 print("UNEXERCISED by this sample: " + (", ".join(unexercised) or "none"))
 print("TIME    in python-mode calls %.1f s, in rust-mode calls %.1f s (inclusive, nested calls counted in both)"
       % (stats["py_s"], stats["rs_s"]))
@@ -275,8 +272,8 @@ print("HELPERS %d answered by Python under audit, %d of them held to a native an
       % (h_asked, h_cmp, lst.get("helpers_mismatch", 0)))
 # A path that ran must have been answered mostly in Rust, or the comparison
 # was Python vs Python.  The in-loop knapsack is gated only where it ran (a
-# raw hold never runs it); every cargo call due to reach spacevalue_cargo_rs
-# must have reached it (`cargo_due`), and most must have been answered there.
+# raw hold never runs it); every cargo call due to reach es_core must have
+# reached it (`cargo_due`), and most must have been answered there.
 # Solver calls outside the evaluator come only from the pre-filter and the
 # combo bound, so they are required only when either is on: a run that turns
 # both off (to reach candidates they prune, e.g. boil-off) has none to make.
@@ -289,7 +286,7 @@ ok = (stats["mismatch"] == 0 and stats["calls"] > 0 and share > 0.5
       and (stats["outside_calls"] > 0 or not outside_expected)
       and stats["outside_mismatch"] == 0
       and (knative + kcall == 0 or kshare > 0.5)
-      and sv_fast + sv_slow == cargo_due[0]
-      and (cargo_due[0] == 0 or sv_share > 0.5))
+      and cargo_fast + cargo_slow == cargo_due[0]
+      and (cargo_due[0] == 0 or cargo_share > 0.5))
 print("VERDICT", "PASS" if ok else "FAIL")
 sys.exit(0 if ok else 1)

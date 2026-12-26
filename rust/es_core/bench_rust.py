@@ -22,10 +22,9 @@ sys.path.insert(0, REPO)
 os.chdir(REPO)
 import spacemission.calc as calc   # noqa: E402
 import es_core                # noqa: E402
-import spacevalue_cargo_rs   # noqa: E402
 import bitsame                # noqa: E402  (this script's folder)
 
-if es_core.planted_defect() or spacevalue_cargo_rs.planted_defect():
+if es_core.planted_defect():
     raise SystemExit("planted build installed; benchmark the real one")
 # Rust mode is everything ECONOMICSPACE_RUST=1 turns on, built as calc builds
 # it: the solver, the sizing loop, the ladder and calc's own cargo calls.
@@ -35,8 +34,7 @@ PY = (calc.max_return_payload_kg, None, None,
       calc._capped_sale_value, calc._hold_refining)
 RS = (es_core.Solver(calc.max_return_payload_kg, calc.G0_M_S2),
       calc._rust_sizing_loop(es_core),
-      es_core.ProgrammeLadder()) + calc._rust_cargo(spacevalue_cargo_rs,
-                                                    calc._hold_refining)
+      es_core.ProgrammeLadder()) + calc._rust_cargo(es_core, calc._hold_refining)
 ORIG = calc.evaluate_asteroid
 t = {"py": 0.0, "rs": 0.0}
 n = {"rows": 0, "differ": 0}
