@@ -9,7 +9,7 @@ import types
 
 import pytest
 
-from spacemission import calc, cargo, ready, trajectory
+from spacemission import calc, cargo, checking, loading, ready, trajectory, writing
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(HERE, "table_columns.json"), encoding="utf-8") as fh:
@@ -98,7 +98,7 @@ def named(source, columns):
 def test_the_list_is_what_the_model_names(field):
     """Both ways: a column it starts to read, and one it stops reading."""
     source = ""
-    for module in (calc, trajectory, cargo):
+    for module in (calc, loading, checking, writing, trajectory, cargo):
         with open(module.__file__, encoding="utf-8") as fh:
             source += fh.read()
     assert ready.READS[field] == named(source, TABLES[field])
@@ -147,9 +147,9 @@ def test_each_cost_row_is_missed_by_name(desk, row, monkeypatch):
     assert ready.gaps(desk) == [(os.path.basename(path), "[%s]" % row, ready.ROWS[row])]
 
 
-def test_the_model_says_what_is_missing_and_keeps_it(desk, capsys, monkeypatch):
+def test_the_model_says_what_is_missing_and_keeps_it(desk, capsys):
     """In words a log is searched for, and in the list its manifest gets."""
-    monkeypatch.setattr(calc, "_WARNINGS", [])
+    calc._WARNINGS.clear()
     calc.schema_check(desk)
     assert not calc._WARNINGS and not capsys.readouterr().out
     write(path_of(desk, "propellants_file"),
