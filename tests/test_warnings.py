@@ -4,10 +4,12 @@ import ast
 import glob
 import json
 import os
+import types
 
 import pandas as pd
 import pytest
 
+import spacemission
 from spacemission import calc
 
 MODEL = sorted(glob.glob(os.path.join(os.path.dirname(calc.__file__), "*.py")))
@@ -66,11 +68,26 @@ def test_the_manifest_carries_them_and_the_tables(tmp_path):
     path = tmp_path / "profitability_catalog.csv"
     path.write_text("pipeline_version,catalog_date\n1,2\n")
     frame = pd.DataFrame({"pipeline_version": ["1"], "catalog_date": ["2"]})
-    calc.write_result_manifest(str(path), frame, {"a.csv": {"bytes": 3}})
+    calc.write_result_manifest(str(path), frame, {"a.csv": {"bytes": 3}}, None)
     said = json.loads((tmp_path / "profitability_catalog.manifest.json").read_text())
     assert said["warnings"] == [{"code": "a_code", "text": "said"}]
     assert said["inputs"] == {"a.csv": {"bytes": 3}}
     assert said["file"]["rows"] == 1
+
+
+@pytest.mark.parametrize("ran, said", [
+    (types.SimpleNamespace(__version__="1.2.3", SOURCE="0123456789abcdef"),
+     {"version": "1.2.3", "source": "0123456789abcdef"}),
+    (None, None)], ids=["rust", "python"])
+def test_the_manifest_says_which_rust_engine_ran(tmp_path, ran, said):
+    """None when the Python did, whatever is installed; `engine_*` is this package."""
+    path = tmp_path / "profitability_catalog.csv"
+    path.write_text("pipeline_version,catalog_date\n1,2\n")
+    frame = pd.DataFrame({"pipeline_version": ["1"], "catalog_date": ["2"]})
+    calc.write_result_manifest(str(path), frame, {}, ran)
+    wrote = json.loads((tmp_path / "profitability_catalog.manifest.json").read_text())
+    assert wrote["rust_engine"] == said
+    assert wrote["engine_version"] == spacemission.__version__
 
 
 def test_the_manifest_is_written_after_the_last_warning():

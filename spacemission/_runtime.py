@@ -6,7 +6,7 @@
     DEFAULT_OUTPUT_DIR   where the catalogs are read and written unless told not to
     register()           an application names its Stage 1 to 3 modules and its commit
     source()             the commit this engine was installed or checked out from
-    another_build()      an es_core left behind by an earlier spacemission
+    another_build()      an es_core built from other Rust than this model's
 
 The first three happen when this file is imported, which `calc` does before
 anything else.  Standard library only.  Nothing here installs a package: pip
@@ -19,7 +19,7 @@ import os
 import subprocess
 import sys
 
-from . import __version__
+from . import ES_CORE_SOURCE, ES_CORE_VERSION
 
 # Windows consoles default to cp1252.  Every print in the model is ASCII, so
 # this is for what the source does not control: tqdm's bars, a traceback
@@ -87,29 +87,27 @@ def _checkout():
 
 
 def another_build(crate):
-    """How es_core is another release's or another commit's: a phrase naming
+    """How es_core was built from other Rust than this model's: a phrase naming
     both, or None.
 
-    Installing a new spacemission leaves es_core as it was, and a build from
-    another commit can have the interface this one expects.  Each release has
-    its own es_core, so the versions say most of it.  Between releases the
-    commits do: pip records one for a build from git, and a file downloaded
-    from a release says its own (`built_from`, which that build is told).  A
-    wheel built by hand, and a model run from its checkout, have none.
+    Installing a new spacemission leaves es_core as it was, and one built from
+    other Rust can have the interface this model expects.  Its version does not
+    settle it, since a build by hand has whatever version the file said, and
+    neither does its commit, since most commits leave the Rust alone.  So each
+    build says which source it is from (rust/es_core/build.rs), and that alone
+    is compared; the versions are for the reader.
     """
-    version = getattr(crate, "__version__", None)
-    if version != __version__:
-        return "the installed es_core is %s and spacemission is %s" % (
-            version or "from before 0.2.0", __version__)
-    ours = _pip_record("spacemission").get("vcs_info", {})
-    theirs = _pip_record("es_core").get("vcs_info") or {
-        "commit_id": crate.built_from(), "requested_revision": "v" + version}
-    commits = [r.get("commit_id") for r in (ours, theirs)]
-    if _checkout() or None in commits or commits[0] == commits[1]:
+    source = getattr(crate, "SOURCE", None)
+    if source == ES_CORE_SOURCE:
         return None
-    ours, theirs = ("%s (%s)" % (r.get("requested_revision") or "a commit", r["commit_id"][:7])
-                    for r in (ours, theirs))
-    return "the installed es_core was built from %s and spacemission is %s" % (theirs, ours)
+    said = "the installed es_core is %s (%s) and this model uses %s (source %s)" % (
+        getattr(crate, "__version__", "from before 0.2.0"),
+        "source " + source if source else "which does not say its source",
+        ES_CORE_VERSION, ES_CORE_SOURCE)
+    if _checkout():
+        said += ("; if it was the Rust here that changed, run  "
+                 "python rust/es_core/source_id.py --write")
+    return said
 
 
 def source():
