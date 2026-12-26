@@ -1514,8 +1514,18 @@ fn helper_rung_gross_ceiling(
     helpers::rung_gross_ceiling(gross_base, m_payload, &sale_terms, &payload_mix, &phases, reshape, bound_rel)
 }
 
+/// The commit this build was made from, where the build was told it: the files
+/// on a release are.  pip records a commit for a build from git and none for a
+/// file, so without this nothing could tell a downloaded build from another's.
+#[pyfunction]
+fn built_from() -> Option<&'static str> {
+    option_env!("ES_CORE_COMMIT")
+}
+
 #[pymodule]
 fn es_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("__version__", env!("CARGO_PKG_VERSION"))?;
+    m.add_function(wrap_pyfunction!(built_from, m)?)?;
     m.add_class::<Solver>()?;
     m.add_class::<sizing::SizingLoop>()?;
     m.add_class::<ladder::ProgrammeLadder>()?;

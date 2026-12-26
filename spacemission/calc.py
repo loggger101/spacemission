@@ -3213,9 +3213,9 @@ def _load_rust():
         raise RuntimeError(
             "es_core was built with a planted_* feature (a deliberate defect "
             "for the gate); rebuild it without any planted_* feature")
-    stale = _runtime.another_commit("es_core")
+    stale = _runtime.another_build(es_core)
     if stale:
-        return unavailable(stale + "; rebuild it with --force-reinstall")
+        return unavailable(stale + "; reinstall it with --force-reinstall")
     if (tuple(getattr(es_core.SizingLoop, "STATE_NAMES", ())) != _ES_STATE_NAMES
             or tuple(getattr(es_core.ProgrammeLadder, "ANSWER_NAMES", ()))
             != _ES_LADDER_ANSWER
@@ -3234,7 +3234,7 @@ def _load_rust():
             or not hasattr(es_core, "DvOptions")
             or not hasattr(es_core, "cargo_counts")):
         return unavailable(
-            "the installed es_core was built from an older calc.py; rebuild "
+            "the installed es_core was built from an older calc.py; reinstall "
             "it with --force-reinstall")
     return es_core, ("on (ECONOMICSPACE_RUST=1)" if mode == "1"
                      else "on (auto: es_core installed)")

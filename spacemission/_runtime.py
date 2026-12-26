@@ -6,7 +6,7 @@
     DEFAULT_OUTPUT_DIR   where the catalogs are read and written unless told not to
     register()           an application names its Stage 1 to 3 modules and its commit
     source()             the commit this engine was installed or checked out from
-    another_commit()     an es_core left behind by an earlier spacemission
+    another_build()      an es_core left behind by an earlier spacemission
 
 The first three happen when this file is imported, which `calc` does before
 anything else.  Standard library only.  Nothing here installs a package: pip
@@ -18,6 +18,8 @@ import json
 import os
 import subprocess
 import sys
+
+from . import __version__
 
 # Windows consoles default to cp1252.  Every print in the model is ASCII, so
 # this is for what the source does not control: tqdm's bars, a traceback
@@ -84,21 +86,30 @@ def _checkout():
     return root if os.path.exists(os.path.join(root, ".git")) else None
 
 
-def another_commit(name):
-    """How `name`, built from this repository too, is another commit's: a
-    phrase naming both, or None.
+def another_build(crate):
+    """How es_core is another release's or another commit's: a phrase naming
+    both, or None.
 
     Installing a new spacemission leaves es_core as it was, and a build from
-    another tag can have the interface this one expects.  Only two installs
-    from git can be compared; a wheel built by hand, and a checkout, cannot.
+    another commit can have the interface this one expects.  Each release has
+    its own es_core, so the versions say most of it.  Between releases the
+    commits do: pip records one for a build from git, and a file downloaded
+    from a release says its own (`built_from`, which that build is told).  A
+    wheel built by hand, and a model run from its checkout, have none.
     """
-    ours, theirs = (_pip_record(n).get("vcs_info", {}) for n in ("spacemission", name))
+    version = getattr(crate, "__version__", None)
+    if version != __version__:
+        return "the installed es_core is %s and spacemission is %s" % (
+            version or "from before 0.2.0", __version__)
+    ours = _pip_record("spacemission").get("vcs_info", {})
+    theirs = _pip_record("es_core").get("vcs_info") or {
+        "commit_id": crate.built_from(), "requested_revision": "v" + version}
     commits = [r.get("commit_id") for r in (ours, theirs)]
     if _checkout() or None in commits or commits[0] == commits[1]:
         return None
     ours, theirs = ("%s (%s)" % (r.get("requested_revision") or "a commit", r["commit_id"][:7])
                     for r in (ours, theirs))
-    return "the installed %s was built from %s and spacemission is %s" % (name, theirs, ours)
+    return "the installed es_core was built from %s and spacemission is %s" % (theirs, ours)
 
 
 def source():

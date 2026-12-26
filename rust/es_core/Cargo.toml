@@ -1,6 +1,7 @@
 [package]
 name = "es_core"
-version = "0.1.0"
+# spacemission's own version: each release has its own es_core.
+version = "0.2.0"
 edition = "2021"
 description = "spacemission's search, sizing, pricing and knapsack in Rust, bit-identical to the Python"
 license = "MIT"
@@ -17,7 +18,9 @@ crate-type = ["cdylib"]
 # Builds C (the MSVC Build Tools on Windows, cc elsewhere), which the
 # toolchain this crate already needs provides.
 mimalloc = { version = "=0.1.52", default-features = false }
-pyo3 = { version = "=0.26.0", features = ["extension-module"] }
+# abi3: one build runs on every Python from 3.12 on, so a release needs one file
+# for each system and not one for each Python as well.
+pyo3 = { version = "=0.26.0", features = ["extension-module", "abi3-py312"] }
 
 [features]
 # Builds a copy with a deliberate one-ulp error, so verify_rust.py can prove

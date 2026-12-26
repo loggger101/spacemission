@@ -11,7 +11,7 @@ faster, so the Python is the fallback, not the path to prefer.
 
 | `ECONOMICSPACE_RUST` | Stage 4 runs |
 |---|---|
-| unset, empty or `auto` | Rust when `es_core` is installed and was built for this calc.py (it has the knapsack, and its `SizingLoop.STATE_NAMES` and, since master v1.91.0, `ProgrammeLadder.ANSWER_NAMES` match), otherwise Python |
+| unset, empty or `auto` | Rust when `es_core` is installed and was built for this calc.py (the same release and commit, and its `SizingLoop.STATE_NAMES` and, since master v1.91.0, `ProgrammeLadder.ANSWER_NAMES` match), otherwise Python |
 | `1` | Rust, or refuses to start, naming what is missing |
 | `0` | Python |
 
@@ -449,8 +449,10 @@ The gate also runs `tests/test_cargo_rust.py`, so it needs `pip install pytest`,
 which no requirements file installs.
 
 `es_core` is the only extension Rust mode needs, and links nothing outside
-crates.io: `pip install -r requirements-rust.txt` (CARGO_TARGET_DIR outside
-OneDrive).
+crates.io. A release carries it built (`abi3`: one file runs on every Python
+from 3.12 on; the main README lists them), and
+`pip install -r requirements-rust.txt` builds it from a checkout
+(CARGO_TARGET_DIR outside OneDrive).
 
 ## The gate (all of it must pass, and the plants must be caught)
 

@@ -1,9 +1,10 @@
 # Rust for Stage 4 (see rust/es_core/README.md).  Once it is installed, Stage 4
 # uses it by default (ECONOMICSPACE_RUST unset or auto); ECONOMICSPACE_RUST=0
-# forces the Python path and =1 refuses to start without Rust.  Never
-# auto-installed: it builds Rust, so it needs a Rust toolchain (rustup stable,
-# and on Windows the MSVC Build Tools) and maturin.
-# Without them nothing changes: Stage 4 runs the Python path and says so.
+# forces the Python path and =1 refuses to start without Rust.
+#
+# THIS BUILDS IT, so it needs a Rust toolchain (rustup stable, and on Windows
+# the MSVC Build Tools) and maturin.  A release has it already built for Windows
+# and Linux: README, "The Rust engine".
 # After pulling a calc.py change, reinstall with --force-reinstall: a build
 # whose sizing-loop state no longer matches calc.py is not used.
 #
