@@ -237,9 +237,10 @@ def _load_csv(path: str, label: str, cache: bool = False) -> pd.DataFrame:
 # never trusted.  `campaign/catalog_cache_check.py` holds all of this.
 #
 # Off unless the variable is set.  Point it at a LOCAL directory you own: an
-# entry is about 1.6 GB under pandas 2 and 3.3 GB under pandas 3 (it pickles
-# text as `str`), and it is unpickled, so never at a shared or synced
-# one.  Each catalog's older entries are deleted when a new one is written.
+# entry is 0.6 GB for a split catalog, and for one with every column 1.6 GB under
+# pandas 2 and 3.3 GB under pandas 3 (it pickles text as `str`).  It is
+# unpickled, so never at a shared or synced one.  Each catalog's older entries
+# are deleted when a new one is written.
 _CATALOG_CACHE_ENV = "ECONOMICSPACE_CATALOG_CACHE"
 _CATALOG_CACHE_FORMAT = 1       # bump when what an entry holds changes
 
