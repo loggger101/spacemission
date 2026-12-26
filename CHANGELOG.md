@@ -46,6 +46,12 @@ economicspace then typed three new checksums: the engines of 0.2.0, 0.3.0, 0.4.0
 `releases/download/engine-1.0.0/`, no longer beside the package's release.
 `calc.write_result_manifest` takes the engine that ran as its fourth argument.
 
+**Measured** on `data-2026-12-03b` and `prices-2026-12-02c` at `cislunar`, against 0.4.1,
+each with its own engine: a searched and beneficiated run gives the same result file to
+the byte, over 4,000 asteroids in Rust and 300 in Python. `verify.py check` against a
+0.4.1 baseline finds its four cells identical and every other check holds. Refused, each
+one tried: 0.4.1's engine, and a 1.0.0 built from Rust with one comment changed.
+
 No config field or output column is added.
 
 ## 0.4.1 - 2026-12-26
