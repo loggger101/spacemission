@@ -16,16 +16,32 @@ with open(os.path.join(HERE, "table_columns.json"), encoding="utf-8") as fh:
     TABLES = {field: names.split() for field, names in json.load(fh).items()}
 
 
+STAMPS = ("catalog_date", "pipeline_version")
+
+
 @pytest.fixture
 def desk(tmp_path):
     """Every table with every column and one row, priced for cislunar; its config."""
     config = types.SimpleNamespace(input_dir=str(tmp_path), delivery_destination="cislunar",
                                    transportation_subdir="transportation",
+                                   composition_file=calc.CONFIG.composition_file,
                                    **{field: getattr(calc.CONFIG, field) for field in TABLES})
     (tmp_path / "transportation").mkdir()
     for field, path, _stage in ready.inputs(config):
         write(path, TABLES[field], field)
     return config
+
+
+@pytest.fixture
+def split(desk):
+    """The same tables, with the catalog as a release cuts it: each body's
+    `comp_class`, and what that class is made of once, in a table beside it."""
+    whole = TABLES["asteroid_catalog_file"]
+    write(path_of(desk, "asteroid_catalog_file"),
+          [name for name in whole if name not in ready.COMPOSITION], "asteroid_catalog_file")
+    write(os.path.join(desk.input_dir, desk.composition_file),
+          ["comp_class", *ready.COMPOSITION, *STAMPS], "composition_file")
+    return desk
 
 
 def write(path, columns, field, **cells):
@@ -48,6 +64,28 @@ def test_good_tables_are_neither_refused_nor_warned_of(desk):
     """The other tests each spoil one thing."""
     assert ready.unusable(desk) == [] == ready.gaps(desk)
     assert ready.mismatch(desk) is None
+
+
+def test_a_split_catalog_is_as_good(split):
+    assert [field for field, _path, _stage in ready.inputs(split)][:2] == [
+        "asteroid_catalog_file", "composition_file"]
+    assert ready.unusable(split) == [] == ready.gaps(split)
+
+
+def test_a_whole_catalog_wants_no_table(desk):
+    """Not even one that is there: a leftover, whose compositions it does not use."""
+    write(os.path.join(desk.input_dir, desk.composition_file), ["comp_class"], "composition_file")
+    assert len(ready.inputs(desk)) == 6
+    assert ready.unusable(desk) == [] == ready.gaps(desk)
+
+
+def test_an_older_catalog_is_not_taken_for_a_split_one(desk):
+    """It has a class and some compositions on every row, and lacks a later column."""
+    write(path_of(desk, "asteroid_catalog_file"),
+          [name for name in TABLES["asteroid_catalog_file"] if name != "comp_phases_detailed"],
+          "asteroid_catalog_file")
+    assert ready.unusable(desk) == []
+    assert [what for _name, what, _does in ready.gaps(desk)] == ["comp_phases_detailed"]
 
 
 # ---------------------------------------------------------------- the list itself
@@ -86,6 +124,16 @@ def test_each_column_is_missed_by_name(desk, field, column):
     found = ready.gaps(desk)
     assert [(name, what) for name, what, _does in found] == [(os.path.basename(path), column)]
     assert found[0][2] == ready.WITHOUT.get(field, {}).get(column, ready.UNKNOWN)
+
+
+@pytest.mark.parametrize("column", ready.READS["asteroid_catalog_file"])
+def test_each_column_of_a_split_catalog_is_missed_from_its_own_file(split, column):
+    told = column in ready.COMPOSITION
+    field = "composition_file" if told else "asteroid_catalog_file"
+    path = path_of(split, field)
+    write(path, [name for name in ready._columns(path) if name != column], field)
+    assert [(name, what) for name, what, _does in ready.gaps(split)] == [
+        ("catalog_composition.csv" if told else "asteroid_catalog.csv", column)]
 
 
 @pytest.mark.parametrize("row", sorted(ready.ROWS))
@@ -130,6 +178,40 @@ def test_a_table_no_run_can_start_on(desk, field, spoil, why):
     assert found[0] == path and found[2].startswith(why)
     assert found[1] == {"asteroid_catalog_file": 1, "mineral_catalog_file": 2}.get(field, 3)
     assert ready.unusable(desk, stages=[found[1]]) == []
+
+
+@pytest.mark.parametrize("spoil, why", [
+    (os.remove, "is not there"),
+    (lambda path: open(path, "w").close(), "has no rows"),
+    (lambda path: open(path, "wb").write(b"comp_class\r\nir\xffon\r\n"), "cannot be read"),
+])
+def test_a_split_catalog_is_not_flown_without_its_table(split, spoil, why):
+    """Every body would be made of nothing."""
+    path = path_of(split, "composition_file")
+    spoil(path)
+    (found,) = ready.unusable(split)
+    assert found[:2] == (path, 1) and found[2].startswith(why)
+    assert ready.unusable(split, stages=[1]) == []
+
+
+@pytest.mark.parametrize("stamp", STAMPS)
+def test_a_table_of_another_build_is_refused(split, stamp):
+    path = path_of(split, "composition_file")
+    write(path, ready._columns(path), "composition_file", **{stamp: "another"})
+    (found,) = ready.unusable(split)
+    assert found == (path, 1, "is not this catalog's: its %s is another, the catalog's %s"
+                     % (stamp, stamp))
+
+
+@pytest.mark.parametrize("rows, why", [(b"", "has no rows"), (b"ir\xffon\r\n", "cannot be read")])
+def test_a_split_catalog_without_a_first_row_is_named_once(split, rows, why):
+    """Its table cannot be compared with it, and is not blamed."""
+    path = path_of(split, "asteroid_catalog_file")
+    head = ",".join(ready._columns(path)).encode() + b"\r\n"
+    with open(path, "wb") as fh:
+        fh.write(head + rows)
+    (found,) = ready.unusable(split)
+    assert found[:2] == (path, 1) and found[2].startswith(why)
 
 
 @pytest.mark.parametrize("stamp, flown, says", [
@@ -187,6 +269,22 @@ def test_a_catalogs_release_is_named_only_for_a_file_of_its_size(desk, change, r
     beside(desk, "catalog_manifest.json", release_tag="data-1",
            catalog_csv={"bytes": size + change, "sha256": "not looked at"})
     assert ready.record(desk)["asteroid_catalog.csv"].get("release") == release
+
+
+def test_a_split_catalogs_files_are_named_too(split):
+    """One release, and its manifest has a checksum for each."""
+    table = path_of(split, "composition_file")
+    beside(split, "catalog_manifest.json", release_tag="data-1",
+           catalog_csv={"bytes": 1, "sha256": "the whole one"},
+           working_csv={"bytes": os.path.getsize(path_of(split, "asteroid_catalog_file"))},
+           files={"composition.csv": {"bytes": 2, "sha256": digest(table)}})
+    found = ready.record(split)
+    assert found["asteroid_catalog.csv"]["release"] == "data-1"
+    assert found["catalog_composition.csv"]["release"] == "data-1"
+    assert found["catalog_composition.csv"]["sha256"] == digest(table)
+    assert "sha256" not in found["asteroid_catalog.csv"]
+    write(table, ready._columns(table), "composition_file", comp_group="edited")
+    assert "release" not in ready.record(split)["catalog_composition.csv"]
 
 
 @pytest.mark.parametrize("layout", ["installed", "as published"])

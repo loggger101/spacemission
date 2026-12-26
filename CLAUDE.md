@@ -69,7 +69,7 @@ CLAUDE.md means the files here.
 
 ## Releases and stamps
 
-Current: calc `1.50.1`, spacemission `0.2.0` (checked by `check_docs.py`).
+Current: calc `1.50.1`, spacemission `0.3.0` (checked by `check_docs.py`).
 
 - **Changing any number a run produces means bumping `pipeline_version`.**
   Bumping it does not mean a number moved. Comments, docstrings and console
@@ -379,6 +379,11 @@ there first. `rust.yml` runs the check on Linux.
   frame is `pd.DataFrame(results)`'s. Rows whose keys differ fall back to
   pandas; a change to `_records_frame` or a pandas upgrade re-runs
   `rust/es_core/records_ab.py` under both pandas versions.
+- **A split catalog is told by its columns** (`ready.split`), never by a setting,
+  and is joined once, in `_load_asteroids`. Nothing else may read a `comp_*`
+  column from the file: read the frame, or go through `with_composition`, which
+  refuses another build's table and a class it lacks. A composition column the
+  model starts to read goes on `ready.READS` like any other.
 - **`ECONOMICSPACE_CATALOG_CACHE`** (calc 1.49.10, off unless set) hands Stage 4
   a pickle of the parsed catalog, trusted only while the CSV's and the
   pickle's sha256 match under the same pandas, numpy and Python. Never a

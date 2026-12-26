@@ -15,6 +15,41 @@ the releases with the measurement behind each, and the config fields and output
 columns every stamp added, which is what says whether an archived CSV can
 answer a question.
 
+## 0.3.0 - 2026-12-26
+
+**calc `1.50.1`, unchanged: no number moves.** The asteroid catalog can be a fifth
+of the size.
+
+**A split catalog.** An AsteroidCatalog release now also has its catalog as two
+files: the columns that are read, one row a body, and what each class is made of,
+once, where the whole catalog writes one of 32 compositions out on every row.
+Installed as `asteroid_catalog.csv` and `catalog_composition.csv`, they are joined
+when the model loads them. A whole catalog loads as it did.
+
+- Which of the two it is given shows from the columns (`ready.split`), so there is
+  no setting to get wrong. A leftover table beside a whole catalog is not read.
+- A run is refused when the table is missing, is another build's, or lacks a class
+  the catalog names: such a body would be worth nothing, and say nothing.
+- `calc.with_composition(asteroids, table)` is the join, for a program that reads
+  the catalog itself. The result's manifest names the release of both files.
+
+**Measured** on `data-2026-12-03`, 1,596,882 bodies. The model's load of the
+catalog takes 12 s where the whole file takes 48, and holds 1.46 GB in memory where
+that holds 3.24 (pandas 3.0.5; 11 s against 42, and 2.58 GB against 5.09, under
+2.3.3). Under both, all 47 columns it loads have the same type and the same values
+on every body.
+
+And no number moves: on a sample of 15,969 bodies, the 16 default and one-mission
+cells of the eight destinations are 0.2.0's in Rust on the split catalog, every row
+and column but the day of the run. Four on the whole catalog are too, and six in
+Python on 300 bodies are the same bytes from either.
+
+**One config field**: `composition_file`, a path, `"catalog_composition.csv"`. No
+output column is added.
+
+The recorded cargo calls in the tests also hold under pandas 2, which calls a text
+column `object` where pandas 3 says `str`; the test took that for a moved number.
+
 ## 0.2.0 - 2026-12-25
 
 **calc `1.50.1`, unchanged: no number moves.** The package is in more files, needs

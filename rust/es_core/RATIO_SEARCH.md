@@ -1680,7 +1680,8 @@ and in a fresh clone that folder is gitignored and empty. So, once:
    installs each cell's Stage 2 table elsewhere. Read `destination` again
    before copying, and copy nothing while its timestamp is moving.
 2. Copy into the clone's `asteroid_pipeline/` exactly what
-   `make_workdir.sh` copies: `asteroid_catalog.csv` (about 2.4 GB),
+   `make_workdir.sh` copies: `asteroid_catalog.csv` (about 2.4 GB whole, 0.5
+   split, when `catalog_composition.csv` goes with it),
    `catalog_manifest.json`, `catalog_taxonomy.json`,
    `mineral_value_catalog.csv`, `mineral_value_manifest.json`, and the
    `mineral_value/` and `transportation/` folders. Then run

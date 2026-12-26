@@ -61,11 +61,21 @@ def _within_one_ulp(got, want):
     return abs(a - b) <= math.ulp(b)
 
 
+def _text(dtype):
+    """A column type's name.  A text column is `str` from pandas 3, where this was
+    recorded, and `object` before it, with the same values in it."""
+    return "object" if dtype == "str" else dtype
+
+
 def _expand(e, blobs):
     """An encoding with every blob reference replaced by the blob."""
     if isinstance(e, list):
         if len(e) == 2 and e[0] == "ref":
             return _expand(blobs[e[1]], blobs)
+        if e and e[0] == "R":
+            e = ["R", _text(e[1]), *e[2:]]
+        elif e and e[0] == "D":
+            e = ["D", [[name, _text(dtype), cells] for name, dtype, cells in e[1]], *e[2:]]
         return [_expand(v, blobs) for v in e]
     return e
 

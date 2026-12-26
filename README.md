@@ -32,7 +32,7 @@ charge for and what it cannot capture is in [MODEL.md](MODEL.md).
 ## Installing it
 
 ```bash
-pip install git+https://github.com/loggger101/spacemission@v0.2.0
+pip install git+https://github.com/loggger101/spacemission@v0.3.0
 ```
 
 It needs Python 3.12 or later, numpy and pandas below 3.1, and nothing else.
@@ -45,8 +45,11 @@ install here if that is what you run.
 From economicspace, Stage 4 is this package and nothing changes: its launchers,
 its command line and its dashboard all run it.
 
-On its own it needs the tables economicspace's Stages 1 to 3 write. In a clone
-beside an economicspace checkout that has them:
+On its own it needs the tables economicspace's Stages 1 to 3 write. The asteroid
+catalog can be whole, or split as Stage 1 installs it: `asteroid_catalog.csv` with
+each body's class, and `catalog_composition.csv` with what each class is made of.
+The model finds out which from the columns, and loads the same bodies from either.
+In a clone beside an economicspace checkout that has them:
 
 ```bash
 python stage4.py --destination cislunar --inputs ../economicspace/asteroid_pipeline --output out
@@ -233,12 +236,12 @@ Python 3.12 and later. Nothing has to be compiled:
 
 | computer | file |
 |---|---|
-| Windows, Intel or AMD | `es_core-0.2.0-cp312-abi3-win_amd64.whl` |
-| Linux, Intel or AMD | `es_core-0.2.0-cp312-abi3-manylinux_2_28_x86_64.whl` |
-| Linux, ARM | `es_core-0.2.0-cp312-abi3-manylinux_2_28_aarch64.whl` |
+| Windows, Intel or AMD | `es_core-0.3.0-cp312-abi3-win_amd64.whl` |
+| Linux, Intel or AMD | `es_core-0.3.0-cp312-abi3-manylinux_2_28_x86_64.whl` |
+| Linux, ARM | `es_core-0.3.0-cp312-abi3-manylinux_2_28_aarch64.whl` |
 
 ```bash
-pip install https://github.com/loggger101/spacemission/releases/download/v0.2.0/es_core-0.2.0-cp312-abi3-win_amd64.whl
+pip install https://github.com/loggger101/spacemission/releases/download/v0.3.0/es_core-0.3.0-cp312-abi3-win_amd64.whl
 ```
 
 `SHA256SUMS`, beside them, has each file's checksum; pip checks it if the
@@ -346,7 +349,7 @@ repository, so that stays a check you run before committing.
 
 A run also writes `profitability_catalog.manifest.json` beside its result: the
 commit of the engine and of the application that ran it, which tables it read
-(each one's stamp and size, its sha256 except for the catalog, and its release
+(each one's stamp and size, its sha256 except for the bodies', and its release
 where a manifest beside it says so), and every warning the run printed, each
 with a `code` to test for.
 

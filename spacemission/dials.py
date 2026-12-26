@@ -17,8 +17,9 @@ default to the limits and choices it is offered.
 # Files and folders: real settings, but plumbing and not assumptions, so a
 # screen keeps them apart and `check_docs.py` asks for no help text on one.
 PATHS = ("input_dir", "output_dir", "transportation_subdir", "asteroid_catalog_file",
-         "mineral_catalog_file", "launch_vehicles_file", "propellants_file",
-         "delta_v_segments_file", "operational_costs_file", "output_filename")
+         "composition_file", "mineral_catalog_file", "launch_vehicles_file",
+         "propellants_file", "delta_v_segments_file", "operational_costs_file",
+         "output_filename")
 
 # The settings with a fixed set of values.  None: the values are not here to
 # list, and the comment says who has them.

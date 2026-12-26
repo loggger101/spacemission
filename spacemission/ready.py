@@ -49,6 +49,18 @@ READS = {
     "operational_costs_file": ["category", "value", "catalog_date", "pipeline_version"],
 }
 
+# Those of the catalog's that are the same for every body of one class, and the
+# column that says which class.
+CLASS = "comp_class"
+COMPOSITION = [name for name in READS["asteroid_catalog_file"] if name.startswith("comp_")]
+
+
+def split(columns):
+    """Whether a catalog with these columns keeps its compositions in a table of
+    their own.  An older whole catalog can lack one of them; it never lacks all."""
+    return CLASS in columns and not set(COMPOSITION) & set(columns)
+
+
 # What a run becomes without a column, where that is known.  A flattering
 # answer in each case, and until calc 1.11.0 a silent one.
 WITHOUT = {
@@ -102,11 +114,19 @@ ROWS = {
 def inputs(config):
     """[(the setting, the file's path, the stage that writes it)], every table the model reads."""
     tables = os.path.join(config.input_dir, config.transportation_subdir)
-    return ([("asteroid_catalog_file", os.path.join(config.input_dir, config.asteroid_catalog_file), 1),
-             ("mineral_catalog_file", os.path.join(config.input_dir, config.mineral_catalog_file), 2)]
-            + [(field, os.path.join(tables, getattr(config, field)), 3) for field in (
-                "launch_vehicles_file", "propellants_file", "delta_v_segments_file",
-                "operational_costs_file")])
+    out = [("asteroid_catalog_file", os.path.join(config.input_dir, config.asteroid_catalog_file), 1),
+           ("mineral_catalog_file", os.path.join(config.input_dir, config.mineral_catalog_file), 2)]
+    out += [(field, os.path.join(tables, getattr(config, field)), 3) for field in (
+        "launch_vehicles_file", "propellants_file", "delta_v_segments_file",
+        "operational_costs_file")]
+    try:
+        apart = split(_columns(out[0][1]))
+    except (OSError, UnicodeDecodeError, csv.Error):
+        apart = False                       # `unusable` says what is wrong with it
+    if apart:
+        out.insert(1, ("composition_file",
+                       os.path.join(config.input_dir, config.composition_file), 1))
+    return out
 
 
 def _rows(path):
@@ -127,13 +147,20 @@ def unusable(config, stages=()):
     `stages` are the ones about to run first: a table one of them writes is
     not looked for.
     """
-    out = []
-    for _field, path, stage in inputs(config):
+    out, first = [], {}
+    for field, path, stage in inputs(config):
         if stage in stages:
             continue
         try:
-            if next(_rows(path), None) is None:
+            first[field] = next(_rows(path), None)
+            if first[field] is None:
                 out.append((path, stage, "has no rows"))
+            elif field == "composition_file" and first.get("asteroid_catalog_file"):
+                its, ours = first[field], first["asteroid_catalog_file"]
+                out += [(path, stage, "is not this catalog's: its %s is %s, the catalog's %s"
+                         % (stamp, its.get(stamp), ours.get(stamp)))
+                        for stamp in ("catalog_date", "pipeline_version")
+                        if its.get(stamp) != ours.get(stamp)]
         except FileNotFoundError:
             out.append((path, stage, "is not there"))
         except (OSError, UnicodeDecodeError, csv.Error) as exc:
@@ -163,11 +190,15 @@ def gaps(config):
     that reads one tolerates what is missing, and a run that flies every tank
     for free looks like a result.
     """
-    out = []
-    for field, path, _stage in inputs(config):
+    out, reads, tables = [], dict(READS), inputs(config)
+    if any(field == "composition_file" for field, _path, _stage in tables):
+        reads["composition_file"] = COMPOSITION
+        reads["asteroid_catalog_file"] = [
+            column for column in READS["asteroid_catalog_file"] if column not in COMPOSITION]
+    for field, path, _stage in tables:
         name, have = os.path.basename(path), set(_columns(path))
         out += [(name, column, WITHOUT.get(field, {}).get(column, UNKNOWN))
-                for column in READS[field] if column not in have]
+                for column in reads[field] if column not in have]
         if field == "operational_costs_file" and "category" in have:
             rows = {row["category"] for row in _rows(path)}
             out += [(name, "[%s]" % row, does) for row, does in ROWS.items() if row not in rows]
@@ -177,17 +208,19 @@ def gaps(config):
 def _release(path, size, digest):
     """The release a manifest beside a table says it is, or None.
 
-    The manifest must describe this file: by its sha256, or by its size alone
-    where the table is too large to hash for this (`digest` None).
+    The manifest must describe this file, under whatever name its release gave
+    it: by its sha256, or by its size alone where the table is too large to hash
+    for this (`digest` None).
     """
     for manifest in sorted(glob.glob(os.path.join(glob.escape(os.path.dirname(path)),
                                                   "*manifest.json"))):
         try:
             with open(manifest, encoding="utf-8") as fh:
                 said = json.load(fh)
-            entry = (said.get("catalog_csv") or (said.get("files") or {}).get(
-                os.path.basename(path)) or said)
-            same = entry.get("sha256") == digest if digest else entry.get("bytes") == size
+            entries = [said, said.get("catalog_csv") or {}, said.get("working_csv") or {},
+                       *(said.get("files") or {}).values()]
+            same = any(entry.get("sha256") == digest if digest else entry.get("bytes") == size
+                       for entry in entries)
         except (OSError, ValueError, AttributeError):
             continue                    # not one of ours, or half written
         if same and said.get("release_tag"):
@@ -199,8 +232,8 @@ def record(config):
     """{file: its stamps, size, sha256 and release}, for a result's manifest.
 
     Rows carry the model's stamp and the day of the run, and neither says which
-    prices or which catalog were read.  The catalog is not hashed: it is 2.5 GB,
-    and its release is named by size.
+    prices or which catalog were read.  The catalog is not hashed: it is half a
+    gigabyte, or 2.5 of them whole, and its release is named by size.
     """
     out = {}
     for field, path, _stage in inputs(config):

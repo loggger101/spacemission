@@ -475,6 +475,42 @@ def _warn(code: str, *lines: str) -> None:
     _WARNINGS.append({"code": code, "text": " ".join(said[1:])})
 
 
+def with_composition(asteroids: pd.DataFrame, table: pd.DataFrame) -> pd.DataFrame:
+    """`asteroids` with the columns `table` has for each body's class.
+
+    What a class is made of is the same for every body in it, so a catalog
+    release has it once, in a table, beside a catalog a fifth of the size of
+    the whole one (AsteroidCatalog's working.py).  Joined, they are the columns
+    the whole catalog has, each of the same type and to the last bit.
+
+    Raises ValueError where the table is another build's or lacks a class: a
+    body without a composition would be worth nothing, and say nothing.
+    """
+    for stamp in ("catalog_date", "pipeline_version"):
+        ours, its = (sorted({str(value) for value in frame[stamp].unique()})
+                     for frame in (asteroids, table))
+        if ours != its:
+            raise ValueError("the composition table is not this catalog's: %s is %s in it, and %s "
+                             "in the catalog" % (stamp, ", ".join(its), ", ".join(ours)))
+    kinds = asteroids[ready.CLASS]
+    at = pd.Index(table[ready.CLASS]).get_indexer(kinds)
+    if (at < 0).any():
+        raise ValueError("the composition table has no composition for: %s" % ", ".join(
+            sorted({str(kind) for kind in kinds[at < 0].unique()})))
+    return asteroids.assign(**{name: table[name].array.take(at) for name in table.columns
+                               if name not in asteroids.columns})
+
+
+def _load_asteroids(config: CalcConfig) -> pd.DataFrame:
+    """The asteroid catalog, whole, or split and put together again."""
+    asteroids = _load_csv(os.path.join(config.input_dir, config.asteroid_catalog_file),
+                          "Module 1 asteroid catalog", cache=True)
+    if not ready.split(asteroids.columns):
+        return asteroids
+    return with_composition(asteroids, _load_csv(
+        os.path.join(config.input_dir, config.composition_file), "Module 1 compositions"))
+
+
 def load_all_catalogs(config: CalcConfig) -> Dict[str, pd.DataFrame]:
     """Load and lightly normalise the three upstream catalogs."""
     print("\n  Loading upstream catalogs ...")
@@ -482,10 +518,7 @@ def load_all_catalogs(config: CalcConfig) -> Dict[str, pd.DataFrame]:
     transport_dir = os.path.join(config.input_dir, config.transportation_subdir)
 
     catalogs = {
-        "asteroids": _load_csv(
-            os.path.join(config.input_dir, config.asteroid_catalog_file),
-            "Module 1 asteroid catalog", cache=True,
-        ),
+        "asteroids": _load_asteroids(config),
         "minerals": _load_csv(
             os.path.join(config.input_dir, config.mineral_catalog_file),
             "Module 2 mineral catalog",
