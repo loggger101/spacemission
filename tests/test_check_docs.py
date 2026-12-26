@@ -45,7 +45,7 @@ PLANTS = [
     ("counts", "MODEL.md", "only 20 of them", "only 21 of them"),
     ("counts", "MODEL.md", "Of the 76 rows the default search flies", "The default search flies"),
     ("counts", "spacemission/calc.py", "21 propellants' worth", "20 propellants' worth"),
-    ("scope", "verify.py", "# 4, 5, 7, 8 only; needs", "# 4, 5, 6, 7, 8 only; needs"),
+    ("scope", "verify.py", "# 4, 5, 7, 8, 9 only; needs", "# 4, 5, 6, 7, 8, 9 only; needs"),
     ("scope", "verify.py", "    4. mass ledger", "    9. mass ledger"),
     ("scope", "README.md", "| 5 | never-worse", "| 6 | never-worse"),
     ("anchors", "MODEL.md", "\n## Programme scale", "\n## Scale of a programme"),
