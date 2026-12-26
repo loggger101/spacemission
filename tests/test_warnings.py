@@ -1,12 +1,16 @@
 # -*- coding: utf-8 -*-
 """Every warning the model prints is kept with its result."""
 import ast
+import glob
 import json
+import os
 
 import pandas as pd
+import pytest
 
 from spacemission import calc
 
+MODEL = sorted(glob.glob(os.path.join(os.path.dirname(calc.__file__), "*.py")))
 # These stop the run, and a run that stops writes no result to say it beside.
 STOPS = {"phase_price_check", "build_profitability_catalog"}
 
@@ -27,9 +31,19 @@ def bare(source):
     return found
 
 
+@pytest.fixture(autouse=True)
+def none_said():
+    """Each test starts with no warning, and leaves none to the next."""
+    calc._WARNINGS.clear()
+    yield
+    calc._WARNINGS.clear()
+
+
 def test_no_warning_is_printed_and_forgotten():
-    with open(calc.__file__, encoding="utf-8") as fh:
-        found = bare(fh.read())
+    found = []
+    for path in MODEL:
+        with open(path, encoding="utf-8") as fh:
+            found += bare(fh.read())
     assert {name for name, _word in found} == STOPS
     assert {word for _name, word in found} == {"FAIL"}
 
@@ -41,15 +55,14 @@ def test_a_forgotten_one_is_found():
     assert bare("def f():\n    print('     OK  no WARN here')") == []
 
 
-def test_a_warning_is_printed_as_written_and_kept_on_one_line(capsys, monkeypatch):
-    monkeypatch.setattr(calc, "_WARNINGS", [])
+def test_a_warning_is_printed_as_written_and_kept_on_one_line(capsys):
     calc._warn("a_code", "\n     WARN  two things:", "          * one", "          * two")
     assert capsys.readouterr().out == "\n     WARN  two things:\n          * one\n          * two\n"
     assert calc._WARNINGS == [{"code": "a_code", "text": "two things: * one * two"}]
 
 
-def test_the_manifest_carries_them_and_the_tables(tmp_path, monkeypatch):
-    monkeypatch.setattr(calc, "_WARNINGS", [{"code": "a_code", "text": "said"}])
+def test_the_manifest_carries_them_and_the_tables(tmp_path):
+    calc._warn("a_code", "WARN said")
     path = tmp_path / "profitability_catalog.csv"
     path.write_text("pipeline_version,catalog_date\n1,2\n")
     frame = pd.DataFrame({"pipeline_version": ["1"], "catalog_date": ["2"]})
@@ -68,6 +81,10 @@ def test_the_manifest_is_written_after_the_last_warning():
                  and node.name == "build_profitability_catalog")
     lines = {name: [call.lineno for call in ast.walk(build) if isinstance(call, ast.Call)
                     and getattr(call.func, "id", "") == name]
-             for name in ("_warn", "write_result_manifest", "_evaluate_in_parallel")}
-    (written,) = lines["write_result_manifest"]
-    assert written > max(lines["_warn"] + lines["_evaluate_in_parallel"])
+             for name in ("write_result_manifest", "_evaluate_in_parallel")}
+    lines["report_choices"] = [call.lineno for call in ast.walk(build) if isinstance(call, ast.Call)
+                               and getattr(call.func, "attr", "") == "report_choices"]
+    (written,), (chose,) = lines["write_result_manifest"], lines["report_choices"]
+    assert written > chose > max(lines["_evaluate_in_parallel"])
+    assert not [call for call in ast.walk(build) if isinstance(call, ast.Call)
+                and call.lineno > written and getattr(call.func, "id", "") == "_warn"]

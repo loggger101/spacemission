@@ -15,7 +15,7 @@ PLANTS = [
     ("links", "README.md", "(#installing-it)", "(#instaling-it)"),
     ("structure", "MODEL.md", "\n## ", "\n#### "),
     ("dashes", "README.md", "three tables it reads,", "three tables it reads \u2014 "),
-    ("dashes", "spacemission/calc.py", "# The proof is", "# The proof \u2013 is"),
+    ("dashes", "spacemission/writing.py", "# The proof is", "# The proof \u2013 is"),
     ("docstrings", "stage4.py", '    """The command line, from the two tables above."""\n', ""),
     ("ascii", "stage4.py", "is a long run.", "is a long run\u2026"),
     ("pairs", "CLAUDE.md", "## The package and who runs it",

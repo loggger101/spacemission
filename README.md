@@ -358,6 +358,9 @@ with a `code` to test for.
 ```
 spacemission/          The package
     calc.py            The model: the search and the cost cascade
+    loading.py         Reading the tables, and the opt-in cache of the catalog
+    checking.py        What is wrong with them, and the list of a run's warnings
+    writing.py         The result, its manifest, and what a run prints of it
     settings.py        Every setting, its default and what it is for
     trajectory.py      Delta-v from an orbit to each destination and back
     cargo.py           What a hold is worth: the phases a rock is sorted into,

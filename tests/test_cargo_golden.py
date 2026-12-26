@@ -119,12 +119,20 @@ def test_every_boundary_function_was_recorded():
     assert all(_calls(fn) for fn in BODY["boundary"])
 
 
-def test_the_boundary_is_what_calc_calls():
-    """The functions recorded, those the recorder wraps, those calc imports."""
-    with open(os.path.join(os.path.dirname(HERE), "spacemission", "calc.py"),
-              encoding="utf-8") as f:
-        imported = [a.name for node in ast.walk(ast.parse(f.read()))
-                    if isinstance(node, ast.ImportFrom) and node.module == "spacemission.cargo"
-                    for a in node.names]
-    callables = sorted(n for n in imported if callable(getattr(cargo, n)))
-    assert callables == sorted(BODY["boundary"]) == sorted(cargo_golden.BOUNDARY)
+def test_the_boundary_is_what_the_model_calls():
+    """The functions recorded, those the recorder wraps, those the model imports,
+    and that it wraps them in every module that does."""
+    package = os.path.join(os.path.dirname(HERE), "spacemission")
+    imported = {}
+    for name in sorted(os.listdir(package)):
+        if not name.endswith(".py"):
+            continue
+        with open(os.path.join(package, name), encoding="utf-8") as f:
+            for node in ast.walk(ast.parse(f.read())):
+                if isinstance(node, ast.ImportFrom) and node.module in ("spacemission.cargo", "cargo"):
+                    imported.setdefault(name[:-3], []).extend(a.name for a in node.names)
+    calls = {module: [n for n in names if callable(getattr(cargo, n))]
+             for module, names in imported.items()}
+    assert sorted(m for m, names in calls.items() if names) == sorted(cargo_golden.CALLERS)
+    assert sorted(set(sum(calls.values(), []))) == sorted(BODY["boundary"]) == sorted(
+        cargo_golden.BOUNDARY)

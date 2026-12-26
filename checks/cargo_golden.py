@@ -18,8 +18,9 @@ through `verify.run_cell` (same scratch output dir, same resets, same hash).
 The tables are the ones `verify.py` finds (`inputs_dir` there), and every cell
 is cislunar like its own.
 
-`--fixtures` wraps the functions calc calls across the seam (BOUNDARY) on
-`spacemission.calc` and keeps a seeded sample of real calls: arguments before and
+`--fixtures` wraps the functions the model calls across the seam (BOUNDARY), in
+the modules that call them (CALLERS), and keeps a seeded sample of real calls:
+arguments before and
 after (the knapsack spends its `caps`) and the result, every float as `repr`,
 written with the codec the test reads them with (`cargo_codec.py`).  Re-record
 only at a calc release that moves a number, and name the fixture's directory
@@ -28,6 +29,7 @@ for that calc.  `--plant NAME` multiplies one cargo function's float result by
 """
 import argparse
 import gzip
+import importlib
 import json
 import os
 import random
@@ -60,8 +62,9 @@ VARIANTS = [
     ("surplus_wall/benef+search",  "benef+search", BENEF, dict(sell_surplus_at_discount=False)),
 ]
 
-# The cargo functions calc calls.  tests/test_cargo_golden.py holds this list to
-# what calc imports from cargo.py.
+# The modules of the model that call cargo's functions, and the functions they
+# call.  tests/test_cargo_golden.py holds both lists to the imports.
+CALLERS = ["calc", "checking"]
 BOUNDARY = [
     "market_table", "_parse_phases", "_row_phases", "_row_water_fraction",
     "asteroid_refinery", "refinery_plant_kg", "_hold_refining",
@@ -73,6 +76,11 @@ BOUNDARY = [
 # Per cell and function: the first K_FIRST calls, then a K_RES reservoir.
 K_FIRST, K_RES = 8, 24
 SEED = 20261026
+
+
+def callers():
+    """The modules of CALLERS, imported."""
+    return [importlib.import_module("spacemission." + name) for name in CALLERS]
 
 
 def _perturb(x):
@@ -87,9 +95,9 @@ def _perturb(x):
 def plant(name):
     """Replace cargo function `name` with one whose float result is perturbed.
 
-    In both namespaces that can call it: the cargo module's own (its internal
-    callers) and calc's, which binds the names it imports to the SAME objects
-    and so would never see a patch made only in the cargo module.  A plant
+    In every namespace that can call it: the cargo module's own (its internal
+    callers) and those of CALLERS, which bind the names they import to the SAME
+    objects and so would never see a patch made only in the cargo module.  A plant
     patched in one place once read MATCH on a cell it should have moved.
     """
     orig = getattr(cargo, name)
@@ -97,10 +105,7 @@ def plant(name):
     def planted(*a, **k):
         """`name`, perturbed."""
         return _perturb(orig(*a, **k))
-    where = [cargo]
-    calc = sys.modules["spacemission.calc"]
-    if getattr(calc, name, None) is orig:
-        where.append(calc)
+    where = [cargo] + [m for m in callers() if getattr(m, name, None) is orig]
     for m in where:
         setattr(m, name, planted)
     print("PLANTED  %s.%s returns its float x (1 + 2**-50)" % (
@@ -108,11 +113,10 @@ def plant(name):
 
 
 class Recorder(object):
-    """Wraps BOUNDARY on spacemission.calc and keeps a seeded sample of its calls."""
+    """Wraps BOUNDARY where the model calls it and keeps a seeded sample of its calls."""
 
-    def __init__(self, calc):
-        """A recorder for `calc`, empty until `install`."""
-        self.calc = calc
+    def __init__(self):
+        """A recorder, empty until `install`."""
         self.enc = cargo_codec.Encoder()
         self.rng = random.Random(SEED)
         self.slots = {}
@@ -121,9 +125,11 @@ class Recorder(object):
         self.variant = None
 
     def install(self):
-        """Wrap every BOUNDARY name in calc's namespace, where calc looks it up."""
-        for name in BOUNDARY:
-            setattr(self.calc, name, self._wrap(name, getattr(self.calc, name)))
+        """Wrap every BOUNDARY name in each caller's namespace, where it is looked up."""
+        for module in callers():
+            for name in BOUNDARY:
+                if hasattr(module, name):
+                    setattr(module, name, self._wrap(name, getattr(module, name)))
 
     def _wrap(self, name, orig):
         """`orig`, recording a sample of its calls under `name`."""
@@ -204,7 +210,7 @@ def main():
     print("calc %s, cargo code in %s" % (calc.CONFIG.pipeline_version, cargo.__name__))
     rec = None
     if a.fixtures:
-        rec = Recorder(calc)
+        rec = Recorder()
         rec.install()
     if a.plant:
         plant(a.plant)

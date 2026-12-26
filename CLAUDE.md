@@ -2,7 +2,8 @@
 
 The rules that will bite you, the invariants, and the decisions that look wrong
 and are not. `spacemission/calc.py` is the model and `rust/es_core` the same
-search in Rust; `stage4.py` runs it from here, and
+search in Rust; `loading.py`, `checking.py` and `writing.py` are the run around
+it. `stage4.py` runs it from here, and
 [economicspace](https://github.com/loggger101/economicspace) runs it everywhere
 else.
 
@@ -49,6 +50,12 @@ CLAUDE.md means the files here.
   set on one is set on the other, and `master.CALC_CONFIG` is `calc.CONFIG`.
   Harnesses there and in the sister repositories set private names (the
   `_NATIVE_*` switches), so never turn that into a copy.
+- **A switch lives in calc, and what left calc is handed its value.** A name
+  imported from `loading.py`, `checking.py` or `writing.py` is a second name for
+  one object: setting it on calc does not reach the code over there. So
+  `writing.py` takes the engine as an argument, calc reads `_ES_CORE`,
+  `_NATIVE_FRAME_BUILD` and `_NATIVE_CSV` at each call, and `_WARNINGS` is
+  cleared, never replaced (`tests/test_run_files.py`).
 - `tests/test_consumer_contract.py` lists every name economicspace, spacesheet
   and spaceruns read. Removing or renaming one is a breaking release: change
   the reader first.
@@ -372,14 +379,14 @@ there first. `rust.yml` runs the check on Linux.
   wrong field that no winner feels; `loop_ab.py` does not.
 - **Stage 4's CSV is written by `es_core.write_csv`** (calc 1.49.9), byte-identical
   to `to_csv(index=False, lineterminator="\r\n")`. A dtype or an object cell
-  `_native_csv_columns` cannot name hands the whole frame to pandas; teaching
+  `writing._native_csv_columns` cannot name hands the whole frame to pandas; teaching
   it a new one needs `rust/es_core/csv_ab.py` on frames that carry it, under
   both pandas 2 and 3 (pandas 3 builds text columns as `str`).
 - **Stage 4's result frame is built by `es_core.records_columns`** (calc 1.49.11):
   exact-float, bool and int64 columns natively, every other column through
   pandas' own `convert_object_array`, assembled by `arrays_to_mgr`, so the
   frame is `pd.DataFrame(results)`'s. Rows whose keys differ fall back to
-  pandas; a change to `_records_frame` or a pandas upgrade re-runs
+  pandas; a change to `writing.records_frame` or a pandas upgrade re-runs
   `rust/es_core/records_ab.py` under both pandas versions.
 - **A split catalog is told by its columns** (`ready.split`), never by a setting,
   and is joined once, in `_load_asteroids`. Nothing else may read a `comp_*`

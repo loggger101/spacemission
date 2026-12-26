@@ -41,7 +41,8 @@ REPO = os.path.dirname(os.path.abspath(__file__))
 CALC = "spacemission/calc.py"
 SETTINGS = "spacemission/settings.py"
 TRAJECTORY = "spacemission/trajectory.py"
-MODEL = [CALC, SETTINGS, TRAJECTORY, "spacemission/dials.py", "spacemission/cargo.py"]
+MODEL = [CALC, SETTINGS, TRAJECTORY, "spacemission/loading.py", "spacemission/checking.py",
+         "spacemission/writing.py", "spacemission/dials.py", "spacemission/cargo.py"]
 CURRENT = ["README.md", "MODEL.md", "CLAUDE.md", "CITATIONS.md", "CHANGELOG.md"]
 RUST_DOCS = ["rust/es_core/README.md", "rust/es_core/HANDOFF.md",
              "rust/es_core/RATIO_SEARCH.md", "rust/es_core/COMBO_LOOP.md"]
