@@ -96,7 +96,7 @@ from typing import (Any, Callable, Dict, List, Mapping, NamedTuple, Optional,
 import numpy as np
 import pandas as pd
 
-from . import trajectory
+from . import ready, trajectory
 from .settings import CalcConfig
 from .trajectory import (A_MARS_AU, asteroid_transfer_options_km_s,
                          earth_entry_speed_km_s)
@@ -462,6 +462,21 @@ _CATALOG_PROVENANCE: Dict[str, Tuple[int, str]] = {
 }
 
 
+_WARNINGS: List[dict] = []         # this run's, for its result's manifest
+
+
+def _warn(code: str, *lines: str) -> None:
+    """Print a warning, and keep it for the manifest beside the result.
+
+    A run that goes on after a warning writes a file that looks like any other,
+    and the log it was said in is thrown away.  `code` is a name to test for,
+    so nobody has to search for the words.
+    """
+    print("\n".join(lines))
+    said = " ".join(lines).split()                  # its first word is WARN or FAIL
+    _WARNINGS.append({"code": code, "text": " ".join(said[1:])})
+
+
 def load_all_catalogs(config: CalcConfig) -> Dict[str, pd.DataFrame]:
     """Load and lightly normalise the three upstream catalogs."""
     print("\n  Loading upstream catalogs ...")
@@ -611,7 +626,8 @@ def destination_check(catalogs: Dict[str, pd.DataFrame], config: CalcConfig) -> 
     """
     minerals = catalogs.get("minerals")
     if minerals is None or "delivery_destination" not in minerals.columns:
-        print("     WARN   Module 2 catalog carries no `delivery_destination` "
+        _warn("destination_unknown",
+              "     WARN   Module 2 catalog carries no `delivery_destination` "
               "column (pre-v1.3.0) - cannot verify pricing matches this "
               "mission architecture.  Re-run Module 2.")
         return
@@ -623,13 +639,14 @@ def destination_check(catalogs: Dict[str, pd.DataFrame], config: CalcConfig) -> 
         print(f"     OK  Delivery destination '{mine}' - {arch['label']}")
         return
 
-    print(f"     FAIL  DESTINATION MISMATCH - the prices and the mission disagree.")
-    print(f"          Module 2 priced the material for : {stamped}")
-    print(f"          Module 4 is flying it to         : {mine}")
-    print(f"        -> Every profit number in this run is meaningless.  Set both")
-    print(f"          MINERAL_CONFIG.delivery_destination and")
-    print(f"          CALC_CONFIG.delivery_destination to the same value and")
-    print(f"          re-run Module 2 before Module 4.")
+    _warn("destination_mismatch",
+          "     FAIL  DESTINATION MISMATCH - the prices and the mission disagree.",
+          f"          Module 2 priced the material for : {stamped}",
+          f"          Module 4 is flying it to         : {mine}",
+          "        -> Every profit number in this run is meaningless.  Set both",
+          "          MINERAL_CONFIG.delivery_destination and",
+          "          CALC_CONFIG.delivery_destination to the same value and",
+          "          re-run Module 2 before Module 4.")
 
 
 def phase_price_check(catalogs: Dict[str, pd.DataFrame]) -> bool:
@@ -676,7 +693,7 @@ def phase_price_check(catalogs: Dict[str, pd.DataFrame]) -> bool:
     return False
 
 
-def integrity_check(catalogs: Dict[str, pd.DataFrame]) -> None:
+def integrity_check(catalogs: Dict[str, pd.DataFrame], config: CalcConfig) -> None:
     """Verify every mineral named by Module 1 is priced by Module 2.
 
     This catches the silent failure where a future Module 1 taxonomy edit
@@ -689,7 +706,8 @@ def integrity_check(catalogs: Dict[str, pd.DataFrame]) -> None:
     mineral_set = set(catalogs["minerals"]["name"].astype(str))
 
     if "comp_minerals" not in asteroids.columns:
-        print("     WARN  asteroid catalog has no `comp_minerals` column - skipping check")
+        _warn("minerals_unchecked",
+              "     WARN  asteroid catalog has no `comp_minerals` column - skipping check")
         return
 
     # Every unique mineral name the asteroid catalog references.
@@ -724,10 +742,10 @@ def integrity_check(catalogs: Dict[str, pd.DataFrame]) -> None:
     extra   = mineral_set - referenced
 
     if missing:
-        print(f"     FAIL  {len(missing)} mineral(s) named by Module 1 but ABSENT in Module 2:")
-        for m in sorted(missing):
-            print(f"          * {m}")
-        print("        -> Module 4 will treat these as zero-value contributions.")
+        _warn("minerals_unpriced",
+              f"     FAIL  {len(missing)} mineral(s) named by Module 1 but ABSENT in Module 2:",
+              *(f"          * {m}" for m in sorted(missing)),
+              "        -> Module 4 will treat these as zero-value contributions.")
     else:
         print(f"     OK  All {len(referenced)} referenced minerals are priced by Module 2")
 
@@ -737,7 +755,7 @@ def integrity_check(catalogs: Dict[str, pd.DataFrame]) -> None:
         print(f"     NOTE   Module 2 prices {len(extra)} extra rows not named by Module 1 "
               f"(expected: elements + ice + bulk categories)")
 
-    schema_check(catalogs)
+    schema_check(config)
     # The VALUE half of the same question: schema_check asks whether the
     # columns and rows are present, stamp_check asks whether the file was
     # written by the Module 3 in this process.  A catalog can pass the
@@ -745,98 +763,25 @@ def integrity_check(catalogs: Dict[str, pd.DataFrame]) -> None:
     stamp_check(catalogs)
 
 
-# Columns Module 3 v1.9.0 added that Module 4 v1.11.0 needs.  Each maps to the
-# behaviour that silently reverts when the column is absent.
-_MODULE3_REQUIRED = {
-    "propellants": {
-        "tank_kg_per_L":  "propellant tankage reverts to ZERO MASS — every tank flies free",
-        "status":         "the maturity gate cannot fire; development and concept rows may enter the search",
-        "restartable":    "solid motors are not excluded, and a solid cannot fire a return burn",
-        "propellantless": "sails are not excluded and report an unbounded payload",
-        "thruster_kg_per_n":   "the electric stage is sized on POWER alone — micronewton devices (PPT, electrospray, FEEP) fly as multi-tonne cargo tugs",
-        "thruster_efficiency": "every electric thruster reverts to one shared 60% efficiency; a PPT is really ~8% and needs ~9x the array",
-        "isru_processing_wh_per_kg": "ISRU hydrolox is electrolysed and liquefied for FREE — no energy, no array, no plant",
-    },
-    "vehicles": {
-        "tanker_flights_for_escape": "orbital refuelling is not charged; a refuelled escape payload is priced at one launch",
-        "origin": "non-Earth launch systems are not excluded, and their payload columns are annual throughput",
-    },
-}
+def schema_check(config: CalcConfig) -> None:
+    """Warn when an upstream table predates the columns and rows this module reads.
 
-# ── Module 3 ops ROWS this version needs  (v1.14.0) ──────────────────────────
-# The ops table is keyed by category, not by column, so a missing figure is a
-# missing ROW and `schema_check` above, which tests columns, cannot see it.
-# LESSONS.md names that hole explicitly ("schema_check() checks COLUMNS, not
-# VALUES, and that is a real hole"), and it has already cost one full
-# measurement pass: the v1.12.0 argon tables were rewritten, Stage 3 was
-# re-run, the CSV did not land, and two full-catalog runs were measured against
-# the table being replaced with nothing anywhere saying so.
-#
-# `_ops_value` defaults every one of these, silently and flatteringly, so the
-# rows that would revert a MODEL TERM (rather than nudge a price) are named
-# here with the behaviour their absence restores.
-_MODULE3_REQUIRED_OPS = {
-    "Eclipse / night-side dark fraction":
-        "the processing plant is sized on a continuous draw — the sun never sets on the rig",
-    "Energy storage usable specific energy":
-        "night-side energy storage has no specific energy and is not massed",
-    "Power-system row baseline dark period":
-        "the LEO-eclipse battery inside the 60 W/kg row is charged twice",
-    "Volatile cargo containment":
-        "water cargo flies with no sealed hold — it is sold at the depot and never kept cold",
-    "RTG specific power":
-        "the radioisotope branch is unreachable; every distant body flies a 1/r²-starved array",
-    "Power processing unit specific mass":
-        "the PPU reverts to the lumped 8 kg/kW thruster+PPU figure",
-    "Mining rig maximum trips":
-        "the rig wears out on a calendar alone — 12 consecutive campaigns at a short stay, "
-        "so the fleet never has to grow and programme scale is bounded by nothing",
-    "ISRU propellant plant throughput":
-        "the electrolysis and liquefaction plant is sized at a guessed 7.28 kg/yr per kg "
-        "instead of Module 3's figure",
-}
-
-
-def schema_check(catalogs: Dict[str, pd.DataFrame]) -> None:
-    """Warn when an upstream table predates the columns this module reads.
-
-    Stage 3 is the cheap stage, so it is the one people skip re-running, and
-    every one of these columns fails SILENTLY when missing, because the code
-    that reads them is written to tolerate a pre-v1.9.0 catalog.  Tolerating it
-    quietly is how a run ends up flying every propellant tank for free and
-    reporting a number that looks like a result.
-
-    This is the same lesson as `_SSODNET_REQUIRED` in Module 1: a projection
-    that tolerates missing columns must still ASSERT the ones it cannot work
-    without.
+    Each one fails SILENTLY when missing, because the code that reads it is
+    written to tolerate an older table.  Tolerating it quietly is how a run
+    ends up flying every propellant tank for free and reporting a number that
+    looks like a result.  `ready.py` has the list, for every table; the one
+    that was here until spacemission 0.2.0 had nine of the 72 columns.
     """
-    stale = []
-    for key, needed in _MODULE3_REQUIRED.items():
-        df = catalogs.get(key)
-        if df is None:
-            continue
-        for col, consequence in needed.items():
-            if col not in df.columns:
-                stale.append((key, col, consequence))
-
-    # v1.14.0: the ops table is row-keyed, so a missing figure is a missing ROW
-    # and the column loop above cannot see it.  Same failure, same silence.
-    ops = catalogs.get("ops")
-    if ops is not None and "category" in ops.columns:
-        have = set(ops["category"].astype(str))
-        for row, consequence in _MODULE3_REQUIRED_OPS.items():
-            if row not in have:
-                stale.append(("ops", f"[{row}]", consequence))
-
+    stale = ready.gaps(config)
     if not stale:
         return
-    print(f"\n     WARN  Module 3 catalog is STALE - {len(stale)} column(s)/row(s) "
-          f"this version reads are missing:")
-    for key, col, consequence in stale:
-        print(f"          * {key}.{col}  ->  {consequence}")
-    print("        -> Re-run Stage 3 (transportation).  It takes seconds, and "
-          "until you do, the numbers below are not comparable to any "
-          "committed figure.")
+    _warn("stale_tables",
+          f"\n     WARN  The input is STALE - {len(stale)} column(s)/row(s) "
+          f"this version reads are missing:",
+          *(f"          * {name}: {what}  ->  {does}" for name, what, does in stale),
+          "        -> The stage that writes a file rebuilds it from its pin and "
+          "overwrites it, so copy asteroid_pipeline/*.csv first. Until then, "
+          "the numbers below are not comparable to any committed figure.")
 
 
 def stamp_check(catalogs: Dict[str, pd.DataFrame]) -> bool:
@@ -905,17 +850,19 @@ def stamp_check(catalogs: Dict[str, pd.DataFrame]) -> bool:
                 stale.append((key, stage, stamped, str(live)))
 
     if unknown:
-        print(f"\n     WARN  stamp_check has no provenance entry for "
+        _warn("stamps_unchecked",
+              f"\n     WARN  stamp_check has no provenance entry for "
               f"{', '.join(unknown)}; those files were NOT checked.")
 
     if not stale:
         return not unknown
 
-    print(f"\n     WARN  {len(stale)} upstream CSV(s) were written by a "
-          f"different build of the module that owns them:")
-    for key, stage, stamped, live in stale:
-        print(f"          * {key}.csv stamped {stamped} - "
-              f"Stage {stage} in this process is {live}")
+    _warn("different_build",
+          f"\n     WARN  {len(stale)} upstream CSV(s) were written by a "
+          f"different build of the module that owns them:",
+          *(f"          * {key}.csv stamped {stamped} - "
+            f"Stage {stage} in this process is {live}"
+            for key, stage, stamped, live in stale))
     print("        -> The columns and rows are all present, so nothing else "
           "will complain, but a reference VALUE may be a release out of date.")
     print("        -> This may be DELIBERATE. Several releases changed no CSV "
@@ -5159,7 +5106,8 @@ def _report_rust_counters(totals: Tuple[int, ...]) -> None:
             ("combo bound  ", "bound_rust", "bound_python")):
         print(f"    {label}  {share(fast, slow)}")
         if c[fast] == 0 and c[slow] > 0:
-            print(f"     WARN   every {label.strip()} call fell back to Python")
+            _warn("rust_unused",
+                  f"     WARN   every {label.strip()} call fell back to Python")
     print(f"    ladder self-check mismatches  {c['ladder_selfcheck_mismatch']:,}")
     if c["ladder_selfcheck_mismatch"]:
         raise RuntimeError(
@@ -10038,7 +9986,8 @@ def _evaluate_in_parallel(
                                combos, config),
             )
         except (OSError, ValueError, RuntimeError, ImportError) as exc:
-            print(f"     WARN   Could not start worker processes ({exc}) - "
+            _warn("no_workers",
+                  f"     WARN   Could not start worker processes ({exc}) - "
                   f"evaluating in a single process")
             return None
 
@@ -10218,13 +10167,15 @@ def write_stage4_csv(df: pd.DataFrame, out_path: str) -> str:
     return "es_core"
 
 
-def write_result_manifest(csv_path: str, df: pd.DataFrame) -> str:
+def write_result_manifest(csv_path: str, df: pd.DataFrame, read: dict) -> str:
     """Write the identifiers a quoted Stage 4 result needs, beside its CSV.
 
     CITATIONS.md, "Citing a result": a result is reproducible from `pipeline_version`
     and `catalog_date`, which every row carries, plus the git commit, which
     no row does (General_Research rc-777).  Written by every build, GUI or
     not; the UI's run manifest records the same commit.  No number changes.
+    `inputs` is what `ready.record` found when the tables were loaded, and
+    `warnings` is everything `_warn` has said since, so this is written last.
     """
     import hashlib  # noqa: PLC0415  (only here)
     h = hashlib.sha256()
@@ -10242,6 +10193,8 @@ def write_result_manifest(csv_path: str, df: pd.DataFrame) -> str:
         "engine_commit": engine["commit"],
         "file": {"name": os.path.basename(csv_path), "rows": int(len(df)),
                  "sha256": h.hexdigest()},
+        "inputs": read,
+        "warnings": list(_WARNINGS),
     }
     if "note" in src:
         manifest["git_note"] = src["note"]
@@ -10264,10 +10217,12 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
     print("=" * 75)
 
     # ── Step 1, Load catalogs ───────────────────────────────────────────────
+    _WARNINGS.clear()
     catalogs = load_all_catalogs(config)
+    read = ready.record(config)
 
     # ── Step 2, Integrity checks ────────────────────────────────────────────
-    integrity_check(catalogs)
+    integrity_check(catalogs, config)
     destination_check(catalogs, config)
     market_config_check(config)
     if not phase_price_check(catalogs):
@@ -10445,7 +10400,6 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
     # existing Windows output, so pinning it changes nothing here.
     write_stage4_csv(df, out_path)
     print(f"\n       Profitability catalog -> {out_path}  ({len(df):,} rows)")
-    write_result_manifest(out_path, df)
 
     # ── What the architecture search actually chose ──────────────────────────
     # Worth printing rather than burying in the CSV: if every row picks the
@@ -10480,7 +10434,8 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
     #   • EVERY ROW AT F = 1 means the fleet never wanted to grow, so the axis
     #     is costing runtime and buying nothing.
     if config.optimise_programme_scale and not config.model_rig_service_life:
-        print("     WARN   optimise_programme_scale is ON but model_rig_service_life "
+        _warn("search_refused",
+              "     WARN   optimise_programme_scale is ON but model_rig_service_life "
               "is OFF, so one rig serves any programme, nothing is ever "
               "concurrent, and the market cannot push back. The search "
               "is refused rather than run - it would report the ladder's top "
@@ -10492,7 +10447,8 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
     # off; it is a four-valued selector now and two of the four values leave
     # nothing pushing back on N.
     elif config.optimise_programme_scale and _market_mode(config) == "unbounded":
-        print("     WARN   market_model is 'unbounded' with optimise_programme_scale "
+        _warn("nothing_bounds_the_search",
+              "     WARN   market_model is 'unbounded' with optimise_programme_scale "
               "ON, so prices never move, no ceiling binds, and every lever "
               "improves with N. The objective is monotone and every row will "
               "run to max_fleet_ships. That is a DIAGNOSTIC, not a result - "
@@ -10510,7 +10466,8 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
                   f"(calendar cap {df['rig_trips_calendar_cap'].median():.0f})  |  "
                   f"cycle bound binds on {binds.mean():.1%} of rows")
         if at_cap:
-            print(f"     WARN   {at_cap:,} row(s) ({at_cap/len(df):.1%}) sit AT "
+            _warn("rows_at_max_fleet",
+                  f"     WARN   {at_cap:,} row(s) ({at_cap/len(df):.1%}) sit AT "
                   f"max_fleet_ships = {config.max_fleet_ships}. The ladder is "
                   f"binding, not bounding - check those rows have a finite "
                   f"market before reading their N as an optimum.")
@@ -10533,7 +10490,8 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
                   f"({share:.1%})  |  median clearing "
                   f"{df['market_clearing_fraction'].median():.4f}")
             if bound == 0:
-                print( "     WARN   NO row was bound by a market ceiling, so "
+                _warn("no_ceiling_bound",
+                       "     WARN   NO row was bound by a market ceiling, so "
                        "nothing pushed back on programme size anywhere in this "
                        "run. Every N here is the ladder's top rung, not an "
                        "optimum. Expected at earth_surface, whose ceilings are "
@@ -10541,10 +10499,13 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
                        "are too small to reach a ceiling, or the destination "
                        "has no annual_market_kg entries.")
             elif share < 0.10 and at_cap:
-                print(f"     WARN   only {share:.1%} of rows were bound by a "
+                _warn("few_ceilings_bound",
+                      f"     WARN   only {share:.1%} of rows were bound by a "
                       f"ceiling while {at_cap:,} sit at max_fleet_ships. The "
                       f"unbound rows are monotone in N; read their fleet size "
                       f"as where the loop stopped.")
+
+    write_result_manifest(out_path, df, read)
 
     n_viable = int(df["viable"].sum())
     elapsed  = (datetime.now() - t0).total_seconds()

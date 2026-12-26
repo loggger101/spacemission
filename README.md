@@ -271,11 +271,12 @@ python verify.py check --tag before
 | 5 | never-worse | a search optimising something other than what it reports |
 | 7 | market ceilings | a capacity ceiling that pays rather than costs, and the three market columns swapping meanings: `saturation_multiplier`, `unsold_payload_kg` and `surplus_payload_kg` |
 | 8 | bounds | a bound that is not admissible: the combo bound asserted on every solve and every programme rung, and the rung ceiling on every market-capped sale, with pruning off; it must also catch a planted floor 1.6x too high and a planted ceiling 1.6x too low |
+| 9 | columns | a table with a column the tests do not know of, which the model could start to read with nothing warning that an older table lacks it |
 
 Number 6 recomputes economicspace's Stage 2 table, so it stayed there, as
 `verify_stage2.py`; the number is not used again here.
 
-`python verify.py invariants` runs 4, 5, 7 and 8 and needs no baseline;
+`python verify.py invariants` runs 4, 5, 7, 8 and 9 and needs no baseline;
 `--cells` takes a subset. The tables are read from the folder
 `ASTEROID_PIPELINE_OUTPUT_DIR` names, else from the economicspace checkout
 beside this one (`ECONOMICSPACE_DIR` names another), and that folder is never
@@ -326,8 +327,11 @@ repository, so that stays a check you run before committing.
   [versions.md](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#module-changelogs)
   has every release up to the move, and the measurements behind them.
 
-A run also writes `profitability_catalog.manifest.json` beside its result, with
-the commit of the engine and of the application that ran it.
+A run also writes `profitability_catalog.manifest.json` beside its result: the
+commit of the engine and of the application that ran it, which tables it read
+(each one's stamp and size, its sha256 except for the catalog, and its release
+where a manifest beside it says so), and every warning the run printed, each
+with a `code` to test for.
 
 ## Layout
 
@@ -337,6 +341,7 @@ spacemission/          The package
     settings.py        Every setting, its default and what it is for
     trajectory.py      Delta-v from an orbit to each destination and back
     dials.py           Which settings a screen should show, and their limits
+    ready.py           Which tables a run reads, and what stops or spoils one
     _runtime.py        Encoding, worker quiet mode, the folders, the
                        spacevalue pin, and what an application registers
 stage4.py              Run the model from here

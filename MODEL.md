@@ -55,7 +55,8 @@ MASTER_CONFIG.delivery_destination = "cislunar"   # writes Stage 2 and Stage 4
 
 Setting only one is the classic error; it prices the cargo at a depot while
 still paying to land it in Utah. Stage 4's `destination_check()` refuses to
-let that pass quietly, and `stage4.py` refuses to run at all.
+let that pass quietly and leaves the warning in the result's manifest, and
+`stage4.py` refuses to run at all.
 
 ### What the rock is made of
 

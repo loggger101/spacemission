@@ -177,4 +177,5 @@ There is no published paper. The code is MIT ([`LICENSE`](LICENSE)). The
 identifiers that make a result reproducible are the `pipeline_version` and
 `catalog_date` stamped into every row and the commits in the
 `profitability_catalog.manifest.json` written beside it: the engine's, and that
-of the application that ran it.
+of the application that ran it. The same file names the price and catalog
+releases that were read.

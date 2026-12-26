@@ -15,12 +15,12 @@ the result there is somebody's finished run.  Exit codes: 0 done, 1 declined,
 2 refused.
 """
 import argparse
-import csv
 import os
 import sys
 import time
 
 import spacemission.calc as calc
+from spacemission import ready
 
 # What each preset sets.  `full` is the model's own defaults, held to the
 # dataclass by tests/test_stage4.py.
@@ -113,24 +113,6 @@ def live_folder(path):
         path = parent
 
 
-def missing_inputs(config):
-    """The files the model will read that are not there."""
-    tables = os.path.join(config.input_dir, config.transportation_subdir)
-    paths = [os.path.join(config.input_dir, config.asteroid_catalog_file),
-             os.path.join(config.input_dir, config.mineral_catalog_file)]
-    paths += [os.path.join(tables, name) for name in (
-        config.launch_vehicles_file, config.propellants_file,
-        config.delta_v_segments_file, config.operational_costs_file)]
-    return [path for path in paths if not os.path.isfile(path)]
-
-
-def priced_for(config):
-    """The destination the price table on disk is for, from its first row."""
-    path = os.path.join(config.input_dir, config.mineral_catalog_file)
-    with open(path, encoding="utf-8", newline="") as fh:
-        return (next(csv.DictReader(fh), None) or {}).get("delivery_destination")
-
-
 def refusal(config, output):
     """Why this run must not start, as printable text, or None."""
     live = live_folder(output)
@@ -138,12 +120,13 @@ def refusal(config, output):
         return ("%s is an economicspace checkout's own folder, and the result in\n"
                 "it is somebody's finished run.  Name another --output, and read the\n"
                 "tables from there with --inputs." % live)
-    gone = missing_inputs(config)
+    gone = ready.unusable(config)
     if gone:
-        return ("These tables are not there (--inputs names the folder; economicspace's\n"
-                "Stages 1 to 3 write them):\n  " + "\n  ".join(gone))
-    stamped = priced_for(config)
-    if stamped and stamped != config.delivery_destination:
+        return ("These tables cannot be used (--inputs names the folder; economicspace's\n"
+                "Stages 1 to 3 write them):\n  "
+                + "\n  ".join("%s %s" % (path, why) for path, _stage, why in gone))
+    stamped = ready.mismatch(config)
+    if stamped:
         return ("The prices in %s are for %s, and this run would fly to %s:\n"
                 "every profit in it would be meaningless.  Use --destination %s, or\n"
                 "tables priced for %s." % (config.input_dir, stamped,

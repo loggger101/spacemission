@@ -139,9 +139,10 @@ Traps in that table:
 
 - **`delivery_destination` must be the one the prices are for.** `CONFIG`
   defaults to `earth_surface` while the tables on disk are usually `cislunar`,
-  and `destination_check()` only prints `MISMATCH` to stdout. `stage4.py` and
-  economicspace's `preflight()` refuse a mismatch; any other entry point must
-  set the destination explicitly and keep `MISMATCH` in its output filter. The
+  and `destination_check()` only warns. `stage4.py` and economicspace's
+  `preflight()` refuse a mismatch (`ready.mismatch`); any other entry point
+  must ask that too, or set the destination explicitly and look for
+  `destination_mismatch` in the result's manifest. The
   prices **and** the routed market ceilings are per destination, and the wrong
   table raises nothing. How to read a row of it is in economicspace's
   CLAUDE.md, "Reading a Stage 2 row".
@@ -396,6 +397,13 @@ there first. `rust.yml` runs the check on Linux.
 - `destination_check`, `stamp_check` and `schema_check` are diagnostics: they
   name the stale file and the behaviour it reverts. Do not weaken them into
   generic warnings. Read Stage 4's loader row counts after a Stage 3 change.
+- **A warning is said through `_warn(code, ...)`**, which prints it and keeps it
+  for the result's manifest; `tests/test_warnings.py` finds one that is only
+  printed. The manifest is written after the last of them.
+- **A column the model starts to read goes in `ready.READS`**, or an older
+  table without it moves the answer in silence. `tests/test_ready.py` holds the
+  list to the source against `tests/table_columns.json`, and `verify.py` holds
+  that file to the tables.
 
 ## Correctness invariants
 

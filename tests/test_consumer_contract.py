@@ -26,7 +26,7 @@ import pytest
 
 import spacemission
 import spacemission.calc as calc
-from spacemission import _runtime, dials, trajectory
+from spacemission import _runtime, dials, ready, trajectory
 
 ECONOMICSPACE = (
     "A_MARS_AU", "CONFIG", "CalcConfig", "DELIVERY_ARCHITECTURES", "MARKET_MODELS",
@@ -73,9 +73,11 @@ SETTINGS = (
     "transportation_subdir", "use_beneficiation", "use_isru_return_propellant",
 )
 
-# What economicspace's dashboard draws its Stage 4 page from, and what its
-# adapter, its tests and its pin check use of `spacemission._runtime`.
+# What economicspace's dashboard draws its Stage 4 page from, what its launcher
+# asks before a run, and what its adapter, its tests and its pin check use of
+# `spacemission._runtime`.
 DIALS = ("BOUNDS", "CHOICES", "GROUPS", "PATHS")
+READY = ("inputs", "mismatch", "priced_for", "unusable")
 RUNTIME = ("DEFAULT_OUTPUT_DIR", "SPACEVALUE_TAG", "application_commit", "owner", "register")
 
 
@@ -86,6 +88,7 @@ RUNTIME = ("DEFAULT_OUTPUT_DIR", "SPACEVALUE_TAG", "application_commit", "owner"
     ("spaceruns", calc, SPACERUNS),
     ("economicspace's adapter", _runtime, RUNTIME),
     ("economicspace's dashboard", dials, DIALS),
+    ("economicspace's launcher", ready, READY),
 ])
 def test_every_name_a_reader_uses_still_exists(reader, module, names):
     missing = [name for name in names if not hasattr(module, name)]
