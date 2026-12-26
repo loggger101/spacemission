@@ -129,7 +129,8 @@ def _said(root, name, pattern, want, what, bad):
 def stamps(root):
     """The model's stamp and the package's version, wherever they are typed."""
     bad = _here(root, SETTINGS, "spacemission/__init__.py", "README.md", "CLAUDE.md",
-                "CHANGELOG.md", "pyproject.toml")
+                "CHANGELOG.md", "pyproject.toml", "rust/es_core/Cargo.toml",
+                "rust/es_core/Cargo.lock")
     stamp = re.findall(r'^    pipeline_version: str = "([\d.]+)"$', _text(root, SETTINGS), re.M)
     package = re.findall(r'^__version__ = "([\d.]+)"$',
                          _text(root, "spacemission/__init__.py"), re.M)
@@ -142,6 +143,14 @@ def stamps(root):
                package, "spacemission", bad)
     n += _said(root, "README.md", r"loggger101/spacemission@v([\d.]+)", package,
                "spacemission", bad)
+    # es_core refuses to run beside another version, so its own is this one.
+    n += _said(root, "rust/es_core/Cargo.toml", r'^version = "([^"]+)"$', package,
+               "es_core", bad)
+    n += _said(root, "rust/es_core/Cargo.lock", r'^name = "es_core"\nversion = "([^"]+)"$',
+               package, "es_core", bad)
+    n += _said(root, "README.md", r"/releases/download/v([\d.]+)/", package,
+               "the release es_core is taken from", bad)
+    n += _said(root, "README.md", r"\bes_core-([\d.]+)-cp312-abi3-", package, "es_core", bad)
     newest = re.findall(r"^## ([\d.]+) - \d{4}-\d\d-\d\d$", _text(root, "CHANGELOG.md"), re.M)
     if newest[:1] != [package]:
         bad.append("CHANGELOG.md's newest release is %s, and the package is %s"

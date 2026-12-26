@@ -15,6 +15,52 @@ the releases with the measurement behind each, and the config fields and output
 columns every stamp added, which is what says whether an archived CSV can
 answer a question.
 
+## 0.2.0 - 2026-12-25
+
+**calc `1.50.1`, unchanged: no number moves.** The package is in more files, needs
+fewer packages, and its Rust can be downloaded instead of built.
+
+**The Rust engine is on the release**, one file each for Windows (x86-64), Linux
+(x86-64) and Linux (arm64), for every Python from 3.12 on: README, "The Rust
+engine". Each is the file CI held to the Python on that system, and `SHA256SUMS`
+has their checksums. `es_core` has the package's version now, says which commit it
+was built from, and is not used beside another release or commit.
+
+**What a hold is worth is back beside the model.** `spacevalue.cargo` is
+`spacemission/cargo.py`, and its Rust is `rust/es_core/src/cargo.rs`, line for line
+`v0.10.1`'s. A run needs numpy and pandas and nothing else, so no release of
+spacevalue or spacecost can stop one, and Rust mode needs one extension and not
+two. Its tests came with it: recorded calls, a fuzz against the Rust, the rules.
+
+**`calc.py` is 560 KB, from 693.** `calc` still offers every name it did.
+
+- `settings.py` has `CalcConfig`, every default and what each setting is for.
+- `trajectory.py` has the Delta-v from an orbit to each destination and back.
+- `dials.py` has which settings a screen should show, in which group, and their
+  limits, for economicspace's dashboard.
+- `ready.py` has the check of the tables before a run. It needs the standard
+  library alone, and `stage4.py` and economicspace's launcher both read it.
+- The measured run times went to economicspace, whose banners quote them.
+
+**Every warning a run prints has a code**, and the result's manifest lists the
+codes with the tables the run read. `verify.py` check 9 holds the two together.
+
+**Breaking for a program that imported** `spacevalue_cargo_rs`,
+`_runtime.require`, `_runtime.SPACEVALUE_TAG`, `calc.MEASURED_CELL_SECONDS` or
+`calc.MEASURED_DEST_SECONDS`.
+
+**The measurement**, against 0.1.2 on 15,969 bodies spread over the catalog:
+
+- 16 of 16 result files byte-identical from Rust: eight destinations, each with
+  concentrated ore and a searched programme and with neither. 6 of 6 from Python,
+  on 300 of the bodies at three destinations.
+- One file for every Python costs no speed: the default cislunar sample takes 32 s
+  with it and 32 s with one built for 3.13 alone, over four runs of each in turn.
+- spacesheet's pages for 16 missions say the same, but for the lines of source
+  they cite.
+
+No config field or output column is added.
+
 ## 0.1.2 - 2026-12-25
 
 **spacevalue `v0.10.1`, calc `1.50.1`.** No code here changes, and on the same

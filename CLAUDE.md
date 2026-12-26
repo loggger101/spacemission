@@ -69,7 +69,7 @@ CLAUDE.md means the files here.
 
 ## Releases and stamps
 
-Current: calc `1.50.1`, spacemission `0.1.2` (checked by `check_docs.py`).
+Current: calc `1.50.1`, spacemission `0.2.0` (checked by `check_docs.py`).
 
 - **Changing any number a run produces means bumping `pipeline_version`.**
   Bumping it does not mean a number moved. Comments, docstrings and console
@@ -78,9 +78,15 @@ Current: calc `1.50.1`, spacemission `0.1.2` (checked by `check_docs.py`).
   has a `CHANGELOG.md` entry; the entry carries the measurement that argues the
   release, the config fields and output columns it adds, and the stamp. That
   schema half is what says whether an archived CSV can answer a question.
-- **A release is three steps**: merge here, tag, repin in economicspace (five
-  places; its check 7 holds them together). It releases a master version of its
-  own for the repin.
+- **A release is three steps**: merge here, push the tag, repin in economicspace
+  (its check 7 holds the places together). The tag makes `rust.yml` build
+  es_core for each system, test those files and publish them as the GitHub
+  release: repin once they are there, because economicspace names each file and
+  its checksum. A failed run publishes nothing; fix it and release the next
+  number, never move a tag. economicspace releases a master version of its own
+  for the repin.
+- **es_core's version is the package's** (`Cargo.toml`, `Cargo.lock`), and one of
+  another version or commit is not used (`_runtime.another_build`).
 - Measured runtimes are economicspace's (`run_times.py`, held to the log of the
   run that took them by its check 9). Nothing here prints one.
 

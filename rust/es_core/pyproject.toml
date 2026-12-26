@@ -4,8 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "es_core"
-version = "0.1.0"
-description = "Opt-in Rust ports of economicspace's hottest Stage 4 functions (prototype)"
+dynamic = ["version", "description"]    # Cargo.toml has both
 requires-python = ">=3.12"
 
 [tool.maturin]

@@ -32,7 +32,7 @@ charge for and what it cannot capture is in [MODEL.md](MODEL.md).
 ## Installing it
 
 ```bash
-pip install git+https://github.com/loggger101/spacemission@v0.1.2
+pip install git+https://github.com/loggger101/spacemission@v0.2.0
 ```
 
 It needs Python 3.12 or later, numpy and pandas below 3.1, and nothing else.
@@ -228,12 +228,32 @@ the same bits and is many times faster (economicspace's README has the measured
 wall clocks). Rust is used wherever it is installed; without it the Python runs
 and says so.
 
+Every release carries it ready-made, one file for each kind of computer, for
+Python 3.12 and later. Nothing has to be compiled:
+
+| computer | file |
+|---|---|
+| Windows, Intel or AMD | `es_core-0.2.0-cp312-abi3-win_amd64.whl` |
+| Linux, Intel or AMD | `es_core-0.2.0-cp312-abi3-manylinux_2_28_x86_64.whl` |
+| Linux, ARM | `es_core-0.2.0-cp312-abi3-manylinux_2_28_aarch64.whl` |
+
+```bash
+pip install https://github.com/loggger101/spacemission/releases/download/v0.2.0/es_core-0.2.0-cp312-abi3-win_amd64.whl
+```
+
+`SHA256SUMS`, beside them, has each file's checksum; pip checks it if the
+address ends in `#sha256=` and that number. The file has to be the same release
+as the model: another one is not used, and the run says why.
+
+On another kind of computer, or after changing the Rust, build it from a
+checkout. That needs a Rust toolchain (rustup, and on Windows the MSVC Build
+Tools):
+
 ```bash
 pip install maturin==1.9.6
 pip install -r requirements-rust.txt
 ```
 
-It needs a Rust toolchain (rustup, and on Windows the MSVC Build Tools).
 `ECONOMICSPACE_RUST=0` forces the Python and `=1` refuses to start without the
 Rust; the names of the environment variables stayed when the code moved.
 
@@ -307,9 +327,10 @@ The rest, each on its own:
 | `platform_check.py` | whether this computer can reproduce the recorded hashes. A difference in the last bit is not a fault |
 | `python -m pytest` | the package, the command line and the small tools |
 
-CI runs the tests and `check_docs.py` on Windows and Linux, and on Linux
-(x86-64 and arm64) builds the Rust and holds it to the Python on the same
-computer. It takes the tables from economicspace's Stages 1 to 3. **It says
+CI runs the tests and `check_docs.py` on Windows and Linux, and on Windows and
+Linux (x86-64 and arm64) builds the Rust and holds it to the Python on the same
+computer. The files a release carries are the ones that passed there. It takes
+the tables from economicspace's Stages 1 to 3. **It says
 nothing about whether a number moved**: the baselines are not in the
 repository, so that stays a check you run before committing.
 
