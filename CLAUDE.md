@@ -428,8 +428,8 @@ there first. `rust.yml` runs the check on Linux.
 
 economicspace's CLAUDE.md has the whole list, across four repositories; the part
 here is a `DELIVERY_ARCHITECTURES` row (with `window_phasing_au`), the return
-legs in the per-asteroid Delta-v table, the capture Delta-v, and the row in
-MODEL.md's destination table. `checks/bound_destinations.py` then runs at the
+legs in the per-asteroid Delta-v table, the capture Delta-v, and the column in
+MODEL.md's "What it costs to get there". `checks/bound_destinations.py` then runs at the
 new one, and `MEASURED_DEST_SECONDS` gets no row until a cell is measured.
 
 ## Settings, documents and printed text
