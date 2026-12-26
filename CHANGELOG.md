@@ -33,7 +33,16 @@ when the model loads them. A whole catalog loads as it did.
 - `calc.with_composition(asteroids, table)` is the join, for a program that reads
   the catalog itself. The result's manifest names the release of both files.
 
-@@MEASURED@@
+**Measured** on `data-2026-12-03`, 1,596,882 bodies. The model's load of the
+catalog takes 12 s where the whole file takes 48, and holds 1.46 GB in memory where
+that holds 3.24 (pandas 3.0.5; 11 s against 42, and 2.58 GB against 5.09, under
+2.3.3). Under both, all 47 columns it loads have the same type and the same values
+on every body.
+
+And no number moves: on a sample of 15,969 bodies, the 16 default and one-mission
+cells of the eight destinations are 0.2.0's in Rust on the split catalog, every row
+and column but the day of the run. Four on the whole catalog are too, and six in
+Python on 300 bodies are the same bytes from either.
 
 **One config field**: `composition_file`, a path, `"catalog_composition.csv"`. No
 output column is added.
