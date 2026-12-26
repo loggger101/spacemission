@@ -15,6 +15,36 @@ the releases with the measurement behind each, and the config fields and output
 columns every stamp added, which is what says whether an archived CSV can
 answer a question.
 
+## 0.4.0 - 2026-12-26
+
+**calc `1.50.1`, unchanged: no number moves.** What goes on before a run and after
+it is out of `calc.py`.
+
+**`calc.py` is 505 KB, from 562**, and 1,092 lines shorter. What is left in it is the
+model and its search.
+
+- `loading.py` reads the tables: each CSV, the parsed catalog's cache, a split catalog
+  put together again, and which phase and price column the model sees.
+- `checking.py` has the checks a run makes of its tables and settings, and the list of
+  what it warned of.
+- `writing.py` has what a run leaves: the result as a frame, its CSV, the manifest,
+  the summary, and looking a body up.
+
+Every switch is still `calc`'s, and what moved is handed the ones it needs, so setting
+`calc.CONFIG` or `calc._NATIVE_CSV` works as it did. `calc` still offers every name
+that economicspace, spaceruns and spacesheet read from it. Thirteen private ones that
+nothing else read are only in their new file.
+
+**Measured** on `data-2026-12-03b`, against 0.3.0: every result file is the same to the
+byte, and so are its manifest and what the run printed, times aside. That is 22 cells and
+136,986 rows: all eight destinations in Rust, raw and beneficiated, on 15,969 bodies
+each, and three of the destinations again in Python on 300. The whole of `verify.py
+check` passes against a baseline 0.3.0 wrote, the cargo cells of
+`checks/cargo_golden.py` have the hashes 0.3.0 gave them, and spacesheet derives a
+mission this release wrote, all 96 quantities to the bit.
+
+No config field or output column is added.
+
 ## 0.3.0 - 2026-12-26
 
 **calc `1.50.1`, unchanged: no number moves.** The asteroid catalog can be a fifth
