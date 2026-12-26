@@ -1,9 +1,11 @@
 # Changelog
 
-Two numbers, and they mean different things:
+Three numbers, and they mean different things:
 
-    pipeline_version            the MODEL, stamped into every row it writes
-    spacemission.__version__    the PACKAGE release, what an application pins
+    pipeline_version               the MODEL, stamped into every row it writes
+    spacemission.__version__       the PACKAGE release, what an application pins
+    spacemission.ES_CORE_VERSION   the Rust ENGINE it uses, whose releases are in
+                                   rust/es_core/CHANGELOG.md
 
 A change that moves any number a run produces moves the model's stamp. A new
 stamp is not evidence that a number moved. A package release that moves neither
@@ -14,6 +16,37 @@ calc 1.50.0 and everything before it is in economicspace's
 the releases with the measurement behind each, and the config fields and output
 columns every stamp added, which is what says whether an archived CSV can
 answer a question.
+
+## 0.5.0 - 2026-12-26
+
+**calc `1.50.1`, unchanged: no number moves.** The Rust engine has a version and
+releases of its own, so a release that leaves the Rust alone builds nothing.
+
+Until now `es_core` had the package's version, and the model refused any other. Every
+release so rebuilt the same Rust for three systems, 12 to 21 minutes each time, and
+economicspace then typed three new checksums: the engines of 0.2.0, 0.3.0, 0.4.0 and
+0.4.1 were built from identical sources.
+
+- `es_core` starts its own line at `1.0.0`, released under the tag `engine-1.0.0`. A
+  release of the model has no files any more; `spacemission.ES_CORE_VERSION` names the
+  engine it uses.
+- Every build says which Rust it was made from: `es_core.SOURCE`, a fingerprint that
+  `build.rs` compiles in. The model uses the one `spacemission.ES_CORE_SOURCE` names and
+  no other. This replaces the comparison of versions and commits, which a build made by
+  hand passed with any Rust in it. The engines of 0.2.0 to 0.4.1 have no fingerprint and
+  are not used.
+- `rust/es_core/source_id.py` works the same fingerprint out in Python, and `--write` puts
+  it where the model reads it.
+- A result's manifest has `rust_engine`: the version and fingerprint of the Rust that ran,
+  or null when the Python did. Nothing said which until now. `engine_version` and
+  `engine_commit` are this package's, as before.
+- CI tests the engine file people download, whenever the one a commit names is published.
+
+**For an application that pins this**: `es_core` is now at
+`releases/download/engine-1.0.0/`, no longer beside the package's release.
+`calc.write_result_manifest` takes the engine that ran as its fourth argument.
+
+No config field or output column is added.
 
 ## 0.4.1 - 2026-12-26
 

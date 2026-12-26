@@ -11,7 +11,7 @@ faster, so the Python is the fallback, not the path to prefer.
 
 | `ECONOMICSPACE_RUST` | Stage 4 runs |
 |---|---|
-| unset, empty or `auto` | Rust when `es_core` is installed and was built for this calc.py (the same release and commit, and its `SizingLoop.STATE_NAMES` and, since master v1.91.0, `ProgrammeLadder.ANSWER_NAMES` match), otherwise Python |
+| unset, empty or `auto` | Rust when `es_core` is installed and was built for this calc.py (from this checkout's Rust, which its `SOURCE` says, and its `SizingLoop.STATE_NAMES` and, since master v1.91.0, `ProgrammeLadder.ANSWER_NAMES` match), otherwise Python |
 | `1` | Rust, or refuses to start, naming what is missing |
 | `0` | Python |
 
@@ -429,6 +429,13 @@ not a writable directory", and the folder would sync gigabytes.
     python -m maturin build --release -o dist
     python -m pip install --force-reinstall --no-deps dist/es_core-*.whl
 
+After an edit to the Rust, run `python source_id.py --write` too. Each build has
+a fingerprint of its source compiled in (`build.rs`), and calc.py uses the one
+`spacemission.ES_CORE_SOURCE` names and no other; that command works it out from
+the files and writes it there. `--installed` says whether the build that imports
+is of these files. [CHANGELOG.md](CHANGELOG.md) has es_core's releases, which are
+its own since 1.0.0.
+
 The planted copies, which only the gate uses:
 
     python -m maturin build --release --features planted_defect -o dist-plant
@@ -449,7 +456,7 @@ The gate also runs `tests/test_cargo_rust.py`, so it needs `pip install pytest`,
 which no requirements file installs.
 
 `es_core` is the only extension Rust mode needs, and links nothing outside
-crates.io. A release carries it built (`abi3`: one file runs on every Python
+crates.io. It is released already built (`abi3`: one file runs on every Python
 from 3.12 on; the main README lists them), and
 `pip install -r requirements-rust.txt` builds it from a checkout
 (CARGO_TARGET_DIR outside OneDrive).
