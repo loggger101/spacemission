@@ -25,6 +25,8 @@ if [ ! -f "$W/out/asteroid_catalog.csv" ]; then
   echo "copying Stage 1-3 outputs from $SRC"
   cp "$SRC"/asteroid_catalog.csv "$SRC"/catalog_manifest.json "$SRC"/catalog_taxonomy.json \
      "$SRC"/mineral_value_catalog.csv "$SRC"/mineral_value_manifest.json "$W/out/" || exit 1
+  # beside a catalog that has its compositions in a table of their own
+  if [ -f "$SRC/catalog_composition.csv" ]; then cp "$SRC/catalog_composition.csv" "$W/out/" || exit 1; fi
   cp -r "$SRC/mineral_value" "$SRC/transportation" "$W/out/" || exit 1
 fi
 DEST="${DEST:-cislunar}"
@@ -56,6 +58,7 @@ if [ ! -f "$W/cap_ben.pkl" ]; then
     mkdir -p "$MARS"
     cp "$W/out"/asteroid_catalog.csv "$W/out"/catalog_manifest.json \
        "$W/out"/catalog_taxonomy.json "$MARS/" || exit 1
+    if [ -f "$W/out/catalog_composition.csv" ]; then cp "$W/out/catalog_composition.csv" "$MARS/" || exit 1; fi
     cp "$W/out/mineral_value_manifest.json" "$MARS/" || exit 1
     cp -r "$W/out/mineral_value" "$W/out/transportation" "$MARS/" || exit 1
   fi

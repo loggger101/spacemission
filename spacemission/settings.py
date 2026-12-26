@@ -31,6 +31,10 @@ class CalcConfig:
     # ─── INPUTS  (where Modules 1-3 wrote their catalogs) ────────────────────
     input_dir:                str = _runtime.DEFAULT_OUTPUT_DIR
     asteroid_catalog_file:    str = "asteroid_catalog.csv"
+    # Read only beside a catalog that has `comp_class` and no composition of its
+    # own: what each class is made of, once, where a whole catalog has it on
+    # every row.  See ready.split.
+    composition_file:         str = "catalog_composition.csv"
     mineral_catalog_file:     str = "mineral_value_catalog.csv"
     transportation_subdir:    str = "transportation"
     # Inside transportation_subdir:

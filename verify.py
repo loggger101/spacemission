@@ -1047,7 +1047,9 @@ def check_columns(m) -> bool:
     """The columns the tests hold `ready.READS` against are the ones on disk.
 
     The tests have no tables, so they read a list of columns, and a column a
-    table has gained is one they cannot see the model start to read.
+    table has gained is one they cannot see the model start to read.  A split
+    catalog has some of the whole one's columns and its compositions the rest
+    of what is read, in the whole one's order.
     """
     from spacemission import ready
     with open(os.path.join(REPO, "tests", "table_columns.json"), encoding="utf-8") as f:
@@ -1055,12 +1057,15 @@ def check_columns(m) -> bool:
     ok = True
     for field, path, _stage in ready.inputs(m.CONFIG):
         have = ready._columns(path)
-        same = listed.get(field) == have
+        whole = listed["asteroid_catalog_file" if field == "composition_file" else field]
+        if field == "composition_file" or ready.split(have):
+            whole = [name for name in whole if name in have]
+        same = whole == have
         ok &= same
         print("   %-6s %-26s %3d columns%s" % (
             "OK" if same else "FAIL", os.path.basename(path), len(have),
             "" if same else "; tests/table_columns.json has other ones: %s" % ", ".join(
-                sorted(set(have) ^ set(listed.get(field, []))) or ["the same, in another order"])))
+                sorted(set(have) ^ set(whole)) or ["the same, in another order"])))
     return ok
 
 

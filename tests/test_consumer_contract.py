@@ -41,6 +41,7 @@ SPACESHEET = (
     "_fleet_refinement_cached", "_load_csv", "_market_mode", "_ops_value",
     "_programme_ladder_cached", "window_phasing_au", "G0_M_S2",
     "asteroid_refinery",        # its `__module__` is how the page finds cargo.py
+    "with_composition",
 )
 
 # The orbital constants its page cites by the line they are assigned on, in
@@ -62,7 +63,8 @@ SPACERUNS = ("_ES_CORE", "_ES_LADDER", "_ES_LOOP", "_NATIVE_FRAME",
 # name one by one.  Its dashboard draws every field there is, so a new one
 # needs no line here and a comment above it (check_docs.py).
 SETTINGS = (
-    "apply_wacc_compounding", "asteroid_catalog_file", "contingency_fraction",
+    "apply_wacc_compounding", "asteroid_catalog_file", "composition_file",
+    "contingency_fraction",
     "delivery_destination", "delta_v_segments_file", "eval_row_cap",
     "input_dir", "launch_vehicles_file", "market_model", "max_fleet_ships",
     "mineral_catalog_file", "model_learning_curve", "model_reliability",

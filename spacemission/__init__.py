@@ -12,4 +12,4 @@ Importing the package imports no model: a worker, or an application that only
 wants the version, should not pay for one.
 """
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
