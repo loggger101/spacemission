@@ -34,12 +34,14 @@ import sys
 
 from samebytes import docs, source
 
+from spacemission import dials
+
 REPO = os.path.dirname(os.path.abspath(__file__))
 
 CALC = "spacemission/calc.py"
 SETTINGS = "spacemission/settings.py"
 TRAJECTORY = "spacemission/trajectory.py"
-MODEL = [CALC, SETTINGS, TRAJECTORY]
+MODEL = [CALC, SETTINGS, TRAJECTORY, "spacemission/dials.py"]
 CURRENT = ["README.md", "MODEL.md", "CLAUDE.md", "CITATIONS.md", "CHANGELOG.md"]
 RUST_DOCS = ["rust/es_core/README.md", "rust/es_core/HANDOFF.md",
              "rust/es_core/RATIO_SEARCH.md", "rust/es_core/COMBO_LOOP.md"]
@@ -51,12 +53,6 @@ SCRIPTS = ["stage4.py", "verify.py", "check_docs.py", "tree_check.py", "platform
 PIN_FILES = ["pyproject.toml", "requirements-rust.txt", "requirements-verify.txt",
              "rust/es_core/Cargo.toml", "rust/es_core/Cargo.lock"]
 FILES = CURRENT + RUST_DOCS + SCRIPTS + PIN_FILES + MODEL + ["LICENSE"]
-
-# Files and filenames: not dials, so economicspace's dashboard shows no help
-# for them (PATH_FIELDS in its ui_meta.py).
-PATHS = ("input_dir", "output_dir", "transportation_subdir", "asteroid_catalog_file",
-         "mineral_catalog_file", "launch_vehicles_file", "propellants_file",
-         "delta_v_segments_file", "operational_costs_file", "output_filename")
 
 # MODEL.md headings that economicspace's README, versions.md, LESSONS.md and
 # CITATIONS.md link to by full address, which no check there can follow.  Its
@@ -116,7 +112,7 @@ def pairs(root):
 
 def settings_help(root):
     """Every setting that is not a path has a comment of its own."""
-    return source.missing_help(root, SETTINGS, "CalcConfig", skip=PATHS)
+    return source.missing_help(root, SETTINGS, "CalcConfig", skip=dials.PATHS)
 
 
 def _said(root, name, pattern, want, what, bad):

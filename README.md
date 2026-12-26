@@ -336,6 +336,7 @@ spacemission/          The package
     calc.py            The model: the search and the cost cascade
     settings.py        Every setting, its default and what it is for
     trajectory.py      Delta-v from an orbit to each destination and back
+    dials.py           Which settings a screen should show, and their limits
     _runtime.py        Encoding, worker quiet mode, the folders, the
                        spacevalue pin, and what an application registers
 stage4.py              Run the model from here
