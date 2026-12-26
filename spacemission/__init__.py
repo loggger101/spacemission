@@ -8,8 +8,15 @@
 pipeline_version` is the model's own line, stamped into every row it writes,
 and moves only when a release can move a number.
 
+`ES_CORE_VERSION` is the release of the Rust engine this package uses, which has a
+line of its own, and `ES_CORE_SOURCE` the fingerprint of the Rust it was built from:
+a build of any other is not used.  rust/es_core/source_id.py writes both.
+
 Importing the package imports no model: a worker, or an application that only
 wants the version, should not pay for one.
 """
 
 __version__ = "0.4.1"
+
+ES_CORE_VERSION = "1.0.0"
+ES_CORE_SOURCE = "6638b77a8c319285"
