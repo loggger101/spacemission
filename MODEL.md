@@ -291,7 +291,8 @@ Grade saturates; costs do not. Every extra kilogram of feed still costs dig
 time (compounding through ops and WACC), processing energy, and the solar
 array mass to supply it, and that array mass comes out of the payload
 budget. So the optimum is usually *strictly inside* the range, and
-`evaluate_combo` searches for it rather than assuming it.
+`evaluate_combo` searches for it rather than assuming it: a coarse sweep, one
+refinement, then rounds that close in on the best ratio found.
 
 The search always includes **not concentrating at all** as a baseline, which
 is not the same as a ratio of 1.0, since that would still pay the separation

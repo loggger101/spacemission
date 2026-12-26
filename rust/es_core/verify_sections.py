@@ -1293,6 +1293,7 @@ def m3e(argv):
             optimise_programme_scale=bool(cfg.optimise_programme_scale),
             max_fleet_ships=int(cfg.max_fleet_ships),
             programme_search_steps=int(cfg.programme_search_steps),
+            refine_every_fleet_size=bool(cfg.refine_every_fleet_size),
             single_mission=mm == "single_mission",
             model_body_resource_budget=bool(cfg.model_body_resource_budget), body_kg=body_kg,
             feed_kg=float(loc["feed_kg"]), isru_feed_kg=float(loc["isru_feed_kg"]),
@@ -1463,6 +1464,7 @@ def s2_dict(a):
         optimise_programme_scale=bool(cfg.optimise_programme_scale),
         max_fleet_ships=int(cfg.max_fleet_ships),
         programme_search_steps=int(cfg.programme_search_steps),
+        refine_every_fleet_size=bool(cfg.refine_every_fleet_size),
         model_body_resource_budget=bool(cfg.model_body_resource_budget), body_kg=body_kg,
         price_engineered_hold=bool(cfg.price_engineered_hold),
         prune_dominated_rungs=bool(getattr(cfg, "prune_dominated_rungs", True)),
@@ -1472,6 +1474,7 @@ def s2_dict(a):
         beneficiation_recovery=float(cfg.beneficiation_recovery),
         max_concentration_ratio=float(cfg.max_concentration_ratio),
         concentration_search_steps=int(cfg.concentration_search_steps),
+        concentration_narrowing_rounds=int(cfg.concentration_narrowing_rounds),
         search_concentration_past_purity=bool(cfg.search_concentration_past_purity),
         config_market_mode=calc._market_mode(cfg),
         combo_bound_applies=bool(calc._combo_bound_applies(cfg, a["market_mode"])))

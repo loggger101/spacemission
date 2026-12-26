@@ -322,9 +322,15 @@ class CalcConfig:
     # How hard to concentrate is an economic decision, not a setting; see
     # evaluate_combo.  This is how many points the profit sweep samples
     # between "don't concentrate" and "concentrate to pure best phase",
-    # plus one refinement pass.  Raising it costs runtime linearly and buys
-    # very little; 7 puts the optimum within a few percent.
+    # plus one refinement pass.  Raising it costs runtime linearly; the rounds
+    # below find more for less.
     concentration_search_steps: int  = 7
+    # Rounds that then narrow in on the best ratio of that sweep.  Each prices
+    # the geometric middle between it and the nearest ratio already priced on
+    # either side, so the answer is no longer reported at the sweep's spacing.
+    # They only add ratios to the ones the sweep prices.  0 is the search
+    # before calc 1.51.0, to the bit.
+    concentration_narrowing_rounds: int = 4
 
     # ─── MODELLING COMPLETENESS  (v1.7.0) ────────────────────────────────────
     # Things the pipeline previously got for free.  They are corrections rather
@@ -1094,9 +1100,14 @@ class CalcConfig:
     # refinement pass.  Same idiom and same reason as
     # `concentration_search_steps`: geometric so the cheap end is sampled as
     # finely as the expensive end, endpoints always evaluated, one refinement
-    # pass around the winner.  Raise it if the fleet curve is being reported at
-    # the ladder's spacing rather than at an integer that means something.
+    # pass around the winner.
     programme_search_steps:    int   = 8
+    # What that refinement pass prices: every fleet size between the rungs on
+    # either side of the best one, so the fleet reported is the best of its
+    # bracket and not one the ladder happened to hold.  False is the pass before
+    # calc 1.51.0, to the bit: the winner's two neighbours and the two geometric
+    # middles, at most four sizes.
+    refine_every_fleet_size:   bool  = True
     # v1.15.0.  A rig wears out on DUTY CYCLES as well as on a calendar.
     # "Mining rig service life" is 15 years and this module turned it into a
     # mission count by dividing by the stay, so at a short stay one rig served
@@ -1342,4 +1353,4 @@ class CalcConfig:
     #                                       measured to say so
     #     versions.md > Module changelogs   this module's own stamp-by-stamp
     #                                       record: Stage 4 changelog
-    pipeline_version: str = "1.50.1"
+    pipeline_version: str = "1.51.0"

@@ -285,6 +285,8 @@ RESET_FIELDS = (
     "price_engineered_hold",
     "model_rated_array_cost", "size_ep_on_flown_load", "carry_ep_home",
     "search_ep_layout", "finish_settle_repairs",   # v1.50.0
+    # v1.51.0: the two finer searches are A/B'd against the search before them
+    "concentration_narrowing_rounds", "refine_every_fleet_size",
 )
 
 

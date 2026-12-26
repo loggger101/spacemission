@@ -15,6 +15,59 @@ the releases with the measurement behind each, and the config fields and output
 columns every stamp added, which is what says whether an archived CSV can
 answer a question.
 
+## 0.5.0 - 2026-12-26
+
+**calc `1.51.0`: numbers move.** The two searches that end at the spacing of a grid
+end closer to the best: how hard to concentrate, and how many ships.
+
+- **`concentration_narrowing_rounds`** (4; 0 is calc 1.50.1 to the bit). The sweep of
+  seven ratios, its half step and the stretch past purity are as they were. Then each
+  round prices the geometric middle between the best ratio that closed and the nearest
+  ratio already priced on either side of it, closed or refused. The rounds only add
+  ratios, so alone they make no body worse.
+- **`refine_every_fleet_size`** (True; False is calc 1.50.1 to the bit). The refinement
+  of the fleet ladder prices every size between the rungs on either side of the best
+  one. It priced four at most, and on the default ladder 9 ships never.
+
+The bounds that prune combos and rungs hold for any ratio and any fleet, and are
+unchanged. The smaller loads tried when a body cannot feed a programme are set by the
+coarse ladder, and are unchanged too.
+
+**Measured** on `data-2026-12-03b` and `prices-2026-12-02c` in Rust, 20,000 asteroids a
+destination, 86,461 that close in all, cost over revenue against calc 1.50.1:
+
+| destination | better | mean gain | median body | worse |
+|---|---|---|---|---|
+| `mars_surface` | 79% | 1.72% | -1.38% | 1 |
+| `lunar_surface` | 89% | 0.66% | -0.01% | 0 |
+| `mars_orbit` | 77% | 1.01% | -0.68% | 1 |
+| `cislunar` | 76% | 0.71% | -0.67% | 0 |
+| `geo` | 84% | 0.79% | -0.66% | 0 |
+| `gto` | 81% | 0.67% | -0.70% | 18 |
+| `leo` | 82% | 0.59% | -0.32% | 0 |
+| `earth_surface` | 50% | 1.86% | -3.96% | 0 |
+
+- **Most of it is the ratio.** The fleet alone gains a mean 0.002% to 0.08%.
+- **20 bodies are worse, by 2.6% at most**, and every one flies another ratio: a better
+  fleet at one ratio of the sweep moves the centre the rest of the search closes in on.
+  They are the same 20 with the fleet's change alone.
+- No body closes that did not, none stops closing, and none is viable.
+- **All eight best cases stand** (the best 300 of the last full run flown at each):
+  `mars_surface` 1.6042x to 1.6005x, `lunar_surface` 2.7878x to 2.7859x, `geo` 6.9903x to
+  6.9701x, `leo` 17.5554x to 17.5147x, the others unmoved. None of the 2,400 is worse.
+- **Time:** a third more. 100,000 asteroids took 125 s where 0.4.1 took 93 at `cislunar`, and
+  157 s for 121 at `mars_surface`, about 17 s of each the start-up, runs alternated. Two
+  thirds of it is the ratio: the rounds price only 7% to 21% more candidates, but those
+  are beside the best and priced to the end, where many of the sweep's are refused early.
+
+**With both at their old values** every row of `verify.py`'s four cells is calc 1.50.1's to
+the bit, in Rust and in Python, and so are the 32,801 sampled at `mars_surface`,
+`cislunar` and `gto` against that release's published runs. @@CHECKS@@
+
+Two config fields are added and no output column. `calc.fleet_refinement` and
+`calc._fleet_refinement_cached` take the switch as an argument whose default is the new
+rule. es_core has two more planted faults, one for each search.
+
 ## 0.4.1 - 2026-12-26
 
 **calc `1.50.1`, unchanged: no number moves.** A run at `earth_surface` is no longer

@@ -139,8 +139,9 @@ def grid(expect_defect):
                     ladders.append(lad)
     for lad in ladders:
         for fb in set(lad) | {lad[0] - 1, lad[-1] + 1, (lad[0] + lad[-1]) // 2}:
-            t.add("refine", lambda: calc.fleet_refinement(fb, lad, lad[0], lad[-1]),
-                  lambda: es_core.helper_fleet_refinement(fb, lad, lad[0], lad[-1]), (fb, lad))
+            for every in (True, False):
+                t.add("refine", lambda: calc.fleet_refinement(fb, lad, lad[0], lad[-1], every),
+                      lambda: es_core.helper_fleet_refinement(fb, lad, lad[0], lad[-1], every), (fb, lad, every))
     for trips in [None, 0] + list(range(1, 13)) + [20, 40]:
         for nre in (0, 1, 2, 3, 5, 10, 20, 50):
             for cal in (False, True):
@@ -203,7 +204,7 @@ def live(argv, expect_defect):
     calc.programme_calendar_multipliers = wrap("calendar", calc.programme_calendar_multipliers, fr)
     calc.mining_success_probability = wrap("mining", calc.mining_success_probability, fr)
     calc.fleet_search_ladder = wrap("ladder", calc.fleet_search_ladder, fr)
-    calc.fleet_refinement = wrap("refine", calc.fleet_refinement, lambda f, lad, a, b: (f, tuple(lad), a, b))
+    calc.fleet_refinement = wrap("refine", calc.fleet_refinement, lambda f, lad, a, b, every=True: (f, tuple(lad), a, b, every))
     orig_opts = calc.programme_options
     calc.programme_options = wrap("options", orig_opts, lambda rt, cfg, mode=None: (
         rt[0] if rt else None, cfg.nre_amortization_missions, cfg.model_programme_calendar,
@@ -231,7 +232,7 @@ def live(argv, expect_defect):
     for a, _kw in calls["ladder"]:
         t.add("ladder", lambda: _orig["ladder"](*a), lambda: es_core.helper_fleet_search_ladder(*(int(x) for x in a)), a)
     for a, _kw in calls["refine"]:
-        t.add("refine", lambda: _orig["refine"](*a), lambda: es_core.helper_fleet_refinement(int(a[0]), list(a[1]), int(a[2]), int(a[3])), a[:1])
+        t.add("refine", lambda: _orig["refine"](*a), lambda: es_core.helper_fleet_refinement(int(a[0]), list(a[1]), int(a[2]), int(a[3]), bool(a[4])), a[:1])
     for a, kw in calls["options"]:
         rt, cfg = a[0], a[1]
         mode = a[2] if len(a) > 2 else kw.get("market_mode")
