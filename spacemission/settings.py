@@ -1062,8 +1062,8 @@ class CalcConfig:
     # It is NOT free.  Measured at 2.98x runtime on the full raw cislunar cell
     # on calc 1.16.0 (1,307 s -> 3,890 s); on 1.17.7 it is 1.71x (733 s ->
     # 1,253 s), which was the measured cell every banner quoting this ratio
-    # read it from (economicspace's run_times.py holds the current ones).  The cost is real because the 2-D
-    # (F, W) search prices 40
+    # read it from (economicspace's run_times.py holds the current ones).  The
+    # cost is real because the 2-D (F, W) search prices 40
     # programmes per surviving candidate against the 1-D ladder's 8.  The
     # sample this release was developed on predicted 1.10x, and v1.15.0's
     # 1-D ladder measured 1.51x; neither carries over.
