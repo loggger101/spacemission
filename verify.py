@@ -222,9 +222,8 @@ def load_model():
 # -----------------------------------------------------------------------------
 # The four cells every release in versions.md is verified on, at the caps it uses.
 # Beneficiated cells run at 150 rows because they are 6.4x raw at N = 1 and 8.1x
-# with the search on (calc v1.22.0; the ratios are
-# calc.MEASURED_CELL_SECONDS'; this comment is the only place verify.py
-# restates them); raw at 400.
+# with the search on (calc v1.22.0; the current cells are in economicspace's
+# run_times.py); raw at 400.
 CELLS: Dict[str, Dict[str, Any]] = {
     "raw":          dict(use_beneficiation=False, optimise_programme_scale=False,
                          eval_row_cap=400),

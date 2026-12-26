@@ -82,8 +82,87 @@ frame = calc.build_profitability_catalog(calc.CONFIG)
 Guard that with `if __name__ == "__main__":` in a script. A run starts worker
 processes, and on Windows each one imports the script that started it.
 
-Every setting is a field of `calc.CalcConfig`, and the comment above a field
-says what it does.
+## The settings that move the answer
+
+Every setting is a field of `calc.CalcConfig`, defined in
+[`spacemission/settings.py`](spacemission/settings.py), and the comment above a
+field says what it does and why it has its default. These are the ones to know
+about first. From economicspace they are fields of `MASTER_CONFIG.calc`, and
+its dashboard shows every one there is.
+
+| Setting | Default | Effect |
+|---------|---------|--------|
+| `delivery_destination` | `"earth_surface"` | **Read [Where the material is sold](MODEL.md#where-the-material-is-sold) before changing.** Where the cargo is sold: it decides the mission's architecture, and it has to be the destination the price table was made for |
+| `use_beneficiation` | `True` | Return concentrate instead of run-of-mine ore. Charges the extra dig time, processing energy and solar-array mass. **Default since calc v1.17.0**; almost every historical table is `False`. See [Beneficiation](MODEL.md#beneficiation) |
+| `beneficiation_recovery` | `0.90` | Fraction of the valuable phase reporting to concentrate |
+| `max_concentration_ratio` | `50.0` | Safety cap on feed:concentrate. The purity bound normally binds first |
+| `use_per_asteroid_dv` | `True` | Δv from each asteroid's own orbital elements. `False` gives every asteroid the same Δv |
+| `mining_rate_kg_per_day_per_kg_rig` | `0.10` | Extraction throughput per kg of rig; caps payload and sets time at the asteroid |
+| `max_mining_duration_yr` | `3.0` | Ceiling on time at the asteroid, binds how much you can return |
+| `nre_recurring_overlap_fraction` | `0.30` | Development share already inside the per-kg recurring rate; `0.0` books both in full |
+| `eval_row_cap` | `0` | Stage-4 evaluation cap; `0` evaluates every row. |
+| `eval_row_sampling` | `"stride"` | How a cap picks rows. `"stride"` samples the whole belt evenly; `"head"` is the pre-v1.13.0 innermost-N behaviour |
+| `parallel_workers` | `0` | Stage-4 worker processes. `0` picks a count from the CPU count and the amount of work; `1` forces the single-core path. See [Parallel evaluation](https://github.com/loggger101/economicspace/blob/main/README.md#parallel-evaluation) |
+| `max_mining_fraction` | `1.0` | Share of asteroid mass one mission may remove. `1.0` puts the whole body on the table and leaves the dig rate, the capsule volume and the rocket equation to bound the haul |
+| `use_aerocapture_return` | `True` | Makes aerocapture *available*. Trades return Δv for a TPS mass penalty (15% of payload); Stage 4 prices both and flies whichever pays, per asteroid |
+| `use_isru_return_propellant` | `True` | Makes ISRU *available* at bodies whose composition supplies the propellant, with the extra rock dug, timed and charged |
+| `model_isru_processing` | `True` | Charge the energy and the plant that turn the feed into propellant: Stage 3's `isru_processing_wh_per_kg` (hydrolox 15,200 Wh/kg, electrolysis and liquefaction) goes through the array, and the plant (Stage 3's "ISRU propellant plant throughput") rides with the rig at the rig's rate. **Default since calc v1.32.0**; `False` is the earlier model to the bit. See [What the model charges for](MODEL.md#what-the-model-charges-for) |
+| `isru_processing_usd_per_kg` | `0.0` | A flat $/kg on propellant made on site. **Retired at calc v1.32.0**: it was an unsourced `50.0` that `model_isru_processing` now charges as energy and plant, and it was billed on water ISRU, which processes nothing. `50.0` with `model_isru_processing = False` reproduces v1.31.0 |
+| `operational_propellants_only` | `True` | Restrict the search to propellants that have flown. `False` admits Stage 3's development and concept rows: nuclear thermal, VASIMR, fusion, Orion pulse |
+| `model_tank_mass` | `True` | Put propellant tankage in the rocket equation. Tank mass scales with volume, so this is what stops low-density propellants flying their tanks for free |
+| `allow_rtg_power` | `True` | Let the processing plant use radioisotope power where it is lighter than solar (past 3.46 AU), capped by `rtg_max_power_w` |
+| `charge_tanker_flights` | `True` | Charge the orbital-refuelling flights a vehicle's escape payload assumes |
+| `model_mineral_phases` | `True` | Sell a body as the MINERALS it is made of (Stage 1's `comp_phases`) rather than as four coarse fractions: each phase at the better of its own price and the value of its elements. **Default since calc v1.24.0**; `False` is the earlier model to the bit. See [What the rock is made of](MODEL.md#what-the-rock-is-made-of) |
+| `model_refinery` | `True` | Fly the refinery (its energy through the array, its plant with the rig) and value every phase before Stage 2's refining deduction, instead of taking an estimated plant out of the price. **Default since calc v1.25.0**; `False` is the earlier model to the bit. See [What the rock is made of](MODEL.md#what-the-rock-is-made-of) |
+| `model_detailed_phases` | `True` | Read Stage 1's `comp_phases_detailed` rather than `comp_phases`: the metal as the kamacite, taenite, tetrataenite and cohenite a class holds, the sulfide by species (pyrrhotite, pentlandite, niningerite, oldhamite, daubreelite), and the phosphates and CAI oxides named. **Default since calc v1.26.0**; `False` is the earlier model to the bit. See [What the rock is made of](MODEL.md#what-the-rock-is-made-of) |
+| `charge_insurance` | `False` | Charge Module 3's two insurance premiums: a $1.5M third-party liability flat and launch insurance at 10% of (launch + spacecraft book value). **Off since calc v1.20.0** because a premium is priced off an underwriter's book rather than off a mass; every table measured before it is a `True` run. See [What the model deliberately does not charge for](MODEL.md#what-the-model-deliberately-does-not-charge-for) |
+| `optimise_architecture_per_asteroid` | `True` | Search return mode and propellant sourcing per target rather than fixing them catalog-wide |
+| `selection_objective` | `"cost_revenue_ratio"` | What the per-asteroid search maximises. `"profit"` restores pre-v1.10.0 behaviour |
+| `return_structure_frac_of_payload` | `0.15` | Return-vehicle structure as a fraction of the haul, on top of the 500 kg base |
+| `nre_amortization_missions` | `1` | Programme size N. With the search on it is the FLOOR rather than the answer |
+| `optimise_programme_scale` | `True` | Search programme size and fleet size per asteroid instead of setting N. **Default since calc v1.17.0.** It changes the question the run answers, so most historical tables are `False`, at N = 1. See [Programme scale](MODEL.md#programme-scale) |
+| `market_model` | `"capacity_cap"` | What a delivered kilogram sells for and how much of it clears. `"capacity_cap"` holds price constant and clips quantity at Stage 2's `annual_market_kg`; `"single_mission"` pins N = 1; `"elasticity"` is the v1.14.0 demand curve; `"unbounded"` is a diagnostic. **Default since calc v1.21.0**, replacing the `model_market_saturation` flag. See [The market model](MODEL.md#what-the-model-charges-for) |
+| `demand_elasticity` | `0.5` | The e in `(1 + Q/Q_market)^(-1/e)`. Read ONLY when `market_model` is `"elasticity"` |
+| `sell_surplus_at_discount` | `True` | Sell what is past a market ceiling at a discount instead of abandoning it. **Default since calc v1.22.0**; `False` is v1.21.0's hard wall, which is what the 2026-09 campaign measured. Ceilings still bound the programme, because the marginal kilogram past one is worth strictly less than the one before it. See [The market model](MODEL.md#what-the-model-charges-for) |
+| `surplus_price_fraction` | `0.5` | What a kilogram past a ceiling fetches, as a fraction of the full price. Read ONLY when `sell_surplus_at_discount` is `True`; `0.0` reproduces the wall |
+| `max_fleet_ships` | `64` | Where the fleet ladder stops. Rows piling up against it mean their payloads have no finite market, not that bigger is better; the run says so |
+| `programme_search_steps` | `8` | Rungs in the coarse fleet sweep, before one refinement pass. Same idiom as `concentration_search_steps` |
+| `model_rig_trip_limit` | `True` | Cap rig life in duty CYCLES as well as calendar years. Inert at N = 1 |
+| `model_programme_calendar` | `True` | Charge the calendar a programme actually spans: the NRE and rig are bought once and carried across every campaign. Inert at N = 1; also what makes the programme search two-dimensional |
+| `contingency_fraction` | `0.20` | Flat contingency on the cost cascade |
+| `apply_wacc_compounding` | `False` | Cost of capital: compound up-front costs over the mission, bucketed by when each is incurred, at Module 3's 10% WACC. **Off since calc v1.22.0** because a discount rate is a statement about whose money this is, which is outside a marginal-cost model; it also silences `model_programme_calendar`, whose multipliers are exactly 1.0 at a zero rate. See [What the model deliberately does not charge for](MODEL.md#what-the-model-deliberately-does-not-charge-for) |
+| `model_reliability` | `False` | Multiply expected revenue by `P(launch) x P(cruise) x P(mining)` while charging every cost in full. **Off since calc v1.22.0**: two of those three are assumptions about a machine nobody has built, and multiplying the answer by them buries them in every headline. A default run now answers what it costs IF IT WORKS |
+| `model_reliability_growth` | `True` | Let `p_mining` grow across a programme under the Duane model rather than sitting at the first-of-kind figure. Inert while `model_reliability` is off |
+| `model_learning_curve` | `False` | Apply a learning curve to recurring hardware across a programme. **Off since calc v1.22.0**: it is a statement about a factory's learning, fitted to programmes that built dozens of articles, and this one prices the marginal physics. Exactly inert at N = 1 either way |
+| `learning_curve_rate` | `0.85` | Crawford unit-curve rate: each doubling of cumulative production cuts the nth unit's cost to this. Read ONLY when `model_learning_curve` is `True` |
+
+⚠️  **`use_isru_return_propellant` and `use_aerocapture_return` mean
+"available", not "mandatory".** Stage 4 prices every feasible combination per
+asteroid and flies the one that pays, so these do not force an architecture on
+the catalog. ISRU is additionally gated on physics: the propellant has to be
+makeable from what the body is actually made of, and the rock it takes is dug,
+timed and charged like any other feed.
+
+"Makeable" is not only hydrolox. Electrolysing water into cryogenic hydrogen
+and oxygen is the *hardest* thing you can do with asteroid water; a steam
+rocket boils it and thrusts on the vapour at **1.00 kg of water per kg of
+propellant** against hydrolox's 1.286, with no electrolyser, no liquefaction
+and no cryogenic tank, and buys that at 190 s of specific impulse against 452.
+Which trade wins varies by body, so it is resolved in the per-asteroid search.
+Stage 3 states the feed ratio and the feed material on each propellant row.
+
+Since calc v1.32.0 it also states what turning the feed into propellant
+costs, and hydrolox pays it: **15.2 kWh per kg** to split the water and
+liquefy both gases, on top of the 3.2 kWh/kg of liberating it, and a plant
+the size of **one kilogram per 7.28 kg of propellant a year**. Charged, it
+wins no sampled row at any destination. The ISRU that wins is water burnt as
+it comes. See [What the model charges for](MODEL.md#what-the-model-charges-for).
+
+🚨  **The dangerous corner is ISRU on *and* aerocapture off**, and what closes
+it is `return_structure_frac_of_payload`. Without a payload-proportional term
+in the cascade nothing scales with returned mass, the launch-mass constraint
+goes slack, and a 30 km body "returns" 7.4e14 kg in a 500 kg capsule for a
+fictional $7.8e17 profit. **Set that field to `0.0` and the corner reopens.**
 
 ## Reading `profitability_catalog.csv`
 
@@ -226,7 +305,7 @@ The rest, each on its own:
 |---|---|
 | `checks/bound_destinations.py` | check 8 at all eight destinations. A bound right at one can be wrong at another; run it after any change to a bound |
 | `rust/es_core/gate/gate_all.sh` | the whole Rust gate: every ported part against the Python, and every planted fault caught. [Its README](rust/es_core/README.md) says how to run it |
-| `check_docs.py` | the documents still describe the code: counts, links, tables, pins, stamps and measured wall clocks, in about a second |
+| `check_docs.py` | the documents still describe the code: counts, links, tables, pins and stamps, in about a second |
 | `tree_check.py` | the files on disk are the ones git holds; every harness runs it first |
 | `platform_check.py` | whether this computer can reproduce the recorded hashes. A difference in the last bit is not a fault |
 | `python -m pytest` | the package, the command line and the small tools |
@@ -254,7 +333,9 @@ the commit of the engine and of the application that ran it.
 
 ```
 spacemission/          The package
-    calc.py            The model: its settings, the search, the cost cascade
+    calc.py            The model: the search and the cost cascade
+    settings.py        Every setting, its default and what it is for
+    trajectory.py      Delta-v from an orbit to each destination and back
     _runtime.py        Encoding, worker quiet mode, the folders, the
                        spacevalue pin, and what an application registers
 stage4.py              Run the model from here
@@ -266,7 +347,6 @@ checks/                Checks run on their own:
     composition_range.py      a body re-priced under each class it could be
     install_prices.py         make a folder price another destination
 rust/es_core/          The Rust engine, its measurements and its gate
-runtimes/              The log behind the wall clocks calc.py quotes
 check_docs.py          The documents still describe the code
 tree_check.py          Does the disk hold what git says it holds?
 platform_check.py      Can this computer reproduce the recorded hashes?

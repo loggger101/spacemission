@@ -21,18 +21,13 @@ read), and `CHECKS` at the end is the list.
     scope          which checks `verify.py` runs, wherever that is written
     anchors        the headings other repositories link to are still there
     columns        every output column README explains is one calc.py writes
-    runtimes       every measured wall clock in calc.py, against the log of
-                   the run that took it
+    defaults       every default README's table of settings quotes
 
 Most of them began in economicspace's `verify_docs.py`, whose docstring has
-the mistakes that led to each.  The rules themselves are samebytes'.  Its check
-9 still holds economicspace's README and launchers to the runtimes in calc.py;
-whether those are what was measured is `runtimes` here.
+the mistakes that led to each.  The rules themselves are samebytes'.
 """
 
 import ast
-import io
-import json
 import os
 import re
 import sys
@@ -42,6 +37,9 @@ from samebytes import docs, source
 REPO = os.path.dirname(os.path.abspath(__file__))
 
 CALC = "spacemission/calc.py"
+SETTINGS = "spacemission/settings.py"
+TRAJECTORY = "spacemission/trajectory.py"
+MODEL = [CALC, SETTINGS, TRAJECTORY]
 CURRENT = ["README.md", "MODEL.md", "CLAUDE.md", "CITATIONS.md", "CHANGELOG.md"]
 RUST_DOCS = ["rust/es_core/README.md", "rust/es_core/HANDOFF.md",
              "rust/es_core/RATIO_SEARCH.md", "rust/es_core/COMBO_LOOP.md"]
@@ -52,9 +50,7 @@ SCRIPTS = ["stage4.py", "verify.py", "check_docs.py", "tree_check.py", "platform
            "checks/install_prices.py"]
 PIN_FILES = ["pyproject.toml", "requirements-rust.txt", "requirements-verify.txt",
              "rust/es_core/Cargo.toml", "rust/es_core/Cargo.lock"]
-# The records of the runs that timed what calc.py quotes, copied from spaceruns.
-RUNTIME_LOGS = ["runtimes/run12_alldest_calc-1.49.10.progress.json"]
-FILES = CURRENT + RUST_DOCS + SCRIPTS + PIN_FILES + RUNTIME_LOGS + [CALC, "LICENSE"]
+FILES = CURRENT + RUST_DOCS + SCRIPTS + PIN_FILES + MODEL + ["LICENSE"]
 
 # Files and filenames: not dials, so economicspace's dashboard shows no help
 # for them (PATH_FIELDS in its ui_meta.py).
@@ -98,18 +94,18 @@ def structure(root):
 
 
 def dashes(root):
-    """No em or en dash; in calc.py only the comments, its strings are data."""
-    return docs.dashes(root, CURRENT + RUST_DOCS + SCRIPTS, prose_only=[CALC])
+    """No em or en dash; in the model only the comments, its strings are data."""
+    return docs.dashes(root, CURRENT + RUST_DOCS + SCRIPTS, prose_only=MODEL)
 
 
 def docstrings(root):
     """Every module, class and function has one, nested ones included."""
-    return source.docstrings(root, SCRIPTS + [CALC])
+    return source.docstrings(root, SCRIPTS + MODEL)
 
 
 def ascii_output(root):
     """Every string inside a print is ASCII."""
-    return source.printed_non_ascii(root, SCRIPTS + [CALC])
+    return source.printed_non_ascii(root, SCRIPTS + MODEL)
 
 
 def pairs(root):
@@ -120,7 +116,7 @@ def pairs(root):
 
 def settings_help(root):
     """Every setting that is not a path has a comment of its own."""
-    return source.missing_help(root, CALC, "CalcConfig", skip=PATHS)
+    return source.missing_help(root, SETTINGS, "CalcConfig", skip=PATHS)
 
 
 def _said(root, name, pattern, want, what, bad):
@@ -136,9 +132,9 @@ def _said(root, name, pattern, want, what, bad):
 
 def stamps(root):
     """The model's stamp and the package's version, wherever they are typed."""
-    bad = _here(root, CALC, "spacemission/__init__.py", "README.md", "CLAUDE.md",
+    bad = _here(root, SETTINGS, "spacemission/__init__.py", "README.md", "CLAUDE.md",
                 "CHANGELOG.md", "pyproject.toml")
-    stamp = re.findall(r'^    pipeline_version: str = "([\d.]+)"$', _text(root, CALC), re.M)
+    stamp = re.findall(r'^    pipeline_version: str = "([\d.]+)"$', _text(root, SETTINGS), re.M)
     package = re.findall(r'^__version__ = "([\d.]+)"$',
                          _text(root, "spacemission/__init__.py"), re.M)
     if len(stamp) != 1 or len(package) != 1:
@@ -310,64 +306,38 @@ def columns(root):
     return bad, len(named)
 
 
-def _constants(text, prefix):
-    """The literals a module assigns to names that start with `prefix`."""
+def _defaults(root):
+    """{setting: its default}, read off the source, literals only."""
     got = {}
-    for node in ast.parse(text).body:
-        name = (node.target if isinstance(node, ast.AnnAssign)
-                else node.targets[0] if isinstance(node, ast.Assign) else None)
-        if isinstance(name, ast.Name) and name.id.startswith(prefix):
-            got[name.id] = ast.literal_eval(node.value)
+    for node in ast.walk(ast.parse(_text(root, SETTINGS))):
+        if isinstance(node, ast.ClassDef) and node.name == "CalcConfig":
+            for field in node.body:
+                if isinstance(field, ast.AnnAssign):
+                    try:
+                        got[field.target.id] = ast.literal_eval(field.value)
+                    except ValueError:      # a folder, worked out at import
+                        pass
     return got
 
 
-def timed_cells(paths):
-    """{(calc, destination, concentrated, searched): seconds} in these run logs.
+def defaults(root):
+    """Every default README's table of settings quotes is the one in the source.
 
-    A run made for its results timed nothing, and its cells are left out.
-    spaceruns' tests read its own records with this, so its name and what it
-    returns are a contract (`tests/test_check_docs.py`).
+    Compared as values of one type: `0.90` is 0.9, and `0` is not `False`.
     """
-    got = {}
-    for path in paths:
-        with io.open(path, encoding="utf-8") as fh:
-            done = json.load(fh).get("done", [])
-        for cell in done:
-            if cell.get("rc") == 0 and cell.get("wall_s") is not None:
-                got[cell["calc_version"], cell["destination"], cell["ore"] == "benef",
-                    cell["search"] == "on"] = cell["wall_s"]
-    return got
-
-
-def runtimes(root):
-    """The seconds calc.py quotes, each against the log of the run that took them.
-
-    Every banner in economicspace derives from these, and a wrong one is
-    printed to a user on every run.  A cell with no log at the release it is
-    stamped with is a finding: nobody could say where its figure came from.
-    """
-    bad = _here(root, CALC, *RUNTIME_LOGS)
-    said = _constants(_text(root, CALC), "MEASURED_")
-    timed = timed_cells(filter(os.path.isfile, (os.path.join(root, name)
-                                                for name in RUNTIME_LOGS)))
-    quoted = {("MEASURED_CELL_SECONDS", said.get("MEASURED_CELL_CALC"), "cislunar") + cell: s
-              for cell, s in said.get("MEASURED_CELL_SECONDS", {}).items()}
-    for place, row in said.get("MEASURED_DEST_SECONDS", {}).items():
-        for at, seconds in enumerate(row):
-            quoted["MEASURED_DEST_SECONDS", said.get("MEASURED_DEST_CALC"), place,
-                   at > 1, at % 2 == 1] = seconds
-    if not quoted:
-        bad.append("calc.py has no measured seconds this check can read")
-    for (table, stamp, place, ore, search), seconds in quoted.items():
-        cell = "%s, %s, %s at calc %s" % (place, "concentrate" if ore else "raw ore",
-                                          "searched" if search else "one mission", stamp)
-        took = timed.get((stamp, place, ore, search))
-        if took is None:
-            bad.append("%s has %s, and no log in runtimes/ timed it" % (table, cell))
-        # The logs carry tenths; the constants are whole seconds.
-        elif abs(seconds - took) > 0.5:
-            bad.append("%s says %d s for %s, and the log says %.1f"
-                       % (table, seconds, cell, took))
+    text = _text(root, "README.md")
+    at = text.find("\n## The settings that move the answer")
+    table = text[at:text.find("\n## ", at + 1)] if at >= 0 else ""
+    quoted = re.findall(r"^\| `(\w+)` \| `([^`]+)` \|", table, re.M)
+    bad = _here(root, "README.md", SETTINGS)
+    if len(quoted) != len(re.findall(r"^\| `", table, re.M)) or not quoted:
+        bad.append("README's table of settings has a row this check cannot read, or no row")
+    real = _defaults(root)
+    for name, said in quoted:
+        if name not in real:
+            bad.append("README explains the setting %s, and there is none" % name)
+        elif repr(ast.literal_eval(said)) != repr(real[name]):
+            bad.append("README says %s is %s, and it is %r" % (name, said, real[name]))
     return bad, len(quoted)
 
 
@@ -375,7 +345,7 @@ CHECKS = {"links": links, "structure": structure, "dashes": dashes,
           "docstrings": docstrings, "ascii": ascii_output, "pairs": pairs,
           "help": settings_help, "stamps": stamps, "pins": pins, "counts": counts,
           "scope": scope,
-          "anchors": anchors, "columns": columns, "runtimes": runtimes}
+          "anchors": anchors, "columns": columns, "defaults": defaults}
 
 
 def main():

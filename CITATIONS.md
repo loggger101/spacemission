@@ -4,7 +4,7 @@ The published works behind the model's own constants, comments and named
 assumptions.
 
 **This file is the authority for references, not for values.** A value is
-stated once, on the line that carries it in `spacemission/calc.py`, and the
+stated once, on the line that carries it in `spacemission/`, and the
 comment beside it says what the work gives. What lives here is the reference.
 
 What the model reads is cited where it is made, and a result published from it

@@ -343,7 +343,7 @@ and campaigns-per-ship per asteroid, jointly with every other architecture
 axis, and N follows as their product. It is **on by default** since v1.17.0.
 
 That costs **1.96× runtime on raw ore and about 2.46× beneficiated** (calc
-v1.22.0, `MEASURED_CELL_SECONDS`) rather than one full run per N, because
+v1.22.0) rather than one full run per N, because
 **N enters nothing in the mass cascade**; it appears in the cost model, the saturation
 block and the reliability block, and in none of the rocket equation, the power
 fixed point, the payload knapsack or the concentration sweep. The expensive
