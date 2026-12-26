@@ -19,21 +19,18 @@ economicspace's `verify_docs.py` (WORKSHEET_READS and RUNS_READS).
 
 import dataclasses
 import inspect
+import os
 import re
 
 import pytest
 
 import spacemission
 import spacemission.calc as calc
-from spacemission import _runtime
+from spacemission import _runtime, dials, ready, trajectory
 
 ECONOMICSPACE = (
     "A_MARS_AU", "CONFIG", "CalcConfig", "DELIVERY_ARCHITECTURES", "MARKET_MODELS",
-    "MEASURED_CELL_CALC", "MEASURED_CELL_ROWS", "MEASURED_CELL_SECONDS",
-    "MEASURED_DEST_CALC", "MEASURED_DEST_SECONDS",
-    "beneficiation_cost_ratio", "build_profitability_catalog",
-    "dest_cost_span", "expected_cell_seconds", "measured_cell_provenance",
-    "preview", "programme_search_cost_ratio", "stamp_check",
+    "build_profitability_catalog", "preview", "stamp_check",
 )
 
 SPACESHEET = (
@@ -42,7 +39,19 @@ SPACESHEET = (
     "_EXACT_REPAIRS", "_G_SI", "_INSEPARABLE", "_LAST_AIM",
     "_LOAD_RESIZE_TRIES", "_PHASE_MARKET_ALIAS", "_RESIDUAL_PHASE",
     "_fleet_refinement_cached", "_load_csv", "_market_mode", "_ops_value",
-    "_programme_ladder_cached", "window_phasing_au",
+    "_programme_ladder_cached", "window_phasing_au", "G0_M_S2",
+)
+
+# The orbital constants its page cites by the line they are assigned on, in
+# `spacemission.trajectory` since 0.2.0 (MODEL_CONSTANTS there).
+SPACESHEET_ORBITS = (
+    "A_MARS_AU", "DV_AEROBRAKE_TRIM_KM_S", "DV_LEO_DEORBIT_KM_S",
+    "DV_MARS_POWERED_DESCENT_KM_S", "DV_MARS_RETROPROP_KM_S",
+    "DV_NRHO_INSERTION_KM_S", "DV_NRHO_TO_LUNAR_SURFACE_KM_S",
+    "MU_EARTH_KM3_S2", "MU_MARS_KM3_S2", "R_GEO_KM", "R_LEO_KM",
+    "R_MARS_1SOL_APOAPSIS_KM", "R_MARS_1SOL_PERIAPSIS_KM", "R_MARS_PARK_KM",
+    "R_MOON_ORBIT_KM", "V_EARTH_KM_S", "_A_GEO_AEROCAPTURE_KM",
+    "_COS_ECLIPTIC_TILT", "_R_ENTRY_INTERFACE_KM",
 )
 
 SPACERUNS = ("_ES_CORE", "_ES_LADDER", "_ES_LOOP", "_NATIVE_FRAME",
@@ -64,16 +73,22 @@ SETTINGS = (
     "transportation_subdir", "use_beneficiation", "use_isru_return_propellant",
 )
 
-# What economicspace's adapter, its tests and its pin check use of
+# What economicspace's dashboard draws its Stage 4 page from, what its launcher
+# asks before a run, and what its adapter, its tests and its pin check use of
 # `spacemission._runtime`.
+DIALS = ("BOUNDS", "CHOICES", "GROUPS", "PATHS")
+READY = ("inputs", "mismatch", "priced_for", "unusable")
 RUNTIME = ("DEFAULT_OUTPUT_DIR", "SPACEVALUE_TAG", "application_commit", "owner", "register")
 
 
 @pytest.mark.parametrize("reader, module, names", [
     ("economicspace", calc, ECONOMICSPACE),
     ("spacesheet", calc, SPACESHEET),
+    ("spacesheet", trajectory, SPACESHEET_ORBITS),
     ("spaceruns", calc, SPACERUNS),
     ("economicspace's adapter", _runtime, RUNTIME),
+    ("economicspace's dashboard", dials, DIALS),
+    ("economicspace's launcher", ready, READY),
 ])
 def test_every_name_a_reader_uses_still_exists(reader, module, names):
     missing = [name for name in names if not hasattr(module, name)]
@@ -86,7 +101,12 @@ def test_every_setting_they_name_still_exists():
 
 
 def test_the_stamp_is_a_literal_in_the_source():
-    """spaceruns compares a cell's stamp with the source without importing it."""
+    """spaceruns compares a cell's stamp with the source without importing it.
+
+    It opens `settings.py` beside `__init__.py`, where the settings are since
+    0.2.0; economicspace's dashboard and spacesheet open it for the comments.
+    """
+    assert os.path.basename(inspect.getsourcefile(calc.CalcConfig)) == "settings.py"
     found = re.findall(r'^    pipeline_version: str = "([\d.]+)"$',
                        inspect.getsource(calc.CalcConfig), re.M)
     assert found == [calc.CalcConfig.pipeline_version]

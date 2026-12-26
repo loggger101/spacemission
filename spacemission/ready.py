@@ -1,0 +1,215 @@
+# -*- coding: utf-8 -*-
+"""What Stage 4 reads, and whether a run on it can mean anything.
+
+    unusable(config)   the tables a run would stop on: refuse it
+    mismatch(config)   prices for another destination: refuse it
+    gaps(config)       what an older table lacks: say so, and go on
+    record(config)     which tables a result was made from, for its manifest
+
+The one place that answers these.  `stage4.py`, economicspace's launcher and
+the model itself all ask here.  Standard library only, and nothing imports the
+model, so a launcher can ask before it loads either.  `config` is anything with
+CalcConfig's names.
+"""
+import csv
+import glob
+import hashlib
+import json
+import os
+
+# Every column the model names, by the setting that names the file.
+# `tests/test_ready.py` holds this to the source, against the columns the
+# tables have (tests/table_columns.json); `verify.py` holds those to the tables.
+READS = {
+    "asteroid_catalog_file": """
+        designation name is_neo spectral_type diameter_km rotation_period_h
+        eccentricity semi_major_axis_au inclination_deg estimated_mass_kg
+        density_gcm3 comp_group comp_minerals comp_metal_fraction
+        comp_silicate_fraction comp_carbon_fraction comp_ice_fraction comp_phases
+        comp_phases_detailed comp_pgm_enrichment catalog_date pipeline_version
+        """.split(),
+    "mineral_catalog_file": """
+        name density_gcm3 yields_json price_usd_per_kg refining_kwh_per_kg
+        price_before_processing_usd_per_kg value_route annual_market_kg market_id
+        catalog_date pipeline_version delivery_destination
+        """.split(),
+    "launch_vehicles_file": """
+        name operator status payload_leo_kg fairing_volume_m3 list_price_usd
+        usd_per_kg_to_leo origin max_accel_g tanker_flights_for_escape country
+        catalog_date pipeline_version
+        """.split(),
+    "propellants_file": """
+        name status restartable propellantless storage_class tank_kg_per_L
+        isru_feed_kg_per_kg isru_feed_material dv_penalty_factor
+        boiloff_pct_per_day isp_vac_s density_kg_per_L thruster_kg_per_n
+        thruster_efficiency thrust_scaling isru_processing_wh_per_kg
+        cost_usd_per_kg catalog_date pipeline_version
+        """.split(),
+    "delta_v_segments_file": ["catalog_date", "pipeline_version"],
+    "operational_costs_file": ["category", "value", "catalog_date", "pipeline_version"],
+}
+
+# What a run becomes without a column, where that is known.  A flattering
+# answer in each case, and until calc 1.11.0 a silent one.
+WITHOUT = {
+    "propellants_file": {
+        "tank_kg_per_L": "propellant tankage reverts to ZERO MASS - every tank flies free",
+        "status": "the maturity gate cannot fire; development and concept rows may enter the search",
+        "restartable": "solid motors are not excluded, and a solid cannot fire a return burn",
+        "propellantless": "sails are not excluded and report an unbounded payload",
+        "thruster_kg_per_n": "the electric stage is sized on POWER alone - micronewton devices "
+                             "(PPT, electrospray, FEEP) fly as multi-tonne cargo tugs",
+        "thruster_efficiency": "every electric thruster reverts to one shared 60% efficiency; "
+                               "a PPT is really ~8% and needs ~9x the array",
+        "isru_processing_wh_per_kg": "ISRU hydrolox is electrolysed and liquefied for FREE - "
+                                     "no energy, no array, no plant",
+    },
+    "launch_vehicles_file": {
+        "tanker_flights_for_escape": "orbital refuelling is not charged; a refuelled escape "
+                                     "payload is priced at one launch",
+        "origin": "non-Earth launch systems are not excluded, and their payload columns are "
+                  "annual throughput",
+    },
+}
+UNKNOWN = "the model reads it, and nothing else says it is missing"
+
+# The operational costs are one figure a ROW, so a figure an older table lacks
+# is a missing row.  `_ops_value` has a default for each, silent and
+# flattering; these are the ones whose default takes a term out of the model
+# rather than nudging a price (v1.14.0).
+ROWS = {
+    "Eclipse / night-side dark fraction":
+        "the processing plant is sized on a continuous draw - the sun never sets on the rig",
+    "Energy storage usable specific energy":
+        "night-side energy storage has no specific energy and is not massed",
+    "Power-system row baseline dark period":
+        "the LEO-eclipse battery inside the 60 W/kg row is charged twice",
+    "Volatile cargo containment":
+        "water cargo flies with no sealed hold - it is sold at the depot and never kept cold",
+    "RTG specific power":
+        "the radioisotope branch is unreachable; every distant body flies a 1/r^2-starved array",
+    "Power processing unit specific mass":
+        "the PPU reverts to the lumped 8 kg/kW thruster+PPU figure",
+    "Mining rig maximum trips":
+        "the rig wears out on a calendar alone - 12 consecutive campaigns at a short stay, "
+        "so the fleet never has to grow and programme scale is bounded by nothing",
+    "ISRU propellant plant throughput":
+        "the electrolysis and liquefaction plant is sized at a guessed 7.28 kg/yr per kg "
+        "instead of Module 3's figure",
+}
+
+
+def inputs(config):
+    """[(the setting, the file's path, the stage that writes it)], every table the model reads."""
+    tables = os.path.join(config.input_dir, config.transportation_subdir)
+    return ([("asteroid_catalog_file", os.path.join(config.input_dir, config.asteroid_catalog_file), 1),
+             ("mineral_catalog_file", os.path.join(config.input_dir, config.mineral_catalog_file), 2)]
+            + [(field, os.path.join(tables, getattr(config, field)), 3) for field in (
+                "launch_vehicles_file", "propellants_file", "delta_v_segments_file",
+                "operational_costs_file")])
+
+
+def _rows(path):
+    """A table's rows as dicts, one at a time; utf-8-sig, because pandas drops a BOM too."""
+    with open(path, encoding="utf-8-sig", newline="") as fh:
+        yield from csv.DictReader(fh)
+
+
+def _columns(path):
+    """The names in a table's first line."""
+    with open(path, encoding="utf-8-sig", newline="") as fh:
+        return next(csv.reader(fh), [])
+
+
+def unusable(config, stages=()):
+    """[(path, stage, why)] for each table no run can start on.
+
+    `stages` are the ones about to run first: a table one of them writes is
+    not looked for.
+    """
+    out = []
+    for _field, path, stage in inputs(config):
+        if stage in stages:
+            continue
+        try:
+            if next(_rows(path), None) is None:
+                out.append((path, stage, "has no rows"))
+        except FileNotFoundError:
+            out.append((path, stage, "is not there"))
+        except (OSError, UnicodeDecodeError, csv.Error) as exc:
+            out.append((path, stage, "cannot be read (%s)" % exc))
+    return out
+
+
+def priced_for(config):
+    """The destination the price table is for, or None where it does not say
+    (before mineral_value 1.3.0): the model warns of that one and goes on."""
+    path = os.path.join(config.input_dir, config.mineral_catalog_file)
+    row = next(_rows(path), None) or {}
+    return (row.get("delivery_destination") or "").strip().lower() or None
+
+
+def mismatch(config):
+    """The destination the prices are for, where a run would fly to another."""
+    stamped = priced_for(config)
+    flown = str(config.delivery_destination).strip().lower()
+    return stamped if stamped and stamped != flown else None
+
+
+def gaps(config):
+    """[(file, what it lacks, what that does)], a row as `[its category]`.
+
+    Reading an older table is deliberate, so this refuses nothing; but the code
+    that reads one tolerates what is missing, and a run that flies every tank
+    for free looks like a result.
+    """
+    out = []
+    for field, path, _stage in inputs(config):
+        name, have = os.path.basename(path), set(_columns(path))
+        out += [(name, column, WITHOUT.get(field, {}).get(column, UNKNOWN))
+                for column in READS[field] if column not in have]
+        if field == "operational_costs_file" and "category" in have:
+            rows = {row["category"] for row in _rows(path)}
+            out += [(name, "[%s]" % row, does) for row, does in ROWS.items() if row not in rows]
+    return out
+
+
+def _release(path, size, digest):
+    """The release a manifest beside a table says it is, or None.
+
+    The manifest must describe this file: by its sha256, or by its size alone
+    where the table is too large to hash for this (`digest` None).
+    """
+    for manifest in sorted(glob.glob(os.path.join(glob.escape(os.path.dirname(path)),
+                                                  "*manifest.json"))):
+        try:
+            with open(manifest, encoding="utf-8") as fh:
+                said = json.load(fh)
+            entry = (said.get("catalog_csv") or (said.get("files") or {}).get(
+                os.path.basename(path)) or said)
+            same = entry.get("sha256") == digest if digest else entry.get("bytes") == size
+        except (OSError, ValueError, AttributeError):
+            continue                    # not one of ours, or half written
+        if same and said.get("release_tag"):
+            return said["release_tag"]
+    return None
+
+
+def record(config):
+    """{file: its stamps, size, sha256 and release}, for a result's manifest.
+
+    Rows carry the model's stamp and the day of the run, and neither says which
+    prices or which catalog were read.  The catalog is not hashed: it is 2.5 GB,
+    and its release is named by size.
+    """
+    out = {}
+    for field, path, _stage in inputs(config):
+        first, size, digest = next(_rows(path), None) or {}, os.path.getsize(path), None
+        if field != "asteroid_catalog_file":
+            with open(path, "rb") as fh:
+                digest = hashlib.sha256(fh.read()).hexdigest()
+        said = {"pipeline_version": first.get("pipeline_version"),
+                "catalog_date": first.get("catalog_date"), "bytes": size,
+                "sha256": digest, "release": _release(path, size, digest)}
+        out[os.path.basename(path)] = {k: v for k, v in said.items() if v is not None}
+    return out

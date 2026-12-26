@@ -1,0 +1,73 @@
+# -*- coding: utf-8 -*-
+"""Every warning the model prints is kept with its result."""
+import ast
+import json
+
+import pandas as pd
+
+from spacemission import calc
+
+# These stop the run, and a run that stops writes no result to say it beside.
+STOPS = {"phase_price_check", "build_profitability_catalog"}
+
+
+def bare(source):
+    """[(function, first words)] of every WARN or FAIL printed without `_warn`."""
+    found = []
+    for function in ast.walk(ast.parse(source)):
+        if not isinstance(function, ast.FunctionDef):
+            continue
+        for call in ast.walk(function):
+            if isinstance(call, ast.Call) and getattr(call.func, "id", "") == "print":
+                text = "".join(part.value for argument in call.args
+                               for part in ast.walk(argument)
+                               if isinstance(part, ast.Constant) and isinstance(part.value, str))
+                if text.split()[:1] in (["WARN"], ["FAIL"]):
+                    found.append((function.name, text.split()[0]))
+    return found
+
+
+def test_no_warning_is_printed_and_forgotten():
+    with open(calc.__file__, encoding="utf-8") as fh:
+        found = bare(fh.read())
+    assert {name for name, _word in found} == STOPS
+    assert {word for _name, word in found} == {"FAIL"}
+
+
+def test_a_forgotten_one_is_found():
+    """The search above, given one of each shape the model has."""
+    assert bare("def f():\n    print(f'\\n     WARN  {n} rows')") == [("f", "WARN")]
+    assert bare("def f():\n    print( '     FAIL   x '\n 'y')") == [("f", "FAIL")]
+    assert bare("def f():\n    print('     OK  no WARN here')") == []
+
+
+def test_a_warning_is_printed_as_written_and_kept_on_one_line(capsys, monkeypatch):
+    monkeypatch.setattr(calc, "_WARNINGS", [])
+    calc._warn("a_code", "\n     WARN  two things:", "          * one", "          * two")
+    assert capsys.readouterr().out == "\n     WARN  two things:\n          * one\n          * two\n"
+    assert calc._WARNINGS == [{"code": "a_code", "text": "two things: * one * two"}]
+
+
+def test_the_manifest_carries_them_and_the_tables(tmp_path, monkeypatch):
+    monkeypatch.setattr(calc, "_WARNINGS", [{"code": "a_code", "text": "said"}])
+    path = tmp_path / "profitability_catalog.csv"
+    path.write_text("pipeline_version,catalog_date\n1,2\n")
+    frame = pd.DataFrame({"pipeline_version": ["1"], "catalog_date": ["2"]})
+    calc.write_result_manifest(str(path), frame, {"a.csv": {"bytes": 3}})
+    said = json.loads((tmp_path / "profitability_catalog.manifest.json").read_text())
+    assert said["warnings"] == [{"code": "a_code", "text": "said"}]
+    assert said["inputs"] == {"a.csv": {"bytes": 3}}
+    assert said["file"]["rows"] == 1
+
+
+def test_the_manifest_is_written_after_the_last_warning():
+    """It would miss the ones about the finished table, which are most of them."""
+    with open(calc.__file__, encoding="utf-8") as fh:
+        tree = ast.parse(fh.read())
+    build = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)
+                 and node.name == "build_profitability_catalog")
+    lines = {name: [call.lineno for call in ast.walk(build) if isinstance(call, ast.Call)
+                    and getattr(call.func, "id", "") == name]
+             for name in ("_warn", "write_result_manifest", "_evaluate_in_parallel")}
+    (written,) = lines["write_result_manifest"]
+    assert written > max(lines["_warn"] + lines["_evaluate_in_parallel"])

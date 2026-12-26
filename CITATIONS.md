@@ -4,7 +4,7 @@ The published works behind the model's own constants, comments and named
 assumptions.
 
 **This file is the authority for references, not for values.** A value is
-stated once, on the line that carries it in `spacemission/calc.py`, and the
+stated once, on the line that carries it in `spacemission/`, and the
 comment beside it says what the work gives. What lives here is the reference.
 
 What the model reads is cited where it is made, and a result published from it
@@ -177,4 +177,5 @@ There is no published paper. The code is MIT ([`LICENSE`](LICENSE)). The
 identifiers that make a result reproducible are the `pipeline_version` and
 `catalog_date` stamped into every row and the commits in the
 `profitability_catalog.manifest.json` written beside it: the engine's, and that
-of the application that ran it.
+of the application that ran it. The same file names the price and catalog
+releases that were read.

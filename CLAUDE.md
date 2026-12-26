@@ -85,11 +85,8 @@ Current: calc `1.50.1`, spacemission `0.1.2` (checked by `check_docs.py`).
   commit) and `SPACEVALUE_TAG` in `_runtime.py`. `check_docs.py` holds them
   together, and economicspace's check 7 holds this one to its own. A repin can
   move numbers: verify it like any other change.
-- Measured runtimes live in `MEASURED_CELL_SECONDS` and
-  `MEASURED_DEST_SECONDS` in calc.py. `check_docs.py` holds each to the log of
-  the run that took it, copied from spaceruns into `runtimes/` and named in
-  `RUNTIME_LOGS`; economicspace's check 9 holds its README and launchers to the
-  constants. A re-measurement is a release here first.
+- Measured runtimes are economicspace's (`run_times.py`, held to the log of the
+  run that took them by its check 9). Nothing here prints one.
 
 ## The Rust engine
 
@@ -142,9 +139,10 @@ Traps in that table:
 
 - **`delivery_destination` must be the one the prices are for.** `CONFIG`
   defaults to `earth_surface` while the tables on disk are usually `cislunar`,
-  and `destination_check()` only prints `MISMATCH` to stdout. `stage4.py` and
-  economicspace's `preflight()` refuse a mismatch; any other entry point must
-  set the destination explicitly and keep `MISMATCH` in its output filter. The
+  and `destination_check()` only warns. `stage4.py` and economicspace's
+  `preflight()` refuse a mismatch (`ready.mismatch`); any other entry point
+  must ask that too, or set the destination explicitly and look for
+  `destination_mismatch` in the result's manifest. The
   prices **and** the routed market ceilings are per destination, and the wrong
   table raises nothing. How to read a row of it is in economicspace's
   CLAUDE.md, "Reading a Stage 2 row".
@@ -229,12 +227,7 @@ Traps in that table:
   per-release ratios; a contiguous slice is worse than a stride sample; timing
   two builds in separate sessions measures the session (interleave them in one
   process). A wall clock, ratio or count is true only of the release and
-  catalog it names. Runtime constants live in `MEASURED_CELL_SECONDS` (the
-  cislunar cells at the current release: levels for banners) and
-  `MEASURED_DEST_SECONDS` (every destination at one release,
-  `MEASURED_DEST_CALC`: the only source for a cross-destination ratio). Their
-  cislunar rows are two authorities that agree only while one campaign measured
-  both; never derive one from the other. Every printed ratio derives from them.
+  catalog it names.
 - **A diagnostic inherits the shape of the term it watched.** When a term
   changes, check the diagnostics still **vary**: `saturation_multiplier` is
   identically 1.0 under `capacity_cap`, `unsold_payload_kg` reads 0 since calc
@@ -404,6 +397,13 @@ there first. `rust.yml` runs the check on Linux.
 - `destination_check`, `stamp_check` and `schema_check` are diagnostics: they
   name the stale file and the behaviour it reverts. Do not weaken them into
   generic warnings. Read Stage 4's loader row counts after a Stage 3 change.
+- **A warning is said through `_warn(code, ...)`**, which prints it and keeps it
+  for the result's manifest; `tests/test_warnings.py` finds one that is only
+  printed. The manifest is written after the last of them.
+- **A column the model starts to read goes in `ready.READS`**, or an older
+  table without it moves the answer in silence. `tests/test_ready.py` holds the
+  list to the source against `tests/table_columns.json`, and `verify.py` holds
+  that file to the tables.
 
 ## Correctness invariants
 
@@ -430,7 +430,7 @@ economicspace's CLAUDE.md has the whole list, across four repositories; the part
 here is a `DELIVERY_ARCHITECTURES` row (with `window_phasing_au`), the return
 legs in the per-asteroid Delta-v table, the capture Delta-v, and the column in
 MODEL.md's "What it costs to get there". `checks/bound_destinations.py` then runs at the
-new one, and `MEASURED_DEST_SECONDS` gets no row until a cell is measured.
+new one.
 
 ## Settings, documents and printed text
 

@@ -14,6 +14,8 @@ once instead of rebuilt from memory each time:
     7. market ceilings a capacity ceiling may only ever cost you, never pay
     8. bounds          the combo bound holds on every solve and rung, and the
                        rung ceiling on every market-capped sale
+    9. columns         tests/table_columns.json is the columns these tables
+                       have; tests/test_ready.py holds what the model reads to it
 
 Typical use.  The ORDER matters: the baseline must be captured before the first
 edit, exactly as every release note in versions.md says it was.
@@ -24,12 +26,12 @@ edit, exactly as every release note in versions.md says it was.
 
 Other entry points:
 
-    py verify.py check --skip prune parallel  # ~5 min: 1, 4, 5, 7 and 8
+    py verify.py check --skip prune parallel  # ~5 min: 1, 4, 5, 7, 8 and 9
     py verify.py check --cells raw benef      # a subset
-    py verify.py invariants                   # 4, 5, 7, 8 only; needs no baseline
+    py verify.py invariants                   # 4, 5, 7, 8, 9 only; needs no baseline
     py verify.py baseline --tag 1.17.6        # keep several around
 
-SCOPE.  Checks 1 to 5, 7 and 8 cover the model; 6 is a number kept free, so
+SCOPE.  Checks 1 to 5 and 7 to 9 cover the model; 6 is a number kept free, so
 that the release notes that quote the others still mean them.  The tables it
 reads are economicspace's Stages 1 to 3 (`inputs_dir` below says where they
 are looked for); nothing here runs a stage or writes into that folder.
@@ -222,9 +224,8 @@ def load_model():
 # -----------------------------------------------------------------------------
 # The four cells every release in versions.md is verified on, at the caps it uses.
 # Beneficiated cells run at 150 rows because they are 6.4x raw at N = 1 and 8.1x
-# with the search on (calc v1.22.0; the ratios are
-# calc.MEASURED_CELL_SECONDS'; this comment is the only place verify.py
-# restates them); raw at 400.
+# with the search on (calc v1.22.0; the current cells are in economicspace's
+# run_times.py); raw at 400.
 CELLS: Dict[str, Dict[str, Any]] = {
     "raw":          dict(use_beneficiation=False, optimise_programme_scale=False,
                          eval_row_cap=400),
@@ -1042,6 +1043,27 @@ def check_parallel(m, names: List[str], workers: int = 8) -> bool:
 MODEL_PATHS = ("spacemission",)
 
 
+def check_columns(m) -> bool:
+    """The columns the tests hold `ready.READS` against are the ones on disk.
+
+    The tests have no tables, so they read a list of columns, and a column a
+    table has gained is one they cannot see the model start to read.
+    """
+    from spacemission import ready
+    with open(os.path.join(REPO, "tests", "table_columns.json"), encoding="utf-8") as f:
+        listed = {field: names.split() for field, names in json.load(f).items()}
+    ok = True
+    for field, path, _stage in ready.inputs(m.CONFIG):
+        have = ready._columns(path)
+        same = listed.get(field) == have
+        ok &= same
+        print("   %-6s %-26s %3d columns%s" % (
+            "OK" if same else "FAIL", os.path.basename(path), len(have),
+            "" if same else "; tests/table_columns.json has other ones: %s" % ", ".join(
+                sorted(set(have) ^ set(listed.get(field, []))) or ["the same, in another order"])))
+    return ok
+
+
 def _provenance() -> Dict[str, Any]:
     """What tree this baseline was taken on, recorded at capture time.
 
@@ -1290,6 +1312,8 @@ def cmd_check(args) -> int:
     ok &= check_market_cap(m)
     print("\n8. BOUNDS (combo calc v1.41.0, rung calc v1.42.0)")
     ok &= check_bound(m, args.cells)
+    print("\n9. COLUMNS")
+    ok &= check_columns(m)
 
     if unchecked:
         print("\n*** NOT VERIFIED: check 1 compared nothing for %s."
@@ -1321,7 +1345,7 @@ def cmd_check(args) -> int:
 
 
 def cmd_invariants(args) -> int:
-    """Checks 4, 5, 7 and 8 -- no baseline needed, so this runs on any tree."""
+    """Checks 4, 5 and 7 to 9 -- no baseline needed, so this runs on any tree."""
     m = load_model()
     frames = {name: run_cell(m, name) for name in args.cells}
     print("\n4. MASS LEDGER")
@@ -1332,6 +1356,8 @@ def cmd_invariants(args) -> int:
     ok &= check_market_cap(m)
     print("\n8. BOUNDS (combo calc v1.41.0, rung calc v1.42.0)")
     ok &= check_bound(m, args.cells)
+    print("\n9. COLUMNS")
+    ok &= check_columns(m)
     print("\n" + ("OK" if ok else "*** FAILURES ABOVE ***"))
     return 0 if ok else 1
 

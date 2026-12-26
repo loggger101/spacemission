@@ -89,13 +89,17 @@ import os
 import struct
 import sys
 import warnings
-from dataclasses import dataclass
 from datetime import datetime
-from typing import (Any, Callable, Dict, Iterator, List, Mapping, NamedTuple, Optional,
+from typing import (Any, Callable, Dict, List, Mapping, NamedTuple, Optional,
                     Tuple, Union)
 
 import numpy as np
 import pandas as pd
+
+from . import ready, trajectory
+from .settings import CalcConfig
+from .trajectory import (A_MARS_AU, asteroid_transfer_options_km_s,
+                         earth_entry_speed_km_s)
 
 # A row of one of the upstream catalogs.  The hot path converts these to plain
 # dicts (see _row_to_dict); everything that reads one uses only `.get(key)` and
@@ -113,1505 +117,6 @@ pd.set_option("display.float_format", "{:.4g}".format)
 G0_M_S2 = 9.806_65    # standard gravity (matches Module 3)
 
 
-# ═════════════════════════════════════════════════════════════════════════════
-# ║                                                                           ║
-# ║   ★  USER SETTINGS, EDIT THESE TO TUNE THE PIPELINE  ★                  ║
-# ║                                                                           ║
-# ═════════════════════════════════════════════════════════════════════════════
-@dataclass
-class CalcConfig:
-    """User-editable configuration for the profitability calculator."""
-
-    # ─── INPUTS  (where Modules 1-3 wrote their catalogs) ────────────────────
-    input_dir:                str = _runtime.DEFAULT_OUTPUT_DIR
-    asteroid_catalog_file:    str = "asteroid_catalog.csv"
-    mineral_catalog_file:     str = "mineral_value_catalog.csv"
-    transportation_subdir:    str = "transportation"
-    # Inside transportation_subdir:
-    launch_vehicles_file:     str = "launch_vehicles.csv"
-    propellants_file:         str = "propellants.csv"
-    delta_v_segments_file:    str = "delta_v_segments.csv"
-    operational_costs_file:   str = "operational_costs.csv"
-
-    # ─── OUTPUT ──────────────────────────────────────────────────────────────
-    output_dir:               str = _runtime.DEFAULT_OUTPUT_DIR
-    output_filename:          str = "profitability_catalog.csv"
-
-    # ─── MISSION HARDWARE (kg) ───────────────────────────────────────────────
-    # `m_hardware`     - mining rig + comms + structure that stays at asteroid
-    # `m_dry_return`   - return vehicle dry mass (TPS frame + chute + structure,
-    #                    NOT the ablative TPS itself which scales with payload)
-    # 2,000 kg is an engineering scenario with no published mass budget behind
-    # it.  For scale, NASA's RASSOR 2.0 lunar excavator is 66 kg and digs at
-    # least 2.7 t of regolith a day (Mueller et al., NTRS 20210011366), a
-    # surface robot with no anchoring or mission systems (GR rc-370).
-    mining_hardware_kg:        float = 2_000
-
-    # A FLOOR, not the whole return dry mass: `return_structure_frac_of_payload`
-    # adds 15% of the haul on top of it.  Flat 500 kg gave 250:1
-    # payload-to-structure against ~1.2:1 to 1.4:1 for Cygnus's cargo module
-    # alone (GR rc-423), and nothing else bounded returned mass.  The floor is an
-    # engineering scenario.  OSIRIS-REx, a whole sample-return spacecraft, was
-    # ~880 kg dry (Bierhaus et al. 2018, Space Sci. Rev. 214:107): a different
-    # scope, not a lower bound (GR rc-376).
-    return_vehicle_dry_kg:     float = 500
-
-    # ─── RETURN VEHICLE SCALES WITH ITS CARGO  (v1.10.0) ─────────────────────
-    # `return_vehicle_dry_kg` was the WHOLE dry mass of the return vehicle, a
-    # flat 500 kg however much it carried.  Since the payload is solved for
-    # rather than specified, that let the cascade load 125 tonnes of ore into a
-    # 500 kg can, a payload-to-structure ratio of 250:1, where a real cargo
-    # module runs nearer 1:1.  Nothing caught it because the only
-    # other check on returned mass was the launch vehicle's fairing VOLUME,
-    # which a dense metal payload never fills.
-    #
-    # So the 500 kg becomes a floor, the irreducible avionics, comms, beacon
-    # and separation hardware, and a structural fraction of the payload is
-    # added on top: tankage, primary structure, cargo restraint, the parachute
-    # or the berthing mechanism.  0.15 is deliberately at the light end of the
-    # real range because the ablative TPS is already carried separately by
-    # `heat_shield_frac_of_payload`, and because a purpose-built ore carrier
-    # should beat a crew-rated capsule.  Heritage for the range: NASA OIG puts
-    # Cygnus's upmass at 3,754 kg a mission and Dream Chaser's at 5,500, with
-    # Dragon 2 returning 2,507 kg and disposing of 800 kg in its trunk
-    # (IG-18-016, p18).  Orbital's own figures give Cygnus's cargo module
-    # (PCM) alone 1,677 kg dry for 2,000 kg of payload (standard) and 1,995
-    # kg for 2,700 kg (enhanced), structure 0.84 and 0.74 of payload
-    # (Culbertson, Commercial Cargo Operations for the ISS, slide 4; GR
-    # rc-423).  They give no whole-vehicle dry mass, so the unsourced
-    # ~1,500 kg and 0.40 once quoted here are gone, and 0.15 stays an
-    # engineering estimate for a light, unpressurised ore carrier with no
-    # like-for-like benchmark.  OSIRIS-REx's SRC is far worse again at
-    # sample scale.  Launch-vehicle STAGES, a different ratio (structure over
-    # stage), run 0.038-0.45 historically (Motiwala, Mathias & Mattenberger
-    # 2014, NTRS 20150000182).
-    #
-    # The most sensitive of the unsourced inputs: at Cygnus's 0.74 to 0.84 the
-    # best mission costs 2.2 to 4.1 times as much for what it earns, by
-    # destination (MODEL.md, "Three values kept far from the nearest published
-    # figure").
-    #
-    # Set to 0.0 to restore the pre-v1.10.0 fixed-mass behaviour.  Note that
-    # doing so also restores an unbounded payload when ISRU is on and the
-    # return is propulsive: with no payload-scaling term anywhere in the
-    # cascade, nothing but the volume cap limits the haul.
-    return_structure_frac_of_payload: float = 0.15
-
-    # ─── MINING MODEL ────────────────────────────────────────────────────────
-    # The share of a body one mission may remove.  1.0 means the whole thing
-    # is on the table; the mission is then bounded by what the rig can dig in
-    # the time (`mining_rate_kg_per_day_per_kg_rig` x
-    # `max_mining_duration_yr`), by the return capsule's volume cap, and by
-    # the rocket equation, which is where the real limits live.
-    #
-    # v1.23.0 raised this from 0.05.  The 5% was a stated conservatism about a
-    # first mission to a large body and was never derived from anything; what
-    # it did on a real population was act as an accidental PAYLOAD SIZING
-    # LEVER, because the haul is DERIVED from whichever constraint binds
-    # rather than searched.  On the 400-row raw cislunar cell it bound on 3 of
-    # 155 bodies, and on the cell winner (2017 KJ5) it clamped the haul to
-    # 117,406 kg, which prices better than the 97,875 kg the mass budget
-    # chooses unclamped -- so the cap was improving the headline by forcing a
-    # smaller mission, for no physical reason.  Swept on that body: 27.39x at
-    # 0.01, 16.10x at 0.02, 9.75x at 0.05, then a flat 10.25x from 0.08 up,
-    # the plateau being where the cap stops binding at all.
-    #
-    # Set it below 1.0 to restore a depletion limit.  A value low enough to
-    # bind is a value that SIZES the mission, which is the thing this default
-    # stops it doing silently.
-    #
-    # 1.0 is a no-depletion CEILING for the mission model, not a claim about
-    # recoverable reserves: total body mass is not a reserve, and no study
-    # gives a one-mission extraction fraction (USGS OFR 2017-1041 adapts
-    # resource-assessment methods to asteroids and calls itself a
-    # feasibility study; GR rc-491).  `model_body_resource_budget` bounds
-    # the eligible resource mass separately.
-    max_mining_fraction:       float = 1.0
-
-    # ─── MINING THROUGHPUT  (v1.4.0) ─────────────────────────────────────────
-    # Before v1.4.0 the rig could extract any mass instantly: mission duration
-    # came only from Δv plus a flat 0.5 yr of station-keeping, whether the
-    # mission returned 33 kg or 50 tonnes.  Nothing anywhere connected how
-    # much you mined to how long it took.
-    #
-    # `mining_rate_kg_per_day_per_kg_rig` scales extraction with the rig you
-    # actually brought.  0.10 means a 2,000 kg rig moves 200 kg/day of
-    # regolith.  There is no flight heritage for sustained asteroid mining, so
-    # this is an engineering assumption, not a measurement; it sits here as a
-    # single obvious dial rather than being buried as an implicit infinity.
-    # For scale, OSIRIS-REx's TAGSAM collected ~122 g in a touch-and-go; a
-    # continuous rig is a different machine entirely.  Plant-scale figures,
-    # none of which pins the dial: a NIAC thermal-mining design makes 42.0 kg
-    # of propellant a year per kg of plant (0.115 kg/day/kg) against 2.3
-    # (0.0063) for NASA Langley's excavation-based lunar plant (Sowers 2020,
-    # NIAC Phase I report, p88); NASA's IPEx is a 30 kg-class excavator built
-    # to move 10,000 kg of regolith (Schuler et al. 2022); a 4.8 kg bucket-drum
-    # tool dug 172-778 kg/h in sandbox tests (Giel et al. 2025, arXiv
-    # 2511.00492).  They count product, or a tool rather than a whole rig, so
-    # they bracket the order of magnitude rather than set it.  The highest
-    # whole-system figure is RASSOR 2.0: a 66 kg lunar excavator designed for
-    # at least 2.7 t a day, 40.9 kg/day/kg and ~409x this dial (Mueller et al.,
-    # NTRS 20210011366), in loose regolith at lunar gravity, a design rather
-    # than a flown rate.  0.10 stays under review (GR rc-309).
-    mining_rate_kg_per_day_per_kg_rig: float = 0.10
-    # Hard ceiling on time spent at the asteroid.  Binds the payload: you can
-    # only return what you can dig in this long.  Also keeps ops cost and WACC
-    # from compounding over an implausible stay.  An engineering scenario:
-    # NASA's Robotic Asteroid Prospector asks for a spacecraft good for 1-5
-    # year WHOLE missions (Cohen et al. 2013, NIAC Phase I, p. 65), and states
-    # no stay (GR rc-371).
-    max_mining_duration_yr:            float = 3.0
-    # Floor on time at the asteroid regardless of how little is mined:
-    # approach, characterisation, proximity ops, departure phasing.  An
-    # engineering floor, not a measured minimum: OSIRIS-REx's proximity
-    # operations at Bennu ran Dec 2018 to May 2021, over 2 years, for a sample
-    # (Antreasian et al., NTRS 20210025471) (GR rc-372).
-    station_keeping_floor_yr:          float = 0.25
-
-    # ─── BENEFICIATION  (v1.5.0) ─────────────────────────────────────────────
-    # Terrestrial mines do not ship ore, they ship CONCENTRATE.  Without this
-    # the pipeline flies home run-of-mine regolith at bulk grade, which throws
-    # away the only lever that does not require a bigger rocket: the rig can
-    # dig far more than the rocket can carry (219,150 kg against ~3,300 kg on
-    # a default run), and all of that surplus capacity was modelled as idle.
-    #
-    # With beneficiation on, the rig processes everything it can dig inside
-    # `max_mining_duration_yr`, rejects the gangue, and loads only concentrate.
-    # Value is then bounded from both sides, which is what keeps it honest:
-    #   • by CONTENT   - you cannot recover more than what you processed,
-    #                    times the recovery efficiency
-    #   • by PURITY    - you cannot make a concentrate richer than the best
-    #                    single phase actually present in the body
-    #
-    # Concentration is not free.  It costs energy (see the two Module 3 energy
-    # rows), the energy costs a power plant, the power plant costs mass, and
-    # the mass comes straight out of the payload budget through the same
-    # rocket equation.  Module 4 solves that feedback rather than ignoring it.
-    #
-    # ⚠️  DEFAULT TRUE as of v1.17.0, and unlike the flag below this one is
-    # safe to flip on a weak-dominance argument rather than on a measurement:
-    # `evaluate_combo` always also prices NOT concentrating (via
-    # `beneficiate=False`, which is not the same as ratio 1.0; see the
-    # concentration search), so turning this on can only widen the option set.
-    # A correctly-implemented search cannot get worse for that, which is the
-    # never-worse invariant this project checks after every release.
-    #
-    # Checked anyway, on the full catalog at cislunar (2026-08-11, calc
-    # 1.16.0): 650,921 pairs, max benef/raw 1.000000, ZERO exceptions, and
-    # 102,765 bodies (15.79%) declining to concentrate at exactly 1.0, the
-    # documented signature, never worse and equal wherever it declines.
-    #
-    # What it costs is TIME, and that is the only reason it was ever off.  The
-    # ratio is NOT typed here, and this comment quoted a stale one for two
-    # releases while claiming it came from the dict: it read 4.67x (calc
-    # 1.17.7) against a banner deriving 3.42x and then 8.11x.  The current
-    # figure is whatever MEASURED_CELL_SECONDS below divides to, the run
-    # banner prints it per configuration, and it has ranged from 7.1x (calc
-    # 1.16.0) through 4.67x to the cells measured now.  Re-measure there and
-    # every banner that quotes it moves with it.
-    # Set False for the raw cell (26.7863x), which is what most of the older
-    # tables in versions.md were measured at.
-    use_beneficiation:         bool  = True
-
-    # Sell the body as the MINERALS it is made of (v1.24.0), read from Module
-    # 1's `comp_phases` column (catalog data contract 1.7.0), instead of as
-    # four coarse fractions.  An S-type then carries olivine, two pyroxenes,
-    # plagioclase, troilite and chromite rather than one "silicates" row; a
-    # C-type its phyllosilicates, magnetite, sulfide and carbonate; an
-    # outer-belt body CO2 and ammonia ice as well as water.  Each phase is
-    # worth the better of selling it as it is and refining it into its Stage 2
-    # yields, and the knapsack can load, and beneficiation concentrate, each one
-    # separately.  The four coarse columns are unchanged and the phases add
-    # back to them.  False drops the column at load, which is the pre-1.24.0
-    # model exactly; a catalog older than contract 1.7.0 has no column and
-    # runs that model whatever this says.  It needs Stage 2 at mineral_value
-    # 1.11.0 or later, which prices the new phases: an older one is refused.
-    model_mineral_phases:      bool  = True
-
-    # Read the DETAILED phases (v1.26.0): Module 1's `comp_phases_detailed`
-    # (catalog data contract 1.8.0) instead of `comp_phases`.  The metal stops
-    # being one "nickel-iron" and becomes the kamacite, taenite, tetrataenite
-    # and cohenite a class actually holds, so an S-type's Ni-rich chondrite
-    # metal carries more nickel and platinum per kg than an M-type's; the
-    # sulfide stops being one "troilite" and becomes pyrrhotite and
-    # pentlandite (a C-type's nickel), or troilite with niningerite, oldhamite
-    # and daubreelite (an enstatite body's chromium); and the phosphates and
-    # CAI oxides in the residual are named and sold.  Every detailed phase
-    # adds back to the `comp_phases` entry it resolves.  False reads
-    # `comp_phases`, which is v1.25.0 exactly; a catalog older than contract
-    # 1.8.0 has no detailed column and runs that model whatever this says.
-    # Needs Stage 2 at mineral_value 1.12.0 or later, which prices the new
-    # phases: an older one is refused.  Inert with `model_mineral_phases` off.
-    model_detailed_phases:     bool  = True
-
-    # FLY THE REFINERY (v1.25.0) instead of taking it out of the price.  Stage 2
-    # prices a commodity sold in space as "terrestrial + utility x launch cost
-    # avoided - the cost of refining it on site", and that last term is a
-    # dollar estimate of a plant nobody launches: energy at a capital rate and
-    # a plant amortised over a 15-year life.  With this on, every phase is
-    # valued BEFORE that deduction and the mission carries the refinery
-    # itself.  Its energy (Stage 2's `refining_kwh_per_kg`, for the route each
-    # phase is sold by) joins the processing draw that sizes the array, so it
-    # is paid for in array mass through the rocket equation; its plant (the
-    # hold over Module 3's throughput per kg of plant, over the stay) rides
-    # with the mining rig, costed and shared across a programme exactly as the
-    # rig is.  Which way a mineral is sold -- as it is, or taken apart -- is
-    # still decided on Stage 2's net prices, so this changes who pays and not
-    # the choice.  In-space destinations only: at `earth_surface` Stage 2
-    # writes no refining columns and the product is refined on Earth.  False
-    # is the v1.24.0 model to the bit.
-    model_refinery:            bool  = True
-
-    # TRIM THE PAYLOAD rather than refuse the mission when the settled stack
-    # overshoots the vehicle (v1.27.0).  The sizing loop stops when every term
-    # is within 1% and carries the payload it solved at the previous pass's
-    # hardware; the plant is then re-sized at that payload, and if it came
-    # out heavier the launch stack can land a fraction of a percent over the
-    # vehicle.  Until v1.27.0 that refused the whole candidate, so a mission
-    # 0.1% over its rocket was scored as impossible and a far worse one won.
-    # With this on, the payload is re-solved against the settled hardware and
-    # the candidate priced again at that ceiling, up to three times.  A
-    # candidate that fit before is not touched.  False is v1.26.0 to the bit.
-    repair_settled_overshoot:  bool  = True
-
-    # BACK OFF rather than refuse when a pass of the sizing loop overshoots
-    # (v1.28.0).  Pass 1 solves the payload with no plant and no electric
-    # stage aboard, so the stage and the plant pass 2 flies are sized for a
-    # payload the mission cannot carry once they are aboard; if that stack no
-    # longer closes, the candidate used to be refused, although a smaller
-    # payload with a smaller stage and plant closes.  With this on, the loop
-    # steps back toward the last pass that closed, halving the step until a
-    # stack closes, and keeps iterating from there at the reduced step.  Only
-    # a candidate the loop would have refused is touched: one that closed at
-    # every pass is priced exactly as before.  False is v1.27.0 to the bit.
-    damp_sizing_loop:          bool  = True
-
-    # How far over the vehicle's capacity to LEO a settled launch stack may
-    # land and still fly, as a fraction of that capacity (v1.29.0).  The
-    # overshoot repair above re-solves the payload so the stack sits EXACTLY at
-    # the vehicle's capacity, and the recheck then found it over by a few
-    # units in the last place -- 2.9e-11 kg on a 63,800 kg Falcon Heavy -- and
-    # refused the mission it had just repaired.  1e-9 is 64 micrograms on that
-    # vehicle: far above float residue, far below anything physical.  0.0 is
-    # the strict test, and v1.28.0 to the bit.
-    launch_capacity_rtol:      float = 1e-9
-    # Fraction of the valuable phase that actually reports to concentrate.
-    # Terrestrial PGM flotation recovers ~83-94%: batch flotation of eight
-    # Platreef ore types gave 83.25-94.37% cumulative PGM + Au recovery
-    # (Kabemba, Mutombo & Waters 2025, Minerals 15:701), and the Kell refining
-    # step downstream extracts >95% (Liddell et al. 2019, J. SAIMM).  Magnetic
-    # separation of a metal phase from silicate gangue is mechanically simpler
-    # than flotation but has no microgravity flight heritage at all.
-    beneficiation_recovery:    float = 0.90
-    # Safety cap on feed:concentrate mass ratio, a scenario for a first
-    # autonomous rig.  For comparison, the Rustenburg PGM concentrators ran
-    # 59.5:1 to 62.4:1 in 2021-2025 (Sibanye-Stillwater technical report,
-    # Table 57), a 1.6-1.7% mass pull against the 2.0% this cap allows (GR
-    # rc-388).  The purity bound above usually binds first.
-    max_concentration_ratio:   float = 50.0
-    # How hard to concentrate is an economic decision, not a setting; see
-    # evaluate_combo.  This is how many points the profit sweep samples
-    # between "don't concentrate" and "concentrate to pure best phase",
-    # plus one refinement pass.  Raising it costs runtime linearly and buys
-    # very little; 7 puts the optimum within a few percent.
-    concentration_search_steps: int  = 7
-
-    # ─── MODELLING COMPLETENESS  (v1.7.0) ────────────────────────────────────
-    # Things the pipeline previously got for free.  They are corrections rather
-    # than options, and each one moves numbers; set one to False only to
-    # isolate its effect.  Count the block, do not trust a number here: this
-    # comment said "Five things" for four releases and the fifth of them, the
-    # market term, stopped being a flag at all in v1.21.0.
-    #
-    # ⚠️  "All default ON" was also true until v1.22.0 and is not now.  The
-    # learning curve below defaults OFF, for a reason that is about SCOPE and
-    # not about correctness; it is on the second list, with insurance, the cost
-    # of capital and mission reliability.  See MODEL.md, "what the model
-    # deliberately does not charge for".
-    #
-    # LOW-THRUST TRIP TIME.  Electric propulsion paid a Δv penalty but flew
-    # its burns instantly on power it did not carry.  With this on, the EP
-    # stage is sized to complete its thrusting inside `ep_target_thrust_yr`,
-    # the array and thruster mass that demands enters the rocket equation,
-    # and the thrusting time enters mission duration.  This is what stops a
-    # 3,000 s Isp thruster winning a mass cascade it could only fly over
-    # decades.
-    model_low_thrust_time:     bool  = True
-    # Thrusting time the EP stage is sized for.  For scale, NASA's 150 kW
-    # solar-electric cargo stage for 50 t to Mars flies the Earth-Mars leg in
-    # 975 days (2.7 yr) in its representative case, from C3 = +2 km2/s2, with
-    # trip times swept over 600-1,200 days (Sjauw, McGuire & Freeh 2016, NTRS
-    # 20160010261).
-    ep_target_thrust_yr:       float = 3.0
-    # Reject any mission whose total duration exceeds this.  A 40-year
-    # round trip is not a mission, it is a bequest.  25 years is a model
-    # eligibility cap, not a physical limit; no source sets it (NASA's
-    # prospector concept asks for 1-5 year missions; GR rc-412).
-    max_mission_duration_yr:   float = 25.0
-
-    # LAUNCH WINDOWS.  Departure needs the target and destination phased,
-    # and those alignments recur at the synodic period.  Expected wait after
-    # mining completes is half a period.  Counterintuitively this punishes
-    # NEAs hardest; their periods are near Earth's, so windows are years
-    # apart.
-    model_launch_windows:      bool  = True
-
-    # BOUND-WATER LIBERATION.  C/B/D-type "ice" is water locked in
-    # phyllosilicates; it has to be baked out at ~700 K, not scooped.  The
-    # pipeline was extracting it for free while selling it at full
-    # launch-cost-avoided.  Off drops the bake-out draw on ISRU and cargo water
-    # alike, in sizing and settlement (v1.35.0); the feed and propellant books
-    # are physical and stay.
-    model_water_liberation:    bool  = True
-
-    # LEARNING CURVE on recurring hardware.  Only NRE was amortised across a
-    # fleet; the rig cost $300k/kg at unit 1 and unit 500 alike.  A Crawford
-    # curve at 85% is a judgement (see `learning_curve_rate`).  Has NO effect
-    # at nre_amortization_missions = 1, where the cumulative average is the
-    # first-unit cost by definition.
-    #
-    # ⚠️  DEFAULT FALSE as of v1.22.0, and it is a SCOPE decision rather than a
-    # claim that the curve is wrong, which is the same objection v1.20.0 made
-    # to insurance.  A learning curve is a statement about a factory's learning,
-    # fitted to programmes that built dozens to hundreds of articles; this
-    # pipeline prices the marginal physics of moving a kilogram and its
-    # programme ladder routinely proposes N in the tens.  Charging a serial-
-    # production discount on top of that credits the answer with an industrial
-    # base the run never modelled, and it runs in the generous direction, which
-    # is the direction this module refuses everywhere else.
-    #
-    # Turning it on restores v1.21.2 exactly at any N, and is exactly inert at
-    # N = 1 either way, so every single-mission figure in this project is
-    # unaffected by the flip.
-    model_learning_curve:      bool  = False
-    # Crawford unit-curve rate for the flag above: each doubling of cumulative
-    # production cuts the nth unit's cost, not the cumulative average, to this
-    # fraction.  0.85 is a judgement: no source here measures a learning slope
-    # for spacecraft.  The one measured
-    # case, three identical ST-5 spacecraft, fits a constant percentage
-    # reduction per unit toward a floor (Chen & McLennan 2004, NTRS
-    # 20040035806), and three units cannot pin a rate.  For comparison, launch
-    # cost per kg falls ~6% per doubling of cumulative payload within rocket
-    # families, 8% after 1995 (Terzi & Nicoli 2026, PNAS Nexus): launch cost
-    # against payload, not spacecraft units, so 0.85 stays a scenario (GR
-    # rc-385).  Read ONLY when `model_learning_curve` is True; 1.0 disables
-    # the curve on its own.
-    learning_curve_rate:       float = 0.85
-
-    # MARKET MODEL.  How much of a delivered kilogram actually sells, and the
-    # only term in this module that pushes back on programme scale: N improves
-    # five things (NRE/N, autonomy NRE/N, the learning curve, the rig's share,
-    # p_mining) and this is the sixth.  Remove the pushback and the objective
-    # is monotone in N, which is v1.14.0's failure mode returning.
-    #
-    #   capacity_cap    v1.21.0 default.  Prices are CONSTANT at any volume;
-    #                   what bounds a programme is a hard kg/yr ceiling per
-    #                   commodity.  Everything up to the ceiling sells at full
-    #                   price and everything past it earns nothing, so this is
-    #                   a quantity wall rather than a price discount.  The
-    #                   payload knapsack sees the ceilings, so a load that caps
-    #                   out on iron fills the rest of the hold with whatever is
-    #                   next most valuable.  See `capacity_allowance_kg`.
-    #   single_mission  Constant prices, N pinned at 1, no programme search and
-    #                   no ceiling.  The question every figure measured before
-    #                   calc v1.17.0 was answering.
-    #   elasticity      The v1.14.0 demand curve, P/P0 = (1+Q/Qm)^(-1/eps).
-    #                   ⚠️  It reproduced v1.14.0 to v1.20.0 bit-identically
-    #                   until v1.21.1 gave the composition residual the market
-    #                   ceiling it was already priced against.  That defect was
-    #                   in the curve too, so fixing it moved the curve: the raw
-    #                   cislunar cells by +2.36% and +5.82%, the beneficiated
-    #                   ones not at all.  It is the v1.14.0 CURVE, not a
-    #                   bug-for-bug replay of v1.20.0.
-    #   unbounded       Constant prices and no ceiling at all.  A DIAGNOSTIC,
-    #                   not a model: every row runs to `max_fleet_ships` and
-    #                   the run says so out loud.
-    market_model:              str   = "capacity_cap"
-
-    # The elasticity in P/P0 = (1 + Q/Q_market)^(-1/eps).  0.5 is inelastic:
-    # doubling world supply quarters the price.  Measured demand for metals is
-    # more inelastic still: an IMF panel over 1960-2021 finds copper and zinc
-    # close to zero and lead and tin at 0.2-0.3 (Bogmans et al. 2024, IMF WP
-    # 2024/077).  Nothing here measures PGM demand, so 0.5 is a judgement, and
-    # on the generous side.  Raising it makes the market absorb more before
-    # the price moves.
-    # Read ONLY when `market_model` is "elasticity"; the other three modes hold
-    # price flat and bound quantity instead.
-    demand_elasticity:         float = 0.5
-
-    # ─── SURPLUS OVER THE CEILING SELLS, AT A DISCOUNT  (v1.22.0) ────────────
-    # `capacity_cap` as shipped in v1.21.0 was a hard wall: every kilogram past
-    # a commodity's ceiling earned exactly nothing and was reported as
-    # `unsold_payload_kg`.  That is the right shape for a market that refuses
-    # the sale outright, and it is too strong for most of the ones in this
-    # table.  A destination that can absorb 100 t/yr of water at the quoted
-    # price does not become unable to take the 101st tonne; it takes it at a
-    # price that clears, which is the whole content of a supply curve sloping
-    # down.  Abandoning the mass instead models a market with a cliff in it.
-    #
-    # True sells the surplus at `surplus_price_fraction` of the full price.
-    # Ceilings still bind, because the marginal kilogram past the wall is worth
-    # strictly less than the one before it, but that alone does not stop the
-    # objective running to `max_fleet_ships`: unlimited surplus at a positive
-    # constant price can keep improving with fleet size.  What changes is that
-    # it is worth something.
-    #
-    # ⚠️  It reshapes the BENEFICIATED knapsack as well as the raw sale, and
-    # that is the half worth understanding.  A concentrated load chooses what
-    # it carries, so the discount puts every phase on the market TWICE: once at
-    # full price up to its ceiling, once at the discounted price above it.  The
-    # greedy walk then interleaves them, and a rich phase's surplus can outrank
-    # a poor phase's full-price allowance, which is the correct answer and is
-    # not what a wall would have chosen.  See `optimal_payload_mix`.
-    #
-    # Set False for the v1.21.0 wall, which is what every cell of the 2026-09
-    # campaign was measured on.
-    sell_surplus_at_discount:  bool  = True
-    # What a kilogram past the ceiling fetches, as a fraction of the full
-    # quoted price.  0.5 is "half price", the deliberately round number this
-    # flag was added for: there is no market study behind it, so it sits here
-    # as one obvious dial rather than being buried as an implicit 0.0.  Read
-    # ONLY when `sell_surplus_at_discount` is True, and only under
-    # `market_model = "capacity_cap"`; 0.0 reproduces the wall exactly.
-    # A SCENARIO DIAL: no price-response or market-clearing evidence for any
-    # commodity or destination backs 0.5 (GR rc-465); 0.0 and 1.0 bound it.
-    surplus_price_fraction:    float = 0.5
-
-    # ─── MODELLING COMPLETENESS, PART 2  (v1.8.0) ────────────────────────────
-    # RIG SERVICE LIFE AND TERMINAL VALUE.  The rig was amortised across
-    # `nre_amortization_missions` with no upper bound, so a programme could
-    # spread one rig across 100 missions of 2 years each: 200 years of duty
-    # from a machine chewing rock.  It now has a finite life (Module 3, 15 yr),
-    # which CAPS the amortisation, and whatever life is left when the
-    # programme ends is credited back at the salvage fraction.
-    #
-    # The cap is the part that bites: at long stays it makes the rig markedly
-    # MORE expensive than the old flat division, not less.  Terminal value is
-    # only credited when there is a programme to inherit the rig
-    # (nre_amortization_missions > 1), a rig parked at an asteroid nobody
-    # returns to is stranded, not an asset.
-    model_rig_service_life:    bool  = True
-
-    # MISSION RELIABILITY.  Revenue was certain.  It is not: the launch can
-    # fail, the spacecraft can die in transit, and the mining chain has never
-    # been demonstrated at all.  Expected revenue is multiplied by
-    #     P = p_launch · exp(−T/MTBF) · p_mining
-    # while COSTS are still charged in full, which is the conservative and
-    # correct treatment; you spend the money either way.  v1.20.0 turned both
-    # insurance premiums off and this term is unaffected either way: insurance
-    # replaced hardware on failure and never revenue, so there was no double
-    # count to remove.
-    #
-    # ⚠️  DEFAULT FALSE as of v1.22.0, and read what that does and does not
-    # say.  It does NOT say the risk is not real.  P is a product of three
-    # numbers, and only the first is a measurement: launch reliability is an
-    # observed rate over hundreds of flights, cruise survival is an exponential
-    # on an assumed MTBF, and `p_mining` is a guess about a machine nobody has
-    # ever built.  Multiplying the ANSWER by that guess puts it in every
-    # headline ratio while leaving it as legible as the parameter it came from,
-    # and the effect is not small: at first-of-kind p_mining the term moves the
-    # objective by more than most of the physics in this module.
-    #
-    # So it becomes a question you ask deliberately rather than a discount
-    # baked into the default.  A default run now answers "what does this cost
-    # if it works", which is the same framing that makes the two surface
-    # delivery prices LOWER BOUNDS, and the risk-weighted question is one flag
-    # away.  Set True to restore v1.21.2 and everything measured before it.
-    model_reliability:         bool  = False
-    # RELIABILITY GROWTH.  The mining chain learns: a programme's second rig
-    # is not as likely to jam as its first.  p_mining becomes the FLEET
-    # AVERAGE over nre_amortization_missions under the Duane model, capped at
-    # a mature ceiling.  Exactly the first-of-kind figure at N = 1.
-    # Launch and cruise reliability deliberately do NOT grow; launch vehicles
-    # are already mature, and MTBF is a duration exposure, not a heritage
-    # question.  ⚠️  INERT while `model_reliability` above is False, which is
-    # the default as of v1.22.0: this shapes P, it does not create it.  Left
-    # True so that turning reliability back on restores the whole v1.21.2 term
-    # rather than half of it.
-    model_reliability_growth:  bool  = True
-
-    # CRYOGENIC BOIL-OFF.  Return propellant sits in the tank from launch
-    # until the departure burn, years, not hours.  Hydrolox loses ~0.05%/day
-    # even with active cooling, which over a 5-year mission means loading 2.5×
-    # what the rocket equation says you burn.  Without this, hydrolox wins
-    # long missions it could not physically store propellant for.  ISRU return
-    # propellant is exempt: it is manufactured at the asteroid on departure.
-    model_propellant_boiloff:  bool  = True
-
-    # PROPELLANT TANKAGE (v1.11.0).  A tank's mass scales with the VOLUME it
-    # encloses, so leaving it out of the cascade subsidised whichever propellant
-    # had the lowest density, which is the same propellant that has the
-    # highest Isp, so the error compounded instead of cancelling.  Module 3
-    # derives `tank_kg_per_L` per propellant from storage class and density;
-    # this flag turns the term on.  Set False to restore v1.10.1 masses.
-    model_tank_mass:           bool  = True
-
-    # RADIOISOTOPE POWER (v1.11.0).  Solar is 60 W/kg at 1 AU falling as 1/r²;
-    # an RTG is ~5 W/kg everywhere, so they cross at 3.46 AU and a large part
-    # of this catalog sits beyond it.  Module 3 has priced RTGs since v1.2.0
-    # and nothing read the row, so every main-belt body flew a starved solar
-    # array.  Capped because the binding constraint is Pu-238 supply (DOE's
-    # goal is ~1.5 kg/yr by 2026, a third of one MMRTG's fuel), not money.
-    allow_rtg_power:           bool  = True
-
-    # A SUPPLY cap rather than a money cap.  DOE's goal is 1.5 kg of Pu-238 a
-    # year by 2026, and it made 0.77 kg in total over 2018-2021 against 1.5
-    # planned; an MMRTG holds 4.8 kg (NASA OIG IG-23-010, p13 and p27).  So a
-    # mission wanting more than this goes back to solar and pays the mass.
-    rtg_max_power_w:           float = 5_000.0
-
-    # ─── MODELLING COMPLETENESS, PART 4  (v1.14.0) ───────────────────────────
-    # ECLIPSE / NIGHT-SIDE POWER.  `processing_power_w()` computes a CONTINUOUS
-    # average draw and the plant was sized straight off it, which assumes the
-    # sun never sets on a rig standing on a rotating body.  It does: a surface
-    # site is lit about half the time, and asteroid rotation periods run hours,
-    # not the 35 minutes of a LEO eclipse.
-    #
-    # Two separate terms, and only the first is large:
-    #   • the array must be OVERSIZED, because the sunlit hours have to run the
-    #     load and recharge the store, [(1−f) + f/η]/(1−f) = 2.11× at f = 0.50.
-    #     This is a sizing factor, so no W/kg figure could ever have carried it.
-    #   • the store itself has to hold the load across the dark period, which is
-    #     set by the BODY'S OWN rotation period, so this term is per-asteroid,
-    #     and a slow rotator is genuinely a worse place to mine.
-    #
-    # Exempt: a radioisotope plant (flat output, no night) and the EP array
-    # (interplanetary cruise, permanent sunlight).  Both exemptions are physical
-    # rather than conservative, and the RTG one has a visible consequence; 
-    # eclipse is what finally makes the radioisotope branch worth choosing on
-    # more than a rounding number of bodies.
-    model_eclipse_power:       bool  = True
-    # Median of the 29,288 catalog bodies that have a MEASURED rotation period
-    # (2026-08-08).  Used only where the body does not state one, about two
-    # thirds of the catalog.  Sub-kilometre bodies run faster (median 6.3 h),
-    # so this default is conservative for exactly the small NEAs this model
-    # likes: a longer assumed night buys a heavier battery.  For comparison,
-    # 1,230 quality-coded bright (H<=11) main-belt bodies have a 10.986 h
-    # median (Marciniak et al. 2015, Table 1), a different population (GR
-    # rc-382).
-    # 10.222 h is a HISTORICAL PRIOR, not the pinned catalog's median: the
-    # 2026-08-08 figure names no release and records no filter, so it cannot
-    # be reproduced.  The pinned AsteroidCatalog data-2026-12-03 release has
-    # 62,248 measured periods with a median of 8.82 h, no filter (Gaia DR4
-    # added 16,089; data-2026-11-13 had 46,159 at 8.068 h); 10.222 is 16%
-    # longer.  It is kept for the bodies whose
-    # period is MISSING, in the conservative direction argued above (a longer
-    # night, a heavier battery), and is not meant to represent all measured
-    # asteroids (GR rc-579).
-    default_rotation_period_h: float = 10.222
-    # Slow rotators run to hundreds of hours and a few tumble on ~10,000 h.
-    # Sizing a battery for a 40-day night is not an answer, it is a different
-    # architecture question (you would fly nuclear, or accept a duty cycle), so
-    # the dark period used for STORAGE is clamped and the clamp is reported.
-    # 72 h, three days, is a scenario cap, not a battery limit: NASA sized
-    # 73-117 h of storage, battery or fuel cell, for the worst lunar south-pole
-    # site (Fincannon 2007, NASA/TM-2007-215025) (GR rc-411).
-    max_dark_period_h:         float = 72.0
-    # A body that spins faster than its lift period, sqrt(3 pi / (G rho)),
-    # cannot keep an unconfined loose grain on its equator.  That does not show
-    # the whole body has no loose regolith, so declining all of it is a
-    # conservative screen (MODEL.md).  On, every candidate on a body whose
-    # MEASURED period is shorter than that is declined, and every row reports
-    # `spin_lift_period_h`.  A body with no measured period is never
-    # declined: the rule would have to guess its spin.  Off by default, which
-    # moves no number.  starred-repos F13 is the measurement behind it.
-    model_spin_limit:          bool  = False
-    # General_Research method candidates, each behind its own flag (v1.36.0 to
-    # v1.39.0; versions.md reports what each does to a run).  Since calc
-    # 1.45.0 every one of them is ON by default except three:
-    # `model_rated_array_cost` (moves the headline, a release of its own),
-    # `size_ep_on_flown_load` (needs its own pre-filter bound first) and
-    # `carry_ep_home` (one shared stage).  Since calc 1.47.0 rc-246's other
-    # fix, `separate_ep_units`, is on by default and supersedes it.
-    # Setting the others False reproduces calc 1.44.0 bit for bit.
-    #
-    # A raw cargo is dug like any other, at the same Wh/kg, and only a
-    # concentrating or ISRU mission sized a plant for it.  On, every extracted
-    # kilogram charges the array, in sizing and in settlement alike.
-    model_raw_excavation_power: bool = True
-    # Module 3's $/W is a price per watt of ARRAY.  Off, the plant is bought at
-    # the watts it delivers at the body, so an array whose mass grows with a^2
-    # and the night-side oversize costs what one at 1 AU costs.  On, the plant
-    # and the EP array are bought at their 1-AU rating, the basis of their mass.
-    # A radioisotope plant's output and price do not depend on distance.
-    model_rated_array_cost:    bool  = False
-    # Off, each return mode flies the apsis with the smaller dv_out + dv_ret,
-    # which is not the objective.  On, both go to the mission search and
-    # `selection_key` decides, at about twice the candidates.
-    offer_both_apsides:        bool  = True
-    # Off, a rig's 15-year calendar life counts its stays.  On, it counts
-    # elapsed time, stay + (W - 1) x cadence, in the campaign bound and in the
-    # salvage credit, so a rig waiting on windows ages while it waits.
-    model_rig_calendar_cadence: bool = True
-    # Off, a cryogenic hold clipped to the fairing after sizing keeps the boil-off
-    # of the longer dig that loop assumed.  On, the mission is solved again with
-    # the clipped hold as its ceiling, so fuel and clock describe one mission.
-    reclose_volume_capped_hold: bool = True
-    # Three more (v1.37.0).
-    #
-    # Off, a delivery's market window runs to T + (N - 1) x cadence / F, past the
-    # T + (W - 1) x cadence the cost calendar sells the last wave at.  On, the
-    # market accumulates over the span the programme reports.
-    model_market_wave_clock:   bool  = True
-    # Off, `max_mining_fraction` bounds one mission and a programme may take the
-    # body many times over.  On, N x (feed + ISRU feed) has to fit the body's
-    # whole mass: a rung that does not is not priced at this load, and is tried
-    # at the smaller load that fits it.  One mission always is priced: this
-    # bounds the programme, and the sizing bounds the mission.
-    model_body_resource_budget: bool = True
-    # Off, the loop's ISRU fuel leaves out the return tank the settled fuel
-    # includes, and only throughput is checked at the end, so a mission can dig
-    # more than the body holds.  On, both books carry the tank, and a mission
-    # over min(mineable, throughput) is solved again at the payload that fits.
-    model_isru_feed_budget:    bool  = True
-    # Seven more (v1.38.0).
-    #
-    # Off, a radioisotope plant over `rtg_max_power_w` refuses the candidate at
-    # the largest payload it tried.  On, it is solved again at the payload the
-    # ceiling allows, down to the shortest stay if the dig is what sets the
-    # draw, and is refused only if that cannot be found.
-    refit_rtg_ceiling:         bool  = True
-    # Off, concentration stops where the hold is pure best-phase, which is the
-    # top only while every kilogram sells at full price.  Under ceilings, more
-    # feed can still buy the scarcer phases.  On, the search continues to
-    # `max_concentration_ratio`, after and in addition to the usual grid.
-    search_concentration_past_purity: bool = True
-    # Off, a sizing loop that never had to back off flies its twelfth pass even
-    # if that pass has not settled, so an oscillating loop reports whichever
-    # side of the answer it stopped on.  On, such a candidate is solved again
-    # with every pass relaxed half way, and the better of the two flies.
-    relax_oscillating_sizing:  bool  = True
-    # Off, a body's gravity does not enter its transport budget, so a large one
-    # is left for less than it takes to leave its surface.  On, a return offer
-    # that with the fastest rotation still falls short of surface escape is
-    # withdrawn.  A necessary test: passing it is not a surface-launch design.
-    gate_surface_escape:       bool  = True
-    # Off, the hold is measured at the parent body's bulk density.  On, a
-    # concentrate must also fit at its own phases' densities, unpacked, so a
-    # water hold no longer fits at the density of the rock it came from.
-    model_cargo_volume:        bool  = True
-    # Off, only the returned cargo is held to the fairing.  On, the propellant
-    # loaded on Earth must fit it too, at its own density, with the payload
-    # solved down until it does.  A necessary test: tank walls, ullage and the
-    # stowed hardware take no volume here.
-    model_launch_liquid_volume: bool = True
-    # Off, boil-off stops at departure and ISRU fuel is exempt, so a capture burn
-    # finds all its fuel still in the tank after the cruise home.  On, the fuel
-    # for it is carried through the cruise at the propellant's own loss rate.
-    model_return_coast_boiloff: bool = True
-    # Four more (v1.39.0); the first two stay off by default.
-    #
-    # Off, the electric stage is sized on a provisional cascade, which has no
-    # return fuel under ISRU and full-vehicle loads otherwise, and is reported
-    # as burning for `ep_target_thrust_yr` whatever it carries.  On, it is sized
-    # on the fuel the mission flies and its burn time is read from that fuel.
-    size_ep_on_flown_load:     bool  = False
-    # Off, the electric stage is one-way hardware, though the same stage is
-    # sized for the return burn.  On, it flies home and is in the return mass.
-    # `separate_ep_units` supersedes it when both are on.
-    carry_ep_home:             bool  = False
-    # calc 1.47.0 (General_Research rc-246, the owner's choice of its two
-    # fixes): an electric mission may fly TWO units, one per leg.  The
-    # outbound unit burns the outbound fuel and stays at the body; the return
-    # unit burns the return fuel and flies home in the return mass.  They share
-    # `ep_target_thrust_yr`, split to minimise launch mass, so the return unit
-    # is the smaller.  Each pass flies the cheaper of that and one shared stage
-    # flown home, in launch mass (see `_ep_units_kg`): with a high-Isp return
-    # the shared stage usually wins.  Either way no stage that burns on the
-    # return leg is left behind.  Off, the one shared stage of earlier
-    # releases, one-way unless `carry_ep_home`.
-    separate_ep_units:         bool  = True
-    # Off, the sizing loop picks one stage or two afresh on every pass, by the
-    # launch mass of that pass's loads, and can hold to one that never closes
-    # while the other flies.  On, each is also solved to the end on its own and
-    # the best of the three missions flies.
-    search_ep_layout:          bool  = True
-    # A mission that settles over a ceiling (launch mass, feed, volume, plant)
-    # is solved again at the payload that meets it, and that solve can settle a
-    # hair over in turn.  Off, it is refused after three.  On, a fourth aims 1%
-    # under the ceiling, the tolerance the sizing loop settles to.
-    finish_settle_repairs:     bool  = True
-    # Off, every flight of a programme is priced with a rig aboard, though F
-    # rigs serve N flights and stay where they dig.  On, the N - F repeat
-    # flights are priced without one, at the same cargo.  Cargo the freed
-    # capacity could carry is not re-solved.
-    model_repeat_manifest:     bool  = True
-    # Off, a capped market re-picks the mix it prices after the hold is
-    # engineered, so the sale can be of cargo the book never flew.  On, the
-    # hold that was engineered is what sells.
-    price_engineered_hold:     bool  = True
-
-    # VOLATILE CARGO CONTAINMENT.  The pipeline sells water at every in-space
-    # destination and charged nothing to keep it from subliming across a
-    # four-year cruise.  That was not a rounding term: the best cislunar
-    # missions run ~88% water by mass, so the commodity carrying the entire
-    # result was the one flying free.  Module 3's "Volatile cargo containment"
-    # row (0.05 kg/kg, sealed and shaded hold) is INCREMENTAL to the 0.15 ore
-    # restraint already carried by return_structure_frac_of_payload.
-    model_volatile_containment: bool = True
-
-    # ORBITAL REFUELLING (v1.11.0).  A vehicle whose escape payload assumes
-    # tanker flights has to pay for them.  Starship's own Module 3 notes field
-    # has asked for this since v1.4.0, its 27 t to escape EXCEEDS its 21 t to
-    # GTO precisely because it assumes refuelling, and until now its escape
-    # payload was priced at one $90M launch.
-    #
-    # v1.12.0: the charge is real but it belongs to the ESCAPE-DIRECT scenario,
-    # which is what the Module 3 note actually asked for and which this module
-    # does not have.  Stage 4 reads `payload_leo_kg` / `usd_per_kg_to_leo` and
-    # nothing else; the vehicle is a LEO lifter and the stack departs on its
-    # own outbound stage, so no mission here is ever refuelled, and v1.11.0
-    # was billing $1.08B for a capability it never used.  Setting
-    # `escape_direct_launch` True re-arms it, and nothing does that yet.
-    charge_tanker_flights:     bool  = True
-
-    # Gates the tanker charge above.  Nothing sets it, because this module has
-    # no escape-direct architecture to bill: it reads payload_leo_kg and
-    # usd_per_kg_to_leo and nothing else.  Kept wired for the day it does.
-    escape_direct_launch:      bool  = False
-
-    # INSURANCE (v1.20.0).  OFF because the charge is IRRELEVANT rather than
-    # wrong.  ⚠️  It was the ONLY cost flag here defaulting OFF until v1.22.0,
-    # which put the cost of capital, mission reliability and the learning curve
-    # on the same footing for the same reason; that sentence is corrected
-    # rather than deleted because "the one flag that..." is exactly the kind of
-    # claim this repo keeps finding outlived by a later release.  Module 3
-    # prices two premiums, a $1.5M third-party liability flat and launch
-    # insurance at 10% of (launch + spacecraft book value), and both are real
-    # money a real programme pays.  They are not what this pipeline asks.  It
-    # prices the marginal physics and hardware of moving a kilogram, on the
-    # same "industrial scale, no programme overhead" framing that makes the two
-    # surface delivery prices LOWER BOUNDS, and a premium is priced off an
-    # underwriter's book rather than off a mass, a Delta-v or a kilowatt.  It
-    # is also a second statement of a risk the model already carries
-    # explicitly: `model_reliability` discounted revenue by P and charged every
-    # cost in full.  ⚠️  That term is OFF by default as of v1.22.0, so the
-    # sentence above no longer describes a default run; the two are now off
-    # together, and turning either on restores it.
-    #
-    # Set True to restore both lines and to reproduce anything measured on calc
-    # 1.19.2 or earlier.  `liability_cost_usd` and `launch_insurance_cost_usd`
-    # stay in the CSV either way, at 0.0 when this is off, so no schema moves
-    # and a run that charged them is still one column away from one that did
-    # not.
-    charge_insurance:          bool  = False
-
-    # FAA PER-EVENT FEE (v1.44.0, General_Research rc-337).  Since 2025 an
-    # FAA-licensed launch or reentry pays a statutory fee per event (51 U.S.C.
-    # 50924): $0.25 per pound of payload, capped at $30,000, at the 2026 values
-    # the FAA published (91 FR 21591).  When True, a mission flown on a US
-    # vehicle pays it on the launched stack, and one returning to Earth pays it
-    # again on the returned cargo.  NASA-operated vehicles fly government
-    # missions outside the licence and pay nothing.  Off by default: at the cap
-    # it is $60,000 a mission, under the Part 450 compliance line already
-    # charged, so it moves no ranking that matters.
-    charge_faa_event_fee:      bool  = False
-    # The rate per pound of payload, USD.
-    faa_fee_usd_per_lb:        float = 0.25
-    # The cap per event, USD.
-    faa_fee_cap_usd:           float = 30_000.0
-
-    # LAUNCH ACCELERATION (v1.12.0).  Module 3's `max_accel_g` exists to
-    # disqualify the kinetic launchers and was read by nothing.  Spacecraft
-    # structures qualify to single-digit g and every rocket in the table is
-    # 6 g or less; SpinLaunch is 10,000 g, a light-gas gun 30,000, StarTram 30.
-    # 15 g leaves every real launcher untouched with margin and excludes all
-    # three, which is exactly what the column was added for.
-    max_payload_accel_g:       float = 15.0
-
-    # ─── PER-ASTEROID Δv  (v1.4.0) ───────────────────────────────────────────
-    # When True, each asteroid's Δv is derived from its own orbital elements
-    # (semi_major_axis_au, eccentricity, inclination_deg) by the patched-conic
-    # estimator in asteroid_transfer_dv_km_s.  This is what makes the ranking
-    # reflect accessibility rather than composition alone.
-    #
-    # Set False to restore the pre-v1.4.0 behaviour, where every asteroid in
-    # the catalog received the same Δv from the two `default_dv_*` fields
-    # below.  Rows whose elements are missing or unusable fall back to those
-    # defaults automatically either way.
-    use_per_asteroid_dv:       bool  = True
-    # Sanity ceiling.  Elements arriving mangled from an upstream source can
-    # produce absurd transfers; anything above this is clamped rather than
-    # allowed to poison the ranking.  Module 3's most expensive reference
-    # segment is the 10.5 km/s main-belt transfer.
-    max_dv_outbound_m_s:       float = 20_000
-
-    # ─── Δv DEFAULTS (m/s) ───────────────────────────────────────────────────
-    # Applied uniformly to every asteroid (v1.3.5, per-target Asterank Δv
-    # override removed alongside the Asterank source).  All missions use
-    # the Module 3 reference Δv for "average NEA" by default; edit here
-    # per-run to model a specific class.
-    default_dv_outbound_m_s:   float = 6_500    # avg NEA per Module 3
-    default_dv_return_m_s:     float = 5_500    # propulsive return
-    # (a default_mission_duration_yr constant used to sit here; nothing read
-    #  it once asteroid_mission_duration_yr() began deriving duration from Δv)
-
-    # ─── DELIVERY DESTINATION  (selects the mission architecture) ────────────
-    # MUST MATCH Module 2's MINERAL_CONFIG.delivery_destination.  Module 2
-    # decides what a kilogram sells for; this field decides what it costs to
-    # put it there, and the two are only consistent when they agree.  A
-    # mismatch is checked and warned about loudly in build_profitability_catalog.
-    #
-    #   "earth_surface": re-entry capsule, Earth recovery campaign, full
-    #                     launch + re-entry Part 450 licence.  Cheapest return
-    #                     Δv (direct entry needs no capture burn at all), but
-    #                     the cargo is worth terrestrial commodity prices.
-    #   "leo"           - berthed at an LEO depot.  No re-entry, so no capsule,
-    #                     no recovery campaign, launch-only licence.  The most
-    #                     EXPENSIVE return Δv in the model: circularising into
-    #                     LEO means killing the whole arrival hyperbola.
-    #   "gto"           - berthed at a refuelling depot in a 28.5 deg
-    #                     geostationary transfer orbit.  Capture only BINDS the
-    #                     200 km x GEO ellipse, at low perigee where Oberth
-    #                     pays, like cislunar; no apogee burn and no plane
-    #                     change.  See _gto_capture_dv_km_s for why none is
-    #                     charged, and the arrivals that makes optimistic.
-    #   "geo"           - berthed at a geostationary servicing depot.  The
-    #                     only destination in the model with a customer that
-    #                     exists today; MEV-1 and MEV-2 have docked with
-    #                     commercial GEO satellites already.  Capture is a
-    #                     SEARCH over two geometries, not one formula, and it
-    #                     pays 23.44 deg of plane change that no other
-    #                     destination does; see _geo_capture_dv_km_s.  The
-    #                     market is narrow: a depot refuels satellites, so
-    #                     the volatiles hold their value and the structural
-    #                     metals lose most of theirs.
-    #   "cislunar"      - berthed at an NRHO depot.  Same cost savings as LEO,
-    #                     and the cheapest return Δv of the orbital options,
-    #                     because capture only has to bind the orbit and the
-    #                     burn takes the Oberth benefit at low perigee.
-    #   "lunar_surface", landed at a Moon base.  Cislunar capture plus
-    #                     2.78 km/s of NRHO→LLO→surface, all propulsive; the
-    #                     Moon has no atmosphere to brake against.  Carries a
-    #                     $200k/kg lander instead of a berthing adapter.
-    #   "mars_surface"  - landed at a Mars base.  NOT an Earth return: the
-    #                     heliocentric transfer runs from the asteroid's orbit
-    #                     to Mars' (1.524 AU), so the departure burn, arrival
-    #                     v_infinity and capture are all separately computed
-    #                     (_asteroid_to_mars_dv_km_s).  Many NEAs have aphelia
-    #                     out near Mars and are genuinely closer to it than to
-    #                     Earth.  Aerocapture is available and worth several
-    #                     km/s.
-    #   "mars_orbit"    - berthed at a 1-sol Mars-orbit depot (250 x 33,793
-    #                     km, NASA DRA 5.0).  The same heliocentric transfer
-    #                     as mars_surface, stopped one leg early: capture
-    #                     BINDS the ellipse rather than circularising, 0.90
-    #                     km/s against 2.10, and nothing lands, so there is no
-    #                     descent burn and no lander.  Berthing adapter at
-    #                     $60k/kg.  Aerocapture available.
-    #
-    # See DELIVERY_ARCHITECTURES for what each one actually changes.
-    delivery_destination:      str   = "earth_surface"
-
-    # ─── WHAT THE PER-ASTEROID SEARCH OPTIMISES  (v1.10.0) ───────────────────
-    # Every search in this module, concentration ratio, vehicle, propellant,
-    # return mode, propellant sourcing, has to rank candidate missions by
-    # something, and until v1.10.0 that something was `profit_usd`.  In this
-    # model revenue sits orders of magnitude below cost, so profit is very
-    # nearly minus the cost, and maximising it quietly became "pick the
-    # cheapest mission", while the project ranked the output by a cost/revenue
-    # ratio nothing had optimised.
-    #
-    #   "cost_revenue_ratio"  maximise profit if any candidate is profitable,
-    #                         otherwise minimise cost / revenue.  Default.
-    #   "profit"              maximise profit always (pre-v1.10.0 behaviour).
-    #
-    # See selection_key.
-    selection_objective:       str   = "cost_revenue_ratio"
-
-    # ─── PER-ASTEROID ARCHITECTURE SEARCH  (v1.10.0) ─────────────────────────
-    # The model has always chosen the launch vehicle and the propellant per
-    # asteroid, by profit.  Two other mission-architecture choices were set
-    # once for the whole catalog instead, whether to aerocapture, and whether
-    # to make return propellant on site, even though the right answer to both
-    # varies target by target and for exactly the same reasons.
-    #
-    # With this on, both become part of the same per-asteroid search: every
-    # feasible (return mode × ISRU) combination is priced against every
-    # (vehicle × propellant), and the mission that actually gets flown is the
-    # most profitable one.  The two flags below stop meaning "do this" and
-    # start meaning "this is available"; an option that never pays is simply
-    # never chosen.
-    #
-    # Cost: roughly doubles Stage 4 runtime at destinations where aerocapture
-    # is available, and adds a little more on water-bearing bodies where ISRU
-    # is feasible.  Set False to price only the config's nominal architecture.
-    optimise_architecture_per_asteroid: bool = True
-
-    # ─── AEROCAPTURE  (return via heat shield rather than propulsive) ────────
-    # Return Δv is reduced, per asteroid, from its own arrival v_infinity, 
-    # but a heat-shield mass overhead is added at the rate from Module 3, and
-    # that mass is hauled outbound AND pushed back through the return burn.
-    # Only available where the architecture actually enters an atmosphere:
-    # earth_surface (direct entry), leo (aerocapture + aerobraking) and
-    # mars_surface.  Cislunar and lunar_surface ignore it; see uses_tps().
-    use_aerocapture_return:    bool  = True
-    # A generic SCENARIO for bodies with unusable elements, not a trajectory:
-    # no arrival v-infinity, interface or end orbit stands behind it.  It
-    # takes the 5,500 m/s propulsive return fallback to 1,500 m/s (floor
-    # 500).  NASA ISPT's 4-5 km/s all-propulsive insertion for NEO return
-    # (Aerocapture for Discovery Missions, 2010, p. 12) gives no residual
-    # (GR rc-519).  Bodies with usable elements get their own saving.
-    aerocapture_dv_savings_m_s: float = 4_000   # fallback only, when elements are unusable
-    # TPS mass = 15% of returned payload AT AN 11 km/s EARTH ENTRY, the
-    # lunar-return class.  Until calc 1.47.0 it was flat whatever the entry
-    # speed, optimistic for every faster return (General_Research rc-134).
-    heat_shield_frac_of_payload: float = 0.15
-    # Since calc 1.47.0 an Earth entry scales it with its own speed,
-    # v_e = sqrt(v_inf^2 + v_esc^2) at a 125 km interface, as
-    # frac * (v_e / 11 km/s) ** 1.107.  The exponent is Dec & Braun's
-    # ablative sizing tool (AIAA 2006-780, Table 2): one Apollo-shaped capsule
-    # needs 8.324 cm of PICA at the stagnation point at 11 km/s and 10.873 cm
-    # at 14 km/s, and at fixed geometry and material the shield's mass goes
-    # with its thickness: ln(10.873 / 8.324) / ln(14 / 11) = 1.107.  Two
-    # points of one design, so above 14 km/s it is an extrapolation, and a
-    # mild one: radiative heating climbs faster than this there (Alpert et
-    # al. 2024 size for 16.5 km/s).  A Mars aerocapture or entry keeps the
-    # flat fraction: CO2 entry at 5-7 km/s is a different regime the two
-    # points do not cover.  False restores the flat fraction everywhere.
-    scale_tps_with_entry_speed: bool = True
-    # The entry speed `heat_shield_frac_of_payload` is quoted at: 11 km/s,
-    # Dec & Braun's lunar-return case.
-    tps_reference_entry_km_s:   float = 11.0
-    # Shield mass goes as entry speed to this power: ln(10.873 / 8.324) /
-    # ln(14 / 11) from Dec & Braun's two PICA thicknesses.
-    tps_entry_speed_exponent:   float = 1.107
-
-    # ─── ISRU  (return propellant manufactured at the asteroid) ──────────────
-    # Return propellant is not hauled outbound; it is electrolysed from mined
-    # water.  Available only where that is physically possible, a hydrolox
-    # stage at a body with a non-zero ice fraction, and the rock it takes to
-    # make it is dug, timed, powered and charged like any other feed.  See
-    # isru_feed_kg_per_kg_propellant.
-    #
-    # v1.10.0 flipped this default from False to True.  It used to be False
-    # because it was a blanket switch that handed free propellant to bodies
-    # with no water and to propellants nobody can synthesise; now that it is
-    # gated on the chemistry and costed on the feed, denying it outright would
-    # be modelling every mission as having declined an option a real programme
-    # would evaluate.
-    use_isru_return_propellant:    bool  = True
-    # v1.32.0: making the propellant costs ENERGY and a PLANT, and both are now
-    # flown.  Module 3's `isru_processing_wh_per_kg` (hydrolox 15,200 Wh/kg:
-    # electrolysis and liquefaction, on top of liberating the water) is added
-    # to the power plant the array is sized for, and the electrolysis and
-    # liquefaction plant rides on the rig at Module 3's "ISRU propellant plant
-    # throughput", costed at the rig's rate exactly as the refinery is.  A
-    # propellant used as it comes (water, steam, rock) states 0.0 and pays
-    # nothing here.  False restores the v1.31.0 model, in which neither existed.
-    model_isru_processing:         bool  = True
-
-    # A flat OPEX per kg of propellant made.  It was $50/kg until v1.32.0 and
-    # carried no source; its comment said it paid for electrolysis,
-    # liquefaction and cryo storage, which `model_isru_processing` now charges
-    # as the energy and the plant they are, and it was billed on water ISRU,
-    # which does none of the three.  RETIRED at 0.0, and kept so a v1.31.0 run
-    # reproduces with 50.0.  The mining, hauling and water-liberation energy
-    # were never in it; they are charged through the feed, the dig time and the
-    # power plant.
-    isru_processing_usd_per_kg:    float = 0.0
-
-    # ─── COST AMORTISATION & FINANCIAL ───────────────────────────────────────
-    # Spacecraft development NRE (~$588M for OSIRIS-REx class).  If 1, the
-    # first mission carries the full NRE; raise N to spread across a fleet.
-    # N = 1 is a fixed scenario setting, not an estimate of an actual
-    # campaign or fleet size (GR rc-647).
-    nre_amortization_missions: int   = 1
-    # ─── PROGRAMME SCALE AND FLEET SIZE (v1.15.0) ────────────────────────────
-    # `nre_amortization_missions` above is N, the programme size, and until
-    # v1.15.0 it was an INPUT; the curve of answer-against-N was mapped by
-    # re-running the entire pipeline at N = 1, 10, 100.  Three points do not
-    # locate an optimum, and since v1.14.0 there IS an interior optimum to
-    # locate: making market saturation see the programme's concurrent output
-    # turned a monotone curve into one that comes back up.
-    #
-    # True searches N jointly with vehicle, propellant, return mode, propellant
-    # sourcing, rendezvous apsis, power source and concentration ratio, exactly
-    # as this module already requires of any architecture axis, and resolves it
-    # with `selection_key` like all the others.  `nre_amortization_missions`
-    # then becomes the FLOOR of the search rather than the answer.
-    #
-    # ⚠️  DEFAULT TRUE as of v1.17.0, and this is STILL the one axis in the
-    # module that is not a correction.  Everything else on the "stopped giving
-    # away" list fixes something the model was getting free; this one changes
-    # the QUESTION, from "the best single mission to this rock at N missions"
-    # to "the best programme built around it", sizing the fleet, the schedule
-    # and N together.  Two different answers to two different questions, and
-    # the flag is how you say which you are asking.
-    #
-    # ⚠️  READ THIS BEFORE QUOTING ANY OLDER TABLE.  Almost every table in
-    # versions.md older than calc 1.17.0 is N = 1, so a default run no longer
-    # reproduces them; set this False to do that.  This comment
-    # used to argue the flip would "silently retire every committed figure at
-    # once with no way to reproduce them", and the second half of that was the
-    # real objection: the two settings had never been measured side by side on
-    # the real population, so OFF was the only anchor anyone had.
-    #
-    # That is no longer true.  The full cislunar 2x2 was measured on the full
-    # 1.55 M-row catalog on 2026-08-11 (calc 1.16.0) and is in versions.md, and
-    # the OFF cells reproduce their committed values exactly: 26.7863x raw and
-    # 20.5895x beneficiated, both unmoved across four releases.  The N = 1
-    # answer is now a recorded measurement rather than a thing you would lose.
-    #
-    # It is NOT free.  Measured at 2.98x runtime on the full raw cislunar cell
-    # on calc 1.16.0 (1,307 s -> 3,890 s); on 1.17.7 it is 1.71x (733 s ->
-    # 1,253 s), which is MEASURED_CELL_SECONDS below and is where every banner
-    # quoting this ratio reads it from.  The cost is real because the 2-D
-    # (F, W) search prices 40
-    # programmes per surviving candidate against the 1-D ladder's 8.  The
-    # sample this release was developed on predicted 1.10x, and v1.15.0's
-    # 1-D ladder measured 1.51x; neither carries over.
-    #
-    # ✅  THE KNOWN GAP THIS COMMENT USED TO DESCRIBE IS CLOSED IN v1.16.0 by
-    # `model_programme_calendar` below.  It read: the fleet is only ever the
-    # MINIMUM that can fly N missions, because a programme of F ships flying
-    # `trips` campaigns each spans `trips × mission_duration` of calendar and
-    # nothing charged for it, so buying a second ship only ever added market
-    # saturation, and F never wanted to exceed ceil(N / trips).  Fleet size was
-    # a one-sided decision.  It is now two-sided, and the search is
-    # two-dimensional over (F, W) rather than a ladder over F.
-    optimise_programme_scale:  bool  = True
-    # Upper bound on the fleet search.  Not a physical limit; it is where the
-    # ladder stops.  Market saturation lowers marginal revenue as concurrent
-    # output grows, but surplus sold at a constant positive price can leave the
-    # objective improving at every fleet size, so an interior optimum is not
-    # promised; this exists so such a body cannot run the ladder forever.
-    # `build_profitability_catalog` reports how often the winner landed ON this
-    # bound, which is the signal that it is binding rather than bounding, and
-    # a cap-sensitivity check is what shows an optimum is interior.
-    max_fleet_ships:           int   = 64
-    # Points in the coarse geometric sweep over fleet size, before the
-    # refinement pass.  Same idiom and same reason as
-    # `concentration_search_steps`: geometric so the cheap end is sampled as
-    # finely as the expensive end, endpoints always evaluated, one refinement
-    # pass around the winner.  Raise it if the fleet curve is being reported at
-    # the ladder's spacing rather than at an integer that means something.
-    programme_search_steps:    int   = 8
-    # v1.15.0.  A rig wears out on DUTY CYCLES as well as on a calendar.
-    # "Mining rig service life" is 15 years and this module turned it into a
-    # mission count by dividing by the stay, so at a short stay one rig served
-    # 12 consecutive campaigns; a bound derived entirely from a figure about
-    # not corroding.  Module 3 v1.12.0's "Mining rig maximum trips" is the
-    # missing half; `rig_trips_per_ship` takes the min of the two.  False
-    # restores the calendar-only cap and reproduces 1.14.2 exactly.
-    model_rig_trip_limit:      bool  = True
-    # ─── PROGRAMME CALENDAR TIME (v1.16.0) ───────────────────────────────────
-    # A programme takes YEARS, and until v1.16.0 it took none of them.  WACC
-    # compounds each mission's up-front costs over `mission_duration_yr` and
-    # stops, which is right for one mission and wrong for a programme: the bus
-    # NRE, the autonomy NRE and the rig are bought ONCE, at t = 0, and then
-    # amortised across W campaigns that a single rig can only fly one after
-    # another.  Those three lines are carried across the whole programme span
-    # and were being compounded over one mission's worth of it.
-    #
-    # True charges the difference; see `programme_calendar_multipliers` for
-    # the derivation and for why the rig's salvage credit is compounded the
-    # OTHER way.  Exactly 1.0 at W = 1, so every single-mission figure in this
-    # project is untouched, which is every committed figure except the
-    # N = 10 / N = 100 curve.
-    #
-    # It also makes the programme search two-dimensional.  Campaigns-per-ship
-    # was not previously a decision, every lever improved with N, so the
-    # optimum was always the top of a fleet band, and the calendar charge is
-    # the term that pushes back.  See `programme_options`.
-    #
-    # False restores 1.15.0 exactly: the calendar multipliers become 1.0, the
-    # fleet ladder goes back to one dimension at N = F × trips, and
-    # `missions_sharing_rig` goes back to `min(N, trips)`.
-    model_programme_calendar:  bool  = True
-    # Share of the NRE line already paid for inside the per-kg recurring
-    # hardware rate.  If the Module 3 recurring bracket ($100k-$1M/kg) came
-    # from regressions on total program cost it would carry a development
-    # component, and charging the full OSIRIS-REx $588.5M NRE on top would
-    # double-book it.  But spacecost says that bracket has no registered
-    # source (it once named NICM and SSCM, neither readable), so 0.30 is a
-    # SCENARIO with no derivation (GR rc-518, rc-517).  Set to 0.0 to
-    # restore the pre-v1.4.0 behaviour and book both in full.
-    nre_recurring_overlap_fraction: float = 0.30
-    # COST OF CAPITAL.  Time-value of money: compound up-front costs over
-    # mission_duration_yr, bucketed so an end-of-mission line is not inflated
-    # by the whole duration.  The rate is Module 3's "Cost of capital (WACC)"
-    # row (0.10), not a field here.
-    #
-    # ⚠️  DEFAULT FALSE as of v1.22.0, and it is the same scope objection as
-    # insurance and the learning curve: a discount rate is a statement about
-    # whose money this is, and this module does not know.  It prices the
-    # marginal physics and hardware of moving a kilogram; 10% compounded over a
-    # 5-to-12-year mission is a financing assumption layered on top of that,
-    # and it is a LARGE one -- an up-front line is worth roughly twice its face
-    # value under it, which is the multiplier v1.20.0 measured on the insurance
-    # premium and it applies to every up-front line in the cascade.
-    #
-    # Two consequences worth knowing before you flip it back:
-    #   • it also silences `model_programme_calendar`, whose multipliers are
-    #     both exactly 1.0 at wacc = 0 by construction, so the programme's
-    #     calendar charge goes with it.  That term IS the time-value of a
-    #     programme's span; there is nothing left of it at a zero rate.
-    #   • it removes the only term that penalises a long mission for being
-    #     long in MONEY.  Duration still binds through the dig, the windows,
-    #     the rig's life and `max_mission_duration_yr`, all of which are
-    #     physical.
-    apply_wacc_compounding:    bool  = False
-
-    # Flat contingency on the whole cost cascade, applied after every other
-    # line and before WACC.  0.20 is at or below what NASA missions have
-    # actually grown: 12 of the 13 CADRe missions spent as much as or more
-    # than the reserves they held at PDR (Whitley & Shinn 2012, NTRS
-    # 20120002314), and prior studies put average cost growth at 23-77% (NRC
-    # 2010, Controlling Cost Growth of NASA Earth and Space Science Missions).
-    contingency_fraction:      float = 0.20
-
-    # ─── VEHICLE / PROPELLANT SELECTION ──────────────────────────────────────
-    # None = use everything operational; set lists to restrict candidates.
-    candidate_vehicles:        Optional[List[str]] = None
-    candidate_propellants:     Optional[List[str]] = None  # and the same, for propellants
-
-    # False admits Stage 3's development and concept rows.  That is where the
-    # 10,000 g launchers live, and max_payload_accel_g is what keeps them out
-    # once they are admitted.
-    operational_vehicles_only: bool = True
-    # v1.11.0.  Module 3 v1.9.0 grew the propellant table from 7 rows to 40,
-    # and 17 of the additions are development or concept hardware: nuclear
-    # thermal, VASIMR, fusion, an Orion pulse drive.  Left ungated, a search
-    # that maximises profit flies every asteroid on the Orion drive.  This
-    # mirrors `operational_vehicles_only` exactly: True keeps the search to
-    # propellants that have actually moved a spacecraft.  Retired rows
-    # (mercury ion) are excluded either way.
-    operational_propellants_only: bool = True
-
-    # ─── DISPLAY ─────────────────────────────────────────────────────────────
-    top_n_preview:             int = 20   # rows in the printed top-N ranking
-    # Cap on rows evaluated.  0 = evaluate every row, and that is the default
-    # as of v1.13.0.
-    #
-    # It used to default to 5,000, which silently truncated any real run: Stage
-    # 1 v1.1.0 can hand this module ~1.55 M asteroids and the old default threw
-    # away 99.7% of them without the word "cap" appearing anywhere except one
-    # line of stdout.  A cap is a thing you ask for when you want a fast
-    # preview, not something a full pipeline run should discover it inherited.
-    #
-    # ⚠️  Budget before setting this to 0 on a big catalog.  MEASURED
-    # 2026-12-19 at cislunar, six physical cores / 12 workers, calc 1.49.10
-    # with Stage 4 in Rust and the catalog cache on, on the full
-    # 1,596,882-row catalog (run12):
-    #     raw, N = 1             418 s     789,182 evaluable rows
-    #     raw, searched          445 s
-    #     beneficiated, N = 1  1,767 s     803,331 evaluable rows
-    #     beneficiated+search  2,052 s     <- BOTH DEFAULT ON since v1.17.0
-    # ⚠️  Do NOT read cislunar as the cheapest destination to run: it is the
-    # second cheapest.  `lunar_surface` takes 0.73-0.88x these figures and the
-    # other six 1.20-2.40x.  All thirty-two cells are in MEASURED_DEST_SECONDS
-    # below and in README.md; the figures above are that table's cislunar row,
-    # and `MEASURED_CELL_SECONDS` below, which the banners read, holds the
-    # same four because run12 measured both.
-    #
-    # ⚠️  DO NOT BUDGET BY SCALING A SMALL RUN.  Scaling a 20,000-row sample
-    # predicted 2.2 h for a raw run that took 42 minutes -- a 3.1x
-    # overestimate.  Fixed costs (worker startup, loading the catalog)
-    # dominate a small run, and parallel efficiency is much better on a large
-    # one, so per-row cost falls sharply with size.  It is not linear.
-    #
-    # ⚠️  And it misses in BOTH directions: the beneficiated cell sat here as
-    # "~2.2 h ESTIMATED" from that same sample's 3.12x ratio, and measured
-    # 10.6 h on calc 1.14.0 -- 4.8x the other way.  versions.md's sampling rule
-    # is the general statement; the four numbers above are measurements.
-    eval_row_cap:              int = 0
-
-    # HOW a cap selects its rows.  Only consulted when eval_row_cap > 0.
-    #   "stride", take every Nth row across the whole sorted catalog
-    #   "head"   - take the first N rows (the pre-v1.13.0 behaviour)
-    #
-    # Stride is the default because the catalog reaches this module sorted by
-    # semi-major axis, so `head` was never a sample of the catalog; it was the
-    # innermost N bodies of it.  At eval_row_cap = 5,000 against a 1.55 M-row
-    # catalog that is everything inside roughly 2.1 AU: no outer belt, no
-    # Hildas, no Trojans, and a spectral mix skewed hard to S-complex.  Every
-    # "quick check before the full run" was being made on a population that
-    # does not resemble the full run.
-    #
-    # Stride keeps the cap deterministic (no RNG, no seed to record) and keeps
-    # tied-row ordering stable, which the parallel path depends on -- see the
-    # `imap` note about pandas' non-stable quicksort in v1.10.1.
-    eval_row_sampling:         str = "stride"
-
-    # ─── PARALLEL EVALUATION  (v1.10.1) ──────────────────────────────────────
-    # Every asteroid is evaluated independently of every other one, so the main
-    # loop is embarrassingly parallel -- and until v1.10.1 it ran on a single
-    # core regardless of the machine.  A full beneficiated destination took
-    # ~2,120 s that way on twelve idle threads.
-    #
-    #   0  - auto.  One worker per logical CPU, scaled down when there are too
-    #        few asteroids to repay the spawn cost (no fork on Windows, so each
-    #        worker is a fresh interpreter plus a pandas import).
-    #   1  - force the serial path.  Use it to profile, or when an outer
-    #        harness already runs one process per destination and the cores are
-    #        spoken for.
-    #  >1  - exactly that many workers, clamped to the CPU count.
-    #
-    # The answer does not depend on this setting.  Chunks are consumed in
-    # submission order, so the result list -- and therefore the output CSV,
-    # including the order of any profit_usd ties -- is what the serial loop
-    # produced.  That was checked rather than assumed, two ways:
-    #   • serial and parallel run over the same rows, CSVs compared by sha256
-    #     -- cislunar beneficiated (1,200 and 6,000 rows), earth_surface raw
-    #     (4,000 rows, 10 workers), mars_surface beneficiated (2,500 rows,
-    #     8 workers, so the separate heliocentric transfer is exercised too).
-    #     Byte-identical, all three.
-    #   • the full catalog through master.py reproduced the committed table
-    #     exactly: cislunar 22.9336x beneficiated (7753, B, 5.405x) and
-    #     31.8269x raw.
-    # If you change anything in the search, re-run the first of those before
-    # trusting a parallel number.
-    parallel_workers:          int = 0
-
-    # Skip (vehicle × propellant × return mode × propellant sourcing) candidates
-    # that provably cannot close their mass budget, instead of proving it again
-    # inside the sizing loop for every power source and every concentration
-    # ratio.  See `_combo_can_close` for why this is exact rather than a
-    # heuristic: it is the loop's OWN first iteration, evaluated in closed form.
-    #
-    # The answer does not depend on this setting.  A candidate it prunes is one
-    # `max_return_payload_kg` would have reported infeasible on entry, so there
-    # is no mission behind it to lose: measured on 68,136 (combo × dv × ISRU)
-    # tuples across both settings at cislunar, zero of the pruned candidates
-    # produced a result when solved in full.
-    #
-    # Turn it OFF to check that claim on a population this repo has not tried,
-    # or to profile the unpruned search.  Do not turn it off because a number
-    # looks wrong; if pruning ever changes an output, that is a BUG in the
-    # pre-filter and the two builds should be diffed column by column.
-    prune_infeasible_combos:   bool = True
-
-    # Skip a (vehicle × propellant × return mode × propellant sourcing × power
-    # source) combo whose best possible result cannot beat the body's best so
-    # far (v1.41.0).  `_combo_key_bound` prices a ceiling on what the combo can
-    # earn and a floor on what it must cost, over every concentration ratio,
-    # repair and programme rung, and a result only ever replaces the incumbent
-    # on a strictly better key, so a skipped combo had nothing to offer.  On
-    # stride samples it skipped 57-60% of combos at every destination tried and
-    # ran 2.3-3.1x faster; a sample does not predict a full cell.
-    #
-    # The answer does not depend on this setting, PROVIDED the bound is
-    # admissible, and that is a proof rather than a measurement: a floor that
-    # is occasionally too high drops a winner without changing the row count,
-    # and a 120-row hash did not see one 1.6x too high.  `verify.py` check 8
-    # asserts the bound on every solve and every rung and must catch a planted
-    # one; check 2 diffs this on and off.  It switches itself off when
-    # `apply_wacc_compounding` is on, which its proof does not cover.  Turn it
-    # off to check that claim, or to profile the full search.
-    prune_dominated_combos:    bool = True
-
-    # Skip the market-capped sale of a programme rung that cannot beat the
-    # ladder's best rung so far (v1.42.0).  The rung's cost is priced exactly
-    # and its revenue at `_rung_gross_ceiling`, the most any market-capped
-    # sale of the mission can fetch, and a rung replaces the ladder's best only
-    # on a strictly better key, so a skipped rung had nothing to offer.  Acts
-    # under `capacity_cap` on a searched programme only, and only on a rung
-    # whose ceilings bind, so where none binds (earth_surface) it neither
-    # saves nor costs anything.
-    #
-    # The answer does not depend on this setting, PROVIDED the ceiling is
-    # admissible, which is a proof in that function's docstring.  `verify.py`
-    # check 8 holds every capped sale to it and must catch a planted one;
-    # check 2 diffs this on and off.  Turn it off to check that claim, or to
-    # profile the full ladder.
-    prune_dominated_rungs:     bool = True
-
-    # ─── PIPELINE VERSION ────────────────────────────────────────────────────
-    # Stamped into every output CSV, and the only way to tell which code
-    # produced a given catalog.  BUMP IT when a change moves any number a run
-    # produces.  The rule is ONE-DIRECTIONAL: changing a number means bumping,
-    # and a bump does NOT mean a number changed, which is why nothing may read
-    # a version as evidence that a result moved.
-    # THE CHANGELOG IS versions.md, NOT THIS COMMENT.  It used to be 1,328 lines
-    # of release notes sitting right here, a second copy of a record versions.md
-    # already held, which is the documentation form of the defect this project
-    # keeps cataloguing; it was also what the dashboard rendered as this field's
-    # help text, because ui_meta scrapes a field's comment block.  Moved out on
-    # 2026-09-02.  Two places to write, neither of them here:
-    #     versions.md > Releases            what the release did, and what it
-    #                                       measured to say so
-    #     versions.md > Module changelogs   this module's own stamp-by-stamp
-    #                                       record: Stage 4 changelog
-    pipeline_version: str = "1.50.1"
-
-
-# ═════════════════════════════════════════════════════════════════════════════
-#  MEASURED RUNTIME: the ONE place these numbers live
-# ═════════════════════════════════════════════════════════════════════════════
-# Wall clock for all thirty-two cells of run12: every destination at both ore
-# states and both programme settings, full 1,596,882-row catalog
-# (`data-2026-12-03`), six physical cores / 12 workers, calc 1.49.10 at master
-# 1.99.9, Stage 4 in Rust with the catalog cache on, measured 2026-12-19/20 in
-# one unattended 16-hour run.  The per-cell records are in this repository's
-# `runtimes/`, and `check_docs.py` holds every cell to them.  The same table is in
-# economicspace's README.md, "What a first run costs", and its `verify_docs.py`
-# check 9 holds every cell of that to this dict.
-#
-# 🚨  EVERY user-facing quote of these ratios DERIVES from here: the --help text
-# and run banner in run_pipeline.py, the MASTER CONFIG READY banner in
-# master.py, and the sidebar estimate in ui.py.
-# They used to be five hand-copied literals, and they went stale together: the
-# superseded 1.16.0 figures ("~7x" beneficiation, "~3x" the programme search)
-# were still being PRINTED TO THE USER ON EVERY RUN three releases after the
-# measurement that retired them.  A banner is the most-read copy of a number in
-# this project and was the least checked.  Re-measure, edit here, and every
-# consumer moves with it.
-#
-# 🚨  CISLUNAR IS NOT THE CHEAPEST DESTINATION TO RUN.  `lunar_surface` is
-# cheaper on all four cells (0.73x to 0.88x of cislunar in this campaign), and
-# the span away from cislunar on the default cell is 0.73x to 2.27x, so a
-# destination factor is a RANGE THAT STRADDLES ONE, not a penalty.  This
-# comment said otherwise until 2026-09-15; the claim was a summary nobody
-# re-derived and it had spread to six files.  Derive it from this table (see
-# `dest_cost_span`) rather than typing it again.
-#
-# The campaigns this replaced (run10 at calc 1.48.0, Rust before the native
-# search; the 2026-09 seven-destination one at calc 1.21.2, Python) are in
-# versions.md with their figures; a ratio between two campaigns is a
-# cross-release ratio and is not one this table answers.
-MEASURED_DEST_CALC = "1.49.10"         # the release the campaign below ran at
-MEASURED_DEST_SECONDS: Dict[str, Tuple[int, int, int, int]] = {
-    # destination: (raw N=1, raw searched, benef N=1, benef + searched)
-    # Ordered cheapest-default-cell first, which is NOT the delivery-cost order.
-    "lunar_surface": (   366,    382,  1_385,  1_507),
-    "cislunar":      (   418,    445,  1_767,  2_052),
-    "earth_surface": (   504,    581,  2_287,  2_710),
-    "geo":           (   505,    534,  3_049,  3_118),
-    "mars_surface":  (   525,    568,  2_549,  3_241),
-    "leo":           (   548,    555,  2_896,  3_287),
-    "gto":           (   622,    674,  3_359,  4_144),
-    "mars_orbit":    (   624,    674,  4_235,  4_660),
-}
-
-# The four cislunar cells, by (use_beneficiation, optimise_programme_scale),
-# AT THE CURRENT RELEASE: what a run costs today, which is what every banner
-# needs.  `check_docs.py` reads them from the run's log in `runtimes/` rather
-# than trusting these four digits.
-#
-# 🚨  NEVER DERIVE THIS FROM THE CISLUNAR ROW ABOVE, OR THAT ROW FROM THIS.
-# The row above belongs to a campaign (every destination at one release),
-# these four to whichever release last measured the cislunar cells.  They
-# agree at calc 1.49.10 only because one campaign (run12) measured both; the
-# next cislunar re-measurement moves these and must leave the campaign alone.
-#
-# The shape, which is what the two banner ratios print:
-#
-#     ratio                       calc 1.21.2   calc 1.22.0   calc 1.48.0   calc 1.49.8   calc 1.49.10
-#                                                               (Rust)        (native loop) (CSV, cache)
-#     beneficiation, searched        3.42x         8.11x          7.92x         3.79x         4.61x
-#     programme search, raw          3.05x         1.96x          1.03x         1.10x         1.06x
-#     both on, against raw N = 1    10.43x        15.89x          8.19x         4.19x         4.91x
-#
-# ⚠️  THE COLUMNS ARE DIFFERENT RELEASES MEASURED IN DIFFERENT SESSIONS, so
-# the table says what each release cost, not what moved the shape between
-# them (versions.md, "Runtime: NOT measured", scores what a cross-session
-# ratio is worth).  The programme search costing almost nothing on raw ore
-# at 1.48.0 is consistent with the rung bound (calc 1.42.0) and the ladder
-# running in Rust, and was not separately measured.
-#
-# ⚠️  AT 1.49.8 A CELL HAS A FIXED SERIAL COST THAT SHAPES THESE RATIOS: about
-# 47 s loading the catalog before the pool starts and about 130 s after the
-# last chunk (the parent building, sorting and writing the result frame),
-# timed from the run11 logs.  That is about a third of a raw cell and under a
-# tenth of a beneficiated one, so the beneficiation ratio fell mostly because
-# the per-row work fell, and partly because a fixed cost now sits on both
-# sides of it.  calc 1.49.9 (the native CSV writer) and 1.49.10 (the catalog
-# cache, on in run12) cut that fixed cost: the raw cell lost 113 s and the
-# default cell 169 s against 1.49.8, so the beneficiation ratio ROSE again
-# because the raw side shrank more.  The fixed cost was not re-timed.
-MEASURED_CELL_CALC = "1.49.10"         # the release these four were measured at
-MEASURED_CELL_SECONDS: Dict[Tuple[bool, bool], int] = {
-    (False, False):     418,   # ore, one mission
-    (False, True):      445,   # ore, searched
-    (True,  False):   1_767,   # concentrate, N = 1
-    (True,  True):    2_052,   # both <- DEFAULT ON
-}
-MEASURED_CELL_ROWS = 1_596_882   # catalog the cells above were measured on
-
-
-def measured_cell_provenance(current_version: str = None) -> str:
-    """" (measured at calc X)" when the cells above are behind the running code.
-
-    Empty when they are current, so a banner reads cleanly on the common path
-    and grows a stamp exactly when the figure it prints stops belonging to the
-    release printing it.  This file's own rule everywhere else is that a wall
-    clock is only ever true of the release it names; a banner that quotes one
-    without naming a release is relying on somebody having re-measured.
-    """
-    if current_version is None:
-        current_version = CalcConfig.pipeline_version
-    if current_version == MEASURED_CELL_CALC:
-        return ""
-    return " (measured at calc %s)" % MEASURED_CELL_CALC
-
-
-def expected_cell_seconds(destination: str, beneficiated: bool = True,
-                          search: bool = True) -> Optional[int]:
-    """Best available wall clock for one cell, per destination.
-
-    Cislunar comes from `MEASURED_CELL_SECONDS` (calc `MEASURED_CELL_CALC`) and
-    every other destination from `MEASURED_DEST_SECONDS` (the campaign at
-    calc `MEASURED_DEST_CALC`), because that is the newest measurement each
-    one has.  This is
-    what the launcher menus quote before somebody commits an afternoon.
-
-    None for a destination that has never been run on the full catalog (`gto`
-    from master v1.54.0 until the 2026-11/12 campaign): it has no row, by the rule that a row is added only
-    once a cell is measured, and a KeyError here would crash the reader that
-    asked instead of letting it say there is no figure.
-
-    🚨  NEVER TAKE A RATIO OF TWO OF THESE.  Two destinations can come back
-    from different releases, and a cross-release ratio is the arithmetic this
-    project has failed at repeatedly.  `dest_cost_span` exists for that
-    question and deliberately reads the campaign table alone, so every
-    destination in it shares one release.
-    """
-    if destination == "cislunar":
-        return MEASURED_CELL_SECONDS[(bool(beneficiated), bool(search))]
-    if destination not in MEASURED_DEST_SECONDS:
-        return None
-    i = (2 if beneficiated else 0) + (1 if search else 0)
-    return MEASURED_DEST_SECONDS[destination][i]
-
-
-def dest_cost_span(beneficiated: bool = True, search: bool = True,
-                   base: str = "cislunar"):
-    """What a cell costs at the other destinations, relative to `base`.
-
-    Returns `((ratio, name), (ratio, name))` -- cheapest and dearest of every
-    destination except `base`, on the cell named by the two flags.  On the
-    default cell that is `((0.73, "lunar_surface"), (2.27, "mars_orbit"))`.
-
-    ⚠️  THE LOW END IS BELOW ONE, and that is the whole reason this exists.
-    The hand-typed `_DEST_FACTOR = (2.2, 3.0)` it replaced was introduced as
-    "how much longer the others run", which assumes a penalty; `lunar_surface`
-    is FASTER than cislunar on all four cells.  Callers that print this must
-    say "span", not "slower".
-
-    The NAMES come back with the ratios so a caller never has to re-derive
-    which destination is which, which is how a second copy of this table would
-    get started.
-    """
-    i = (2 if beneficiated else 0) + (1 if search else 0)
-    ref = float(MEASURED_DEST_SECONDS[base][i])
-    other = sorted((v[i] / ref, d)
-                   for d, v in MEASURED_DEST_SECONDS.items() if d != base)
-    return other[0], other[-1]
-
-
-def beneficiation_cost_ratio(search: bool = False) -> float:
-    """How much longer a beneficiated pass takes than a raw one, same search."""
-    return (MEASURED_CELL_SECONDS[(True, search)]
-            / MEASURED_CELL_SECONDS[(False, search)])
-
-
-def programme_search_cost_ratio(beneficiated: bool = False) -> float:
-    """How much longer the programme search takes than N = 1, same ore."""
-    return (MEASURED_CELL_SECONDS[(beneficiated, True)]
-            / MEASURED_CELL_SECONDS[(beneficiated, False)])
-
-
 CONFIG = CalcConfig()
 os.makedirs(CONFIG.output_dir, exist_ok=True)
 
@@ -1619,13 +124,8 @@ print(f"OK  Configuration loaded - output dir: {CONFIG.output_dir}")
 print(f"    Hardware       : {CONFIG.mining_hardware_kg:,.0f} kg mining rig "
       f"+ {CONFIG.return_vehicle_dry_kg:,.0f} kg return-capsule dry")
 print(f"    Mining cap     : {CONFIG.max_mining_fraction:.0%} of asteroid mass per mission")
-# Default ON as of v1.17.0, and the cost is quoted from MEASURED_CELL_SECONDS
-# rather than typed, so a re-measurement cannot leave this banner behind.
 print(f"    Beneficiation  : "
-      + ("concentrate, ~%.1fx the runtime of a raw pass%s "
-         "(search also prices not concentrating at all)"
-         % (beneficiation_cost_ratio(CONFIG.optimise_programme_scale),
-            measured_cell_provenance(CONFIG.pipeline_version))
+      + ("concentrate (search also prices not concentrating at all)"
          if CONFIG.use_beneficiation else
          "off - run-of-mine ore at bulk grade"))
 print(f"    Return mode    : "
@@ -1636,10 +136,8 @@ print(f"    Architecture   : "
 print(f"    Contingency    : {CONFIG.contingency_fraction:.0%}  |  "
       f"NRE amortised over {CONFIG.nre_amortization_missions} mission(s)")
 print(f"    Programme      : "
-      + ("(fleet <= %d) x (campaigns/ship) searched; N follows (~%.1fx runtime%s)"
-         % (CONFIG.max_fleet_ships,
-            programme_search_cost_ratio(CONFIG.use_beneficiation),
-            measured_cell_provenance(CONFIG.pipeline_version))
+      + ("(fleet <= %d) x (campaigns/ship) searched; N follows"
+         % CONFIG.max_fleet_ships
          if CONFIG.optimise_programme_scale else
          f"fixed at N = {CONFIG.nre_amortization_missions} "
          f"(set optimise_programme_scale to search it)"))
@@ -1964,6 +462,21 @@ _CATALOG_PROVENANCE: Dict[str, Tuple[int, str]] = {
 }
 
 
+_WARNINGS: List[dict] = []         # this run's, for its result's manifest
+
+
+def _warn(code: str, *lines: str) -> None:
+    """Print a warning, and keep it for the manifest beside the result.
+
+    A run that goes on after a warning writes a file that looks like any other,
+    and the log it was said in is thrown away.  `code` is a name to test for,
+    so nobody has to search for the words.
+    """
+    print("\n".join(lines))
+    said = " ".join(lines).split()                  # its first word is WARN or FAIL
+    _WARNINGS.append({"code": code, "text": " ".join(said[1:])})
+
+
 def load_all_catalogs(config: CalcConfig) -> Dict[str, pd.DataFrame]:
     """Load and lightly normalise the three upstream catalogs."""
     print("\n  Loading upstream catalogs ...")
@@ -2113,7 +626,8 @@ def destination_check(catalogs: Dict[str, pd.DataFrame], config: CalcConfig) -> 
     """
     minerals = catalogs.get("minerals")
     if minerals is None or "delivery_destination" not in minerals.columns:
-        print("     WARN   Module 2 catalog carries no `delivery_destination` "
+        _warn("destination_unknown",
+              "     WARN   Module 2 catalog carries no `delivery_destination` "
               "column (pre-v1.3.0) - cannot verify pricing matches this "
               "mission architecture.  Re-run Module 2.")
         return
@@ -2125,13 +639,14 @@ def destination_check(catalogs: Dict[str, pd.DataFrame], config: CalcConfig) -> 
         print(f"     OK  Delivery destination '{mine}' - {arch['label']}")
         return
 
-    print(f"     FAIL  DESTINATION MISMATCH - the prices and the mission disagree.")
-    print(f"          Module 2 priced the material for : {stamped}")
-    print(f"          Module 4 is flying it to         : {mine}")
-    print(f"        -> Every profit number in this run is meaningless.  Set both")
-    print(f"          MINERAL_CONFIG.delivery_destination and")
-    print(f"          CALC_CONFIG.delivery_destination to the same value and")
-    print(f"          re-run Module 2 before Module 4.")
+    _warn("destination_mismatch",
+          "     FAIL  DESTINATION MISMATCH - the prices and the mission disagree.",
+          f"          Module 2 priced the material for : {stamped}",
+          f"          Module 4 is flying it to         : {mine}",
+          "        -> Every profit number in this run is meaningless.  Set both",
+          "          MINERAL_CONFIG.delivery_destination and",
+          "          CALC_CONFIG.delivery_destination to the same value and",
+          "          re-run Module 2 before Module 4.")
 
 
 def phase_price_check(catalogs: Dict[str, pd.DataFrame]) -> bool:
@@ -2178,7 +693,7 @@ def phase_price_check(catalogs: Dict[str, pd.DataFrame]) -> bool:
     return False
 
 
-def integrity_check(catalogs: Dict[str, pd.DataFrame]) -> None:
+def integrity_check(catalogs: Dict[str, pd.DataFrame], config: CalcConfig) -> None:
     """Verify every mineral named by Module 1 is priced by Module 2.
 
     This catches the silent failure where a future Module 1 taxonomy edit
@@ -2191,7 +706,8 @@ def integrity_check(catalogs: Dict[str, pd.DataFrame]) -> None:
     mineral_set = set(catalogs["minerals"]["name"].astype(str))
 
     if "comp_minerals" not in asteroids.columns:
-        print("     WARN  asteroid catalog has no `comp_minerals` column - skipping check")
+        _warn("minerals_unchecked",
+              "     WARN  asteroid catalog has no `comp_minerals` column - skipping check")
         return
 
     # Every unique mineral name the asteroid catalog references.
@@ -2226,10 +742,10 @@ def integrity_check(catalogs: Dict[str, pd.DataFrame]) -> None:
     extra   = mineral_set - referenced
 
     if missing:
-        print(f"     FAIL  {len(missing)} mineral(s) named by Module 1 but ABSENT in Module 2:")
-        for m in sorted(missing):
-            print(f"          * {m}")
-        print("        -> Module 4 will treat these as zero-value contributions.")
+        _warn("minerals_unpriced",
+              f"     FAIL  {len(missing)} mineral(s) named by Module 1 but ABSENT in Module 2:",
+              *(f"          * {m}" for m in sorted(missing)),
+              "        -> Module 4 will treat these as zero-value contributions.")
     else:
         print(f"     OK  All {len(referenced)} referenced minerals are priced by Module 2")
 
@@ -2239,7 +755,7 @@ def integrity_check(catalogs: Dict[str, pd.DataFrame]) -> None:
         print(f"     NOTE   Module 2 prices {len(extra)} extra rows not named by Module 1 "
               f"(expected: elements + ice + bulk categories)")
 
-    schema_check(catalogs)
+    schema_check(config)
     # The VALUE half of the same question: schema_check asks whether the
     # columns and rows are present, stamp_check asks whether the file was
     # written by the Module 3 in this process.  A catalog can pass the
@@ -2247,98 +763,25 @@ def integrity_check(catalogs: Dict[str, pd.DataFrame]) -> None:
     stamp_check(catalogs)
 
 
-# Columns Module 3 v1.9.0 added that Module 4 v1.11.0 needs.  Each maps to the
-# behaviour that silently reverts when the column is absent.
-_MODULE3_REQUIRED = {
-    "propellants": {
-        "tank_kg_per_L":  "propellant tankage reverts to ZERO MASS — every tank flies free",
-        "status":         "the maturity gate cannot fire; development and concept rows may enter the search",
-        "restartable":    "solid motors are not excluded, and a solid cannot fire a return burn",
-        "propellantless": "sails are not excluded and report an unbounded payload",
-        "thruster_kg_per_n":   "the electric stage is sized on POWER alone — micronewton devices (PPT, electrospray, FEEP) fly as multi-tonne cargo tugs",
-        "thruster_efficiency": "every electric thruster reverts to one shared 60% efficiency; a PPT is really ~8% and needs ~9x the array",
-        "isru_processing_wh_per_kg": "ISRU hydrolox is electrolysed and liquefied for FREE — no energy, no array, no plant",
-    },
-    "vehicles": {
-        "tanker_flights_for_escape": "orbital refuelling is not charged; a refuelled escape payload is priced at one launch",
-        "origin": "non-Earth launch systems are not excluded, and their payload columns are annual throughput",
-    },
-}
+def schema_check(config: CalcConfig) -> None:
+    """Warn when an upstream table predates the columns and rows this module reads.
 
-# ── Module 3 ops ROWS this version needs  (v1.14.0) ──────────────────────────
-# The ops table is keyed by category, not by column, so a missing figure is a
-# missing ROW and `schema_check` above, which tests columns, cannot see it.
-# LESSONS.md names that hole explicitly ("schema_check() checks COLUMNS, not
-# VALUES, and that is a real hole"), and it has already cost one full
-# measurement pass: the v1.12.0 argon tables were rewritten, Stage 3 was
-# re-run, the CSV did not land, and two full-catalog runs were measured against
-# the table being replaced with nothing anywhere saying so.
-#
-# `_ops_value` defaults every one of these, silently and flatteringly, so the
-# rows that would revert a MODEL TERM (rather than nudge a price) are named
-# here with the behaviour their absence restores.
-_MODULE3_REQUIRED_OPS = {
-    "Eclipse / night-side dark fraction":
-        "the processing plant is sized on a continuous draw — the sun never sets on the rig",
-    "Energy storage usable specific energy":
-        "night-side energy storage has no specific energy and is not massed",
-    "Power-system row baseline dark period":
-        "the LEO-eclipse battery inside the 60 W/kg row is charged twice",
-    "Volatile cargo containment":
-        "water cargo flies with no sealed hold — it is sold at the depot and never kept cold",
-    "RTG specific power":
-        "the radioisotope branch is unreachable; every distant body flies a 1/r²-starved array",
-    "Power processing unit specific mass":
-        "the PPU reverts to the lumped 8 kg/kW thruster+PPU figure",
-    "Mining rig maximum trips":
-        "the rig wears out on a calendar alone — 12 consecutive campaigns at a short stay, "
-        "so the fleet never has to grow and programme scale is bounded by nothing",
-    "ISRU propellant plant throughput":
-        "the electrolysis and liquefaction plant is sized at a guessed 7.28 kg/yr per kg "
-        "instead of Module 3's figure",
-}
-
-
-def schema_check(catalogs: Dict[str, pd.DataFrame]) -> None:
-    """Warn when an upstream table predates the columns this module reads.
-
-    Stage 3 is the cheap stage, so it is the one people skip re-running, and
-    every one of these columns fails SILENTLY when missing, because the code
-    that reads them is written to tolerate a pre-v1.9.0 catalog.  Tolerating it
-    quietly is how a run ends up flying every propellant tank for free and
-    reporting a number that looks like a result.
-
-    This is the same lesson as `_SSODNET_REQUIRED` in Module 1: a projection
-    that tolerates missing columns must still ASSERT the ones it cannot work
-    without.
+    Each one fails SILENTLY when missing, because the code that reads it is
+    written to tolerate an older table.  Tolerating it quietly is how a run
+    ends up flying every propellant tank for free and reporting a number that
+    looks like a result.  `ready.py` has the list, for every table; the one
+    that was here until spacemission 0.2.0 had nine of the 72 columns.
     """
-    stale = []
-    for key, needed in _MODULE3_REQUIRED.items():
-        df = catalogs.get(key)
-        if df is None:
-            continue
-        for col, consequence in needed.items():
-            if col not in df.columns:
-                stale.append((key, col, consequence))
-
-    # v1.14.0: the ops table is row-keyed, so a missing figure is a missing ROW
-    # and the column loop above cannot see it.  Same failure, same silence.
-    ops = catalogs.get("ops")
-    if ops is not None and "category" in ops.columns:
-        have = set(ops["category"].astype(str))
-        for row, consequence in _MODULE3_REQUIRED_OPS.items():
-            if row not in have:
-                stale.append(("ops", f"[{row}]", consequence))
-
+    stale = ready.gaps(config)
     if not stale:
         return
-    print(f"\n     WARN  Module 3 catalog is STALE - {len(stale)} column(s)/row(s) "
-          f"this version reads are missing:")
-    for key, col, consequence in stale:
-        print(f"          * {key}.{col}  ->  {consequence}")
-    print("        -> Re-run Stage 3 (transportation).  It takes seconds, and "
-          "until you do, the numbers below are not comparable to any "
-          "committed figure.")
+    _warn("stale_tables",
+          f"\n     WARN  The input is STALE - {len(stale)} column(s)/row(s) "
+          f"this version reads are missing:",
+          *(f"          * {name}: {what}  ->  {does}" for name, what, does in stale),
+          "        -> The stage that writes a file rebuilds it from its pin and "
+          "overwrites it, so copy asteroid_pipeline/*.csv first. Until then, "
+          "the numbers below are not comparable to any committed figure.")
 
 
 def stamp_check(catalogs: Dict[str, pd.DataFrame]) -> bool:
@@ -2407,17 +850,19 @@ def stamp_check(catalogs: Dict[str, pd.DataFrame]) -> bool:
                 stale.append((key, stage, stamped, str(live)))
 
     if unknown:
-        print(f"\n     WARN  stamp_check has no provenance entry for "
+        _warn("stamps_unchecked",
+              f"\n     WARN  stamp_check has no provenance entry for "
               f"{', '.join(unknown)}; those files were NOT checked.")
 
     if not stale:
         return not unknown
 
-    print(f"\n     WARN  {len(stale)} upstream CSV(s) were written by a "
-          f"different build of the module that owns them:")
-    for key, stage, stamped, live in stale:
-        print(f"          * {key}.csv stamped {stamped} - "
-              f"Stage {stage} in this process is {live}")
+    _warn("different_build",
+          f"\n     WARN  {len(stale)} upstream CSV(s) were written by a "
+          f"different build of the module that owns them:",
+          *(f"          * {key}.csv stamped {stamped} - "
+            f"Stage {stage} in this process is {live}"
+            for key, stage, stamped, live in stale))
     print("        -> The columns and rows are all present, so nothing else "
           "will complain, but a reference VALUE may be a release out of date.")
     print("        -> This may be DELIBERATE. Several releases changed no CSV "
@@ -2994,570 +1439,6 @@ def _cargo_water_kg(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Δv RESOLVER  (v1.4.0, per-asteroid, from orbital elements)
-# ─────────────────────────────────────────────────────────────────────────────
-# Until v1.4.0 every asteroid in the catalog received the SAME Δv, because
-# v1.3.5 removed the per-target Asterank override without replacing it.  The
-# consequence was not subtle: on a 150-asteroid run, max_payload_kg,
-# total_cost_usd, m_launch_kg, mission_duration_yr, vehicle and propellant
-# each had exactly ONE unique value across the whole catalog.  Only
-# bulk_value_usd_per_kg varied.  The "profitability ranking" was a ranking of
-# spectral types, and orbital accessibility, the single most important
-# variable in asteroid mining economics, had no effect at all.  A main-belt
-# object at 2.7 AU was costed identically to a co-orbital NEA.
-#
-# The estimator below is a two-impulse patched-conic rendezvous, which is what
-# Shoemaker-Helin approximates and what Module 3's reference table was built
-# from.  Given the asteroid's a / e / i:
-#
-#   1. Transfer ellipse from Earth's orbit (1 AU) to the asteroid's apsis.
-#   2. Departure v_infinity = vector difference between the transfer velocity
-#      and Earth's orbital velocity, including the plane change for i.
-#   3. Δv to leave LEO onto that hyperbola:  √(v_esc² + v_inf²) − v_LEO.
-#   4. Δv to match the asteroid's velocity at the apsis (rendezvous, not
-#      flyby; a mining mission has to stop).
-#
-# Return is the mirror image: the apsis-match burn to get back onto an
-# Earth-intercept trajectory, then either a propulsive capture at Earth
-# (√(v_esc² + v_inf²) − v_LEO again) or an atmospheric entry that costs
-# essentially no propellant but buys a heat shield.  This replaces the flat
-# `aerocapture_dv_savings_m_s` constant with a per-asteroid saving.
-#
-# The validation table lives on asteroid_transfer_dv_km_s.  In summary: within
-# ~10% of both Module 3's reference table and published mission values, which is
-# the accuracy an analytic estimator can honestly claim.  It runs slightly LOW
-# against published figures for the easiest co-orbital targets, where real
-# mission design finds better transfers than a two-impulse apsis match.
-# The floor is the physical one: escaping LEO costs √2·v_LEO − v_LEO ≈
-# 3.22 km/s no matter how accessible the target is.
-#
-# v1.10.0: WHICH apsis to meet the target at is now searched rather than picked
-# by rule, and the search is resolved against the destination being flown; see
-# asteroid_transfer_options_km_s and asteroid_dv_options.
-
-V_EARTH_KM_S     = 29.784              # Earth mean orbital velocity
-MU_EARTH_KM3_S2  = 398_600.4418        # Earth gravitational parameter
-# Equatorial radius 6,378,136.6 m (IERS Conventions 2010, Table 1.1) plus a
-# 200 km circular orbit, NASA's "typical" LEO in the SLS capability tables: a
-# reference-orbit convention, not every mission's orbit (GR rc-356).
-R_LEO_KM         = 6_378.14 + 200.0    # 200-km circular parking orbit
-
-
-# ── Geostationary orbit  (v1.19.0) ───────────────────────────────────────────
-# Every quantity here is a constant of the ORBIT, so all of it is resolved once
-# at import.  `_geo_capture_dv_km_s` runs twice per catalog row on every
-# destination, and re-deriving a per-destination constant per call is defect
-# class 3 in LESSONS.md.
-# A nominal geocentric radius, rebuilt from two published figures: the 35,786
-# km nominal altitude of a circular GEO (NASA-STD-8719.14C, sec. 3.2, p. 13)
-# plus the 6,378.1366 km equatorial radius (IERS Conventions 2010, Table
-# 1.1), 42,164.1366 km, rounded.  Not a more precise dynamical GEO radius
-# (GR rc-600).
-R_GEO_KM = 42_164.14                   # geostationary radius
-# Asteroid arrivals are near the ecliptic and GEO is equatorial, so the
-# capture burn buys 23.44 deg of plane change as well as the speed change.
-# This is the term intuition drops, and it is worth several hundred m/s.
-# 23.44 deg is the J2000.0 obliquity of the ecliptic, epsilon_0 = 84,381.406
-# arcsec = 23.4392794 deg (IERS Conventions 2010, Table 1.1, p. 17), rounded.
-# Arriving exactly in the ecliptic is the nominal assumption; it is not each
-# asteroid's measured inclination (GR rc-601).
-_COS_ECLIPTIC_TILT = math.cos(math.radians(23.44))
-_V_GEO_KM_S      = math.sqrt(MU_EARTH_KM3_S2 / R_GEO_KM)
-_V_ESC_GEO_KM_S  = math.sqrt(2.0) * _V_GEO_KM_S
-_V_LEO_KM_S      = math.sqrt(MU_EARTH_KM3_S2 / R_LEO_KM)
-_V_ESC_LEO_KM_S  = math.sqrt(2.0) * _V_LEO_KM_S
-# The GEO transfer ellipse, LEO perigee to GEO apogee.
-_A_GTO_KM           = (R_LEO_KM + R_GEO_KM) / 2.0
-_V_GTO_PERIGEE_KM_S = math.sqrt(MU_EARTH_KM3_S2 * (2.0 / R_LEO_KM - 1.0 / _A_GTO_KM))
-_V_GTO_APOGEE_KM_S  = math.sqrt(MU_EARTH_KM3_S2 * (2.0 / R_GEO_KM - 1.0 / _A_GTO_KM))
-
-
-def _circularise_at_geo_km_s(v_apogee_km_s: float) -> float:
-    """One apogee burn that circularises at GEO and removes the plane change.
-
-    Law of cosines, not a sum: a burn that changes speed and direction at once
-    costs less than doing both separately, and adding them would overstate
-    every GEO arrival in the model.
-    """
-    return math.sqrt(v_apogee_km_s * v_apogee_km_s
-                     + _V_GEO_KM_S * _V_GEO_KM_S
-                     - 2.0 * v_apogee_km_s * _V_GEO_KM_S * _COS_ECLIPTIC_TILT)
-
-
-# Finishing a GTO-shaped capture: 1.836 km/s, and independent of how fast the
-# spacecraft arrived, which is why it is a constant rather than a term.
-_DV_GTO_APOGEE_TO_GEO_KM_S = _circularise_at_geo_km_s(_V_GTO_APOGEE_KM_S)
-
-# Aerocapture at Earth into an ellipse whose apogee is at GEO, then the same
-# apogee burn.  Drag removes the arrival energy whatever it was, so this is
-# FLAT in v_infinity: 1.737 km/s at every arrival speed.
-#
-# ⚠️  It is not an aerobrake TRIM like the LEO case.  At LEO drag can do the
-# whole job and the propulsive residue is 100 m/s; at GEO drag can only lower
-# the apogee to GEO, and circularising there is still 1.7 km/s of real burn.
-# Copying `DV_AEROBRAKE_TRIM_KM_S` here would understate a GEO arrival by 17x.
-_A_GEO_AEROCAPTURE_KM = ((6_378.14 + 100.0) + R_GEO_KM) / 2.0
-DV_GEO_AEROCAPTURE_ARRIVAL_KM_S = _circularise_at_geo_km_s(
-    math.sqrt(MU_EARTH_KM3_S2 * (2.0 / R_GEO_KM - 1.0 / _A_GEO_AEROCAPTURE_KM)))
-
-R_MOON_ORBIT_KM  = 384_400.0           # lunar mean orbital radius
-# NRHO insertion at apogee, Module 3 DELTA_V_REFERENCE "TLI → NRHO insertion".
-DV_NRHO_INSERTION_KM_S = 0.450
-# Periapsis-raise burn to finish an aerobraked capture, Module 3
-# "NEA → LEO delivery (aerobraked)".
-DV_AEROBRAKE_TRIM_KM_S = 0.100
-# Deorbit from a 200-km circular parking orbit onto an entry trajectory.  Small
-# but not zero, and the all-propulsive Earth-surface return has to pay it: that
-# architecture captures into LEO and then still has to come down.  Standard
-# figure for lowering perigee to ~50 km from a 200-km circular orbit.  A
-# scenario: no source is named, and no entry interface, flight-path angle or
-# capsule is stated (GR rc-599).
-DV_LEO_DEORBIT_KM_S = 0.100
-
-# ── Lunar surface  (v1.6.0) ──────────────────────────────────────────────────
-# From a cislunar (NRHO) depot down to the surface, Module 3 DELTA_V_REFERENCE:
-#   NRHO → LLO   0.73 km/s        LLO → surface   2.05 km/s
-# The descent was 1.87 until calc 1.30.0, when spacecost v0.9.0 re-pinned it to
-# the 2,050 m/s Apollo 15-17 flew (NASA SP-4029).  Typed, not read, so a
-# Delta-v row moving cannot reach Stage 4 without a calc release.
-DV_NRHO_TO_LUNAR_SURFACE_KM_S = 0.730 + 2.050
-
-# ── Mars  (v1.6.0) ───────────────────────────────────────────────────────────
-# Mars GM is the planet's, from JPL's MAR097 satellite ephemeris: 42,828.37362
-# km3/s2 (JPL SSD Planetary Satellite Physical Parameters), to two decimals.
-# The DE440 Mars-SYSTEM GM in JPL's Astrodynamic Parameters, 42,828.375816,
-# rounds to .38; settle which basis is meant before moving it (GR rc-654).
-# The semi-major axis 1.523679 AU is JPL TR 32-77's mean element (Table 2-1,
-# p. 12; its elements run from epoch 1950.0).  NSSDCA's J2000 mean element is
-# 1.52366231 AU, 1.7e-5 AU lower; the 1950.0 figure is the one kept (GR rc-603).
-# The radius under both Mars orbits is NSSDCA's 3,396.2 km equatorial radius.
-MU_MARS_KM3_S2   = 42_828.37           # Mars gravitational parameter
-R_MARS_PARK_KM   = 3_396.2 + 200.0     # 200-km circular parking orbit
-A_MARS_AU        = 1.523_679           # Mars semi-major axis
-# Terminal propulsive descent after aeroentry, Module 3 "Mars entry → surface".
-DV_MARS_RETROPROP_KM_S = 0.800
-# Propulsive descent from low Mars orbit with NO atmospheric help; the
-# fallback when aerocapture is switched off.  Mirrors the 4.1 km/s ascent.
-DV_MARS_POWERED_DESCENT_KM_S = 4.100
-
-# ── Mars orbit depot  (v1.18.0) ──────────────────────────────────────────────
-# The 1-sol elliptical staging orbit, 250 x 33,793 km altitude, Module 3
-# DELTA_V_REFERENCE "Mars arrival -> 1-sol orbit (MOI)".  Its period is 24.60 h
-# against a sol's 24.62, which is where the name comes from, and NASA DRA 5.0
-# stages there for the reason NRHO is the cislunar depot: capture only has to
-# BIND the orbit, and the burn happens deep at periapsis where Oberth pays.
-#
-# Both velocities below are constants of the DEPOT, not of the arriving
-# candidate, so they are resolved once here rather than per call.  That is
-# defect class 3 in LESSONS.md, "a quantity asked at a finer granularity than it
-# has answers", and this function runs twice per catalog row.
-# The altitudes are DRA 5.0's (NASA SP-2009-566, printed p. 22: "a 1-sol
-# orbit (250 km x 33,793 km)"), over NSSDCA's 3,396.2 km equatorial radius
-# (GR rc-693).
-R_MARS_1SOL_PERIAPSIS_KM = 3_396.2 +    250.0
-R_MARS_1SOL_APOAPSIS_KM  = 3_396.2 + 33_793.0
-_A_MARS_1SOL_KM = (R_MARS_1SOL_PERIAPSIS_KM + R_MARS_1SOL_APOAPSIS_KM) / 2.0
-_V_ESC_MARS_1SOL_KM_S = math.sqrt(2.0 * MU_MARS_KM3_S2 / R_MARS_1SOL_PERIAPSIS_KM)
-_V_ELL_MARS_1SOL_KM_S = math.sqrt(MU_MARS_KM3_S2 * (2.0 / R_MARS_1SOL_PERIAPSIS_KM
-                                                    - 1.0 / _A_MARS_1SOL_KM))
-
-
-def _leo_departure_dv_km_s(v_inf_km_s: float) -> float:
-    """Δv to go from circular LEO onto a hyperbola with this v_infinity.
-
-    Symmetric with capture: the same expression gives the propulsive cost of
-    arriving from a hyperbola and circularising back into LEO.
-    """
-    v_leo = math.sqrt(MU_EARTH_KM3_S2 / R_LEO_KM)
-    v_esc = math.sqrt(2.0) * v_leo
-    return math.sqrt(v_esc * v_esc + v_inf_km_s * v_inf_km_s) - v_leo
-
-
-def _cislunar_capture_dv_km_s(v_inf_km_s: float) -> float:
-    """Δv to capture from an arrival hyperbola into a cislunar (NRHO) depot.
-
-    Two burns, and the first one is where the saving lives:
-
-      1. Capture at LOW PERIGEE into an ellipse whose apogee reaches lunar
-         distance.  Burning deep in Earth's well takes the Oberth benefit, so
-         killing the hyperbolic excess costs far less here than it would out
-         at lunar distance:
-             Δv₁ = √(v_esc² + v_inf²) − √(μ(2/r_p − 1/a_ellipse))
-      2. NRHO insertion at apogee, Module 3's 450 m/s.
-
-    The result is markedly CHEAPER than circularising into LEO, because LEO
-    capture has to kill the entire perigee velocity down to circular while
-    this only has to bind the orbit.  At v_inf = 3 km/s: ~0.96 km/s to a
-    cislunar depot against ~3.59 km/s to LEO.
-
-    That is the single most consequential fact in the delivery-architecture
-    model: the destination that pays the most per kilogram is also the
-    cheapest one to reach.
-    """
-    v_leo = math.sqrt(MU_EARTH_KM3_S2 / R_LEO_KM)
-    v_esc = math.sqrt(2.0) * v_leo
-    v_hyp = math.sqrt(v_esc * v_esc + v_inf_km_s * v_inf_km_s)
-    a_ell = (R_LEO_KM + R_MOON_ORBIT_KM) / 2.0
-    v_ell = math.sqrt(MU_EARTH_KM3_S2 * (2.0 / R_LEO_KM - 1.0 / a_ell))
-    return max(0.0, v_hyp - v_ell) + DV_NRHO_INSERTION_KM_S
-
-
-def _geo_capture_dv_km_s(v_inf_km_s: float) -> float:
-    """Propulsive Δv to capture from an arrival hyperbola into GEO.
-
-    Two routes, and unlike the cislunar case NEITHER ALWAYS WINS, so both are
-    priced and the cheaper is taken:
-
-      (a) DIRECT.  Meet GEO at its own radius and kill the hyperbolic excess
-          plus the plane change in one burn out there.  Cheap when the
-          spacecraft arrives slowly, because there is little excess to kill
-          and the burn is done at a low orbital speed.
-
-      (b) OBERTH.  Capture at LEO perigee into a GTO-shaped ellipse, taking
-          the Oberth benefit deep in the well, then circularise and change
-          plane at apogee.  The perigee burn is efficient but the apogee burn
-          is fixed at 1.730 km/s however the spacecraft got there.
-
-    ⚠️  THAT 1.730 IS NOT MODULE 2's 1.836, AND THE TWO MUST NOT BE
-    RECONCILED.  They are the same manoeuvre buying a different plane change.
-    Module 2 prices a kilogram LAUNCHED from Earth, which parks at the 28.5
-    deg of a Canaveral ascent; this module prices a kilogram ARRIVING from an
-    asteroid, which comes in near the ecliptic, 23.44 deg off the equator.
-    Coplanar the same burn would be 1.477, so the inclination is worth 253 m/s
-    on arrival and 359 on launch.  Making them agree would put a launch
-    site's latitude into an interplanetary trajectory.
-
-    (a) wins below v_inf = 3.585 km/s and (b) above it: 2.05 against 2.55 at
-    v_inf = 1, and 4.00 against 3.58 at v_inf = 5.  **That is the difference
-    from `_cislunar_capture_dv_km_s`, where the Oberth route always wins**,
-    and the reason is the apogee burn.  A cislunar depot is captured into by
-    BINDING an ellipse, which costs 450 m/s; GEO has to be circularised into,
-    which costs four times that and does not fall with arrival speed.
-
-    So the destination that is cheapest to reach from an asteroid is still
-    cislunar, at 0.59 km/s against GEO's 2.05, BOTH AT v_inf = 1.  Quote them
-    at one arrival speed or not at all: cislunar's oft-quoted 0.96 is its
-    v_inf = 3 figure, and pairing that with GEO's v_inf = 1 best case compares
-    two different arrivals.  Cislunar wins at every v_inf either way.
-    """
-    # (a) direct capture at the GEO radius
-    v_hyp_at_geo = math.sqrt(_V_ESC_GEO_KM_S * _V_ESC_GEO_KM_S
-                             + v_inf_km_s * v_inf_km_s)
-    direct = _circularise_at_geo_km_s(v_hyp_at_geo)
-
-    # (b) Oberth capture at low perigee, then the fixed apogee burn
-    v_hyp_at_leo = math.sqrt(_V_ESC_LEO_KM_S * _V_ESC_LEO_KM_S
-                             + v_inf_km_s * v_inf_km_s)
-    oberth = ((v_hyp_at_leo - _V_GTO_PERIGEE_KM_S)
-              + _DV_GTO_APOGEE_TO_GEO_KM_S)
-
-    return direct if direct < oberth else oberth
-
-
-def _gto_capture_dv_km_s(v_inf_km_s: float) -> float:
-    """Propulsive Δv to capture from an arrival hyperbola into a GTO depot.
-
-    (v1.31.0.)  One burn, at LEO perigee, down to the GTO perigee speed:
-        Δv = √(v_esc,LEO² + v_inf²) − v_GTO,perigee
-    which is route (b) of `_geo_capture_dv_km_s` without its apogee burn.  The
-    depot is the ellipse itself, so capture only has to BIND it, the same
-    trade NRHO wins on: 1.17 km/s at v_inf = 3, against cislunar's 0.94 and
-    LEO's 3.63 at the same arrival.  Cislunar still wins at every v_inf, by
-    the 0.23 km/s its lunar-distance apogee is worth.
-
-    ⚠️  NO PLANE CHANGE IS CHARGED, AND THAT IS A DECISION, NOT AN OMISSION.
-    The depot is in a 28.5 deg GTO, the plane a Canaveral launch puts its
-    customers in.  An arrival hyperbola can be targeted into any plane that
-    contains its asymptote, at a mid-course cost far inside this model's
-    noise, so an arrival whose asymptote lies within 28.5 deg of the equator
-    reaches the depot's plane for nothing.  Near-ecliptic arrivals do (the
-    ecliptic is 23.44 deg off the equator); a high-inclination body's may not,
-    and for those this figure is OPTIMISTIC.  GEO is different in kind: an
-    equatorial orbit contains only equatorial asymptotes, which is why
-    `_geo_capture_dv_km_s` pays its 23.44 deg on every arrival.  The line of
-    apsides is assumed free too; J2 turns it through all of them in months.
-
-    Never negative: an arrival slower than the GTO perigee speed would already
-    be bound, and nothing in this model arrives that slowly (v_esc,LEO alone
-    is 11.0 km/s against 10.2).
-    """
-    v_hyp_at_leo = math.sqrt(_V_ESC_LEO_KM_S * _V_ESC_LEO_KM_S
-                             + v_inf_km_s * v_inf_km_s)
-    return max(0.0, v_hyp_at_leo - _V_GTO_PERIGEE_KM_S)
-
-
-def _transfer_legs_for_apsis(
-    a: float, e: float, i: float, r_target: float,
-) -> Optional[Dict[str, float]]:
-    """Full Δv leg set for rendezvousing at one specific apsis, in km/s.
-
-    Split out of `asteroid_transfer_dv_km_s` in v1.10.0 so both apsides can be
-    priced and the cheaper one CHOSEN rather than guessed.  See
-    `asteroid_transfer_options_km_s` for why that matters.
-
-    All heliocentric work is in canonical units (Earth orbit radius = 1, Earth
-    orbital speed = 1) and converted to km/s at the end.
-    """
-    if r_target <= 0:
-        return None
-
-    # ── 1. Transfer ellipse from r=1 to r=r_target ───────────────────────────
-    a_t = (1.0 + r_target) / 2.0
-    v_t_at_earth_sq = 2.0 / 1.0 - 1.0 / a_t
-    if v_t_at_earth_sq <= 0:
-        return None
-    v_t_at_earth = math.sqrt(v_t_at_earth_sq)
-
-    # ── 2. v_infinity at Earth departure, plane change included ──────────────
-    # Law of cosines between the transfer velocity and Earth's (speed 1).
-    cos_i = math.cos(math.radians(i))
-    v_inf_sq = v_t_at_earth ** 2 + 1.0 - 2.0 * v_t_at_earth * cos_i
-    v_inf = math.sqrt(max(v_inf_sq, 0.0)) * V_EARTH_KM_S
-
-    # ── 3. LEO departure ─────────────────────────────────────────────────────
-    dv_depart = _leo_departure_dv_km_s(v_inf)
-
-    # ── 4. Apsis rendezvous burn ─────────────────────────────────────────────
-    v_t_at_target_sq = 2.0 / r_target - 1.0 / a_t
-    v_ast_at_target_sq = 2.0 / r_target - 1.0 / a
-    if v_t_at_target_sq <= 0 or v_ast_at_target_sq <= 0:
-        return None
-    dv_match = abs(math.sqrt(v_ast_at_target_sq)
-                   - math.sqrt(v_t_at_target_sq)) * V_EARTH_KM_S
-
-    dv_out = dv_depart + dv_match
-
-    # ── Return legs ──────────────────────────────────────────────────────────
-    # Departing the asteroid costs the same apsis burn in reverse.  What
-    # happens on arrival is the delivery architecture, and it differs by
-    # destination far more than intuition suggests:
-    #
-    #   Earth surface, direct entry, no capture burn at all.  The arrival
-    #     energy is dumped into a heat shield, whose mass the Module 4 cascade
-    #     carries outbound and pushes back through the return burn.
-    #   LEO, propulsive, the most expensive option in the model.  LEO is the
-    #     deepest of the three destinations, so circularising there means
-    #     killing the whole hyperbolic excess AND the escape velocity.
-    #   LEO, aerobraked, trades that Δv for TPS mass and months of passes.
-    #   Cislunar; cheapest, because capture only has to BIND the orbit, and
-    #     the burn happens at low perigee where Oberth pays best.
-    #   Lunar surface, cislunar capture, then NRHO→LLO→surface.  Airless, so
-    #     that last 2.78 km/s is entirely propulsive.
-    #   Mars, not an Earth return at all.  See the separate transfer below.
-    dv_leo_capture = _leo_departure_dv_km_s(v_inf)
-    dv_cislunar    = _cislunar_capture_dv_km_s(v_inf)
-
-    legs = {
-        "dv_out":                 dv_out,
-        "v_inf":                  v_inf,
-        "r_rendezvous_au":        r_target,
-        "ret_earth_surface_aero": dv_match,
-        # v1.10.0: capture into LEO and then LAND is not the same manoeuvre as
-        # capture into LEO and stay there; the capsule still has to come down.
-        # The docstring claimed the deorbit burn all along; it was never added.
-        "ret_earth_surface_prop": dv_match + dv_leo_capture + DV_LEO_DEORBIT_KM_S,
-        "ret_leo_prop":           dv_match + dv_leo_capture,
-        "ret_leo_aero":           dv_match + DV_AEROBRAKE_TRIM_KM_S,
-        "ret_cislunar_prop":      dv_match + dv_cislunar,
-        # v1.19.0: GEO.  The propulsive route is a search over two capture
-        # geometries rather than one formula; see `_geo_capture_dv_km_s`.
-        # The aerocaptured route is FLAT in v_infinity because drag removes
-        # whatever arrival energy there was, and what is left is the
-        # circularisation, which is not a trim.
-        "ret_geo_prop":           dv_match + _geo_capture_dv_km_s(v_inf),
-        "ret_geo_aero":           dv_match + DV_GEO_AEROCAPTURE_ARRIVAL_KM_S,
-        # v1.31.0: a GTO depot.  Propulsively, bind the ellipse at perigee.
-        # Aerocaptured, one drag pass drops the hyperbola onto the GTO-shaped
-        # ellipse and a periapsis raise at apogee lifts it out of the
-        # atmosphere: the LEO trim, which is CONSERVATIVE here, since a raise
-        # from ~100 to 200 km taken at a 42,164 km apogee is ~11 m/s, and the
-        # sourced constant is preferred over a new one, as for mars_orbit.
-        "ret_gto_prop":           dv_match + _gto_capture_dv_km_s(v_inf),
-        "ret_gto_aero":           dv_match + DV_AEROBRAKE_TRIM_KM_S,
-        "ret_lunar_surface_prop": dv_match + dv_cislunar
-                                  + DV_NRHO_TO_LUNAR_SURFACE_KM_S,
-    }
-
-    # ── Mars: a different journey, not a discounted Earth return ─────────────
-    # Delivering to Mars does not go near Earth.  The heliocentric transfer
-    # runs from the asteroid's orbit to Mars' (1.524 AU), so the departure
-    # burn, the arrival v_infinity and the capture are all different numbers.
-    # Many NEAs have aphelia out near Mars, which makes them genuinely closer
-    # to a Mars base than to Earth; a fact the model can only show if this
-    # leg is computed rather than approximated.
-    mars = _asteroid_to_mars_dv_km_s(a, e, i, r_target)
-    if mars is not None:
-        legs.update(mars)
-    return legs
-
-
-def asteroid_transfer_options_km_s(
-    a_au: float, e: float, i_deg: float,
-) -> List[Dict[str, float]]:
-    """Every rendezvous geometry worth pricing for one asteroid (v1.10.0).
-
-    A two-impulse transfer can meet the target at either apsis, and which one
-    is cheaper is a property of the individual orbit; not something a rule can
-    settle in advance.  Until v1.10.0 the estimator applied one:
-
-        r_target = aphelion if aphelion >= 1 AU else perihelion
-
-    which is right for most main-belt bodies and demonstrably wrong for others.
-    The trade is between two terms that move in opposite directions.  Meeting a
-    body at aphelion means a long, slow transfer whose arrival speed nearly
-    matches the target's, cheap rendezvous, expensive departure.  Meeting it at
-    perihelion means a short transfer, but both bodies are moving fast there and
-    the match burn is large.  Which term dominates depends on a and e together,
-    so it has to be evaluated, not assumed.
-
-    Returns one full leg dict per feasible apsis, each tagged with
-    `rendezvous_apsis` and `r_rendezvous_au`.  Callers pick, and because the
-    right pick depends on the DESTINATION (a body reached cheaply at aphelion
-    may still be a worse Mars target than the same body met at perihelion), the
-    choice belongs to `asteroid_dv_options`, which knows where the cargo is
-    going, rather than to this function.
-
-    An empty list means the elements were unusable.
-    """
-    try:
-        a = float(a_au); e = float(e); i = float(i_deg)
-    except (TypeError, ValueError):
-        return []
-    if not (a > 0) or not (0.0 <= e < 1.0) or not (0.0 <= i <= 180.0):
-        return []
-
-    Q = a * (1.0 + e)
-    q = a * (1.0 - e)
-
-    options: List[Dict[str, float]] = []
-    for label, r_target in (("aphelion", Q), ("perihelion", q)):
-        legs = _transfer_legs_for_apsis(a, e, i, r_target)
-        if legs is None:
-            continue
-        legs["rendezvous_apsis"] = label
-        options.append(legs)
-        if abs(Q - q) < 1e-9:
-            break                      # circular orbit, the apsides coincide
-    return options
-
-
-def asteroid_transfer_dv_km_s(
-    a_au: float, e: float, i_deg: float,
-) -> Optional[Dict[str, float]]:
-    """Patched-conic Δv budget for a rendezvous mission to one asteroid.
-
-    Returns a dict of Δv legs in km/s, or None if the elements are unusable:
-
-        dv_out                  outbound, LEO departure + apsis rendezvous
-        v_inf                   arrival hyperbolic excess back at Earth
-        r_rendezvous_au         where the transfer meets the target
-        rendezvous_apsis        which apsis that is
-        ret_earth_surface_aero  direct entry, no capture burn at all
-        ret_earth_surface_prop  propulsive capture into LEO, then deorbit
-        ret_leo_prop            propulsive capture into LEO
-        ret_leo_aero            aerocapture + aerobraking, trim burn only
-        ret_cislunar_prop       Oberth capture + NRHO insertion
-
-    v1.5.0, was a 3-tuple (out, return_propulsive, return_aerocapture) when
-    Earth's surface was the only destination the pipeline could model.
-
-    v1.10.0; the rendezvous apsis is now searched (see
-    `asteroid_transfer_options_km_s`).  This wrapper resolves it against an
-    EARTH round trip, which is what the validation figures below were measured
-    against; Module 4 itself calls the options function and resolves against
-    the destination actually being flown.
-
-    VALIDATED against Module 3's independently-sourced DELTA_V_REFERENCE:
-      target                              estimator   reference
-      main belt (a=2.7, e=0.1, i=10°)     10.43 km/s   10.5 km/s (Module 3)
-      moderate NEA (a=1.2, e=0.3, i=8°)    5.58 km/s    6.5 km/s (Module 3)
-      Bennu   (a=1.126, e=0.204, i=6.0°)   4.64 km/s   ~5.1 km/s (published)
-      Eros    (a=1.458, e=0.223, i=10.8°)  6.10 km/s   ~6.5 km/s (published)
-      Itokawa (a=1.324, e=0.280, i=1.6°)   4.14 km/s   ~4.6 km/s (published)
-    Every one of those resolves to the aphelion option, so the figures are
-    unchanged by the apsis search; it only moves bodies the old rule got wrong.
-    """
-    options = asteroid_transfer_options_km_s(a_au, e, i_deg)
-    if not options:
-        return None
-    return min(options, key=lambda o: o["dv_out"] + o["ret_earth_surface_prop"])
-
-
-def _asteroid_to_mars_dv_km_s(
-    a: float, e: float, i_deg: float, r_target: float,
-) -> Optional[Dict[str, float]]:
-    """Δv from an asteroid to the Martian surface, in km/s.
-
-    Same patched-conic treatment as the Earth legs, but the heliocentric
-    transfer terminates at Mars' orbit instead of Earth's, and the capture is
-    into Mars' gravity well.
-
-    Returns the propulsive and aerocaptured surface arrivals, or None if the
-    transfer geometry does not close.  Mars has an atmosphere, so aerocapture
-    is genuinely available, and it is worth several km/s.
-    """
-    # ── 1. Transfer ellipse from the asteroid's apsis to Mars' orbit ─────────
-    a_t = (r_target + A_MARS_AU) / 2.0
-    v_t_at_ast_sq  = 2.0 / r_target - 1.0 / a_t
-    v_ast_sq       = 2.0 / r_target - 1.0 / a
-    v_t_at_mars_sq = 2.0 / A_MARS_AU - 1.0 / a_t
-    if min(v_t_at_ast_sq, v_ast_sq, v_t_at_mars_sq) <= 0:
-        return None
-
-    # ── 2. Departure burn at the asteroid, plane change included ────────────
-    # Law of cosines, same as the Earth-departure treatment: the asteroid's
-    # inclination has to be bought out to reach Mars' (nearly co-planar) orbit.
-    cos_i = math.cos(math.radians(i_deg))
-    dv_dep_sq = (v_t_at_ast_sq + v_ast_sq
-                 - 2.0 * math.sqrt(v_t_at_ast_sq * v_ast_sq) * cos_i)
-    dv_depart = math.sqrt(max(dv_dep_sq, 0.0)) * V_EARTH_KM_S
-
-    # ── 3. Arrival v_infinity at Mars ───────────────────────────────────────
-    v_mars = math.sqrt(1.0 / A_MARS_AU)          # circular, canonical units
-    v_inf_mars = abs(math.sqrt(v_t_at_mars_sq) - v_mars) * V_EARTH_KM_S
-
-    # ── 4. Capture and descent ──────────────────────────────────────────────
-    v_circ = math.sqrt(MU_MARS_KM3_S2 / R_MARS_PARK_KM)
-    v_esc  = math.sqrt(2.0) * v_circ
-    dv_capture = math.sqrt(v_esc * v_esc + v_inf_mars * v_inf_mars) - v_circ
-
-    # v1.18.0: capture into the 1-sol DEPOT orbit, which is a different and
-    # much cheaper manoeuvre than the circularisation above; at a Hohmann
-    # arrival (v_inf 2.65 km/s) it is 0.90 km/s against 2.10.  The saving is
-    # the apoapsis that never has to be brought down.
-    dv_capture_1sol = (math.sqrt(_V_ESC_MARS_1SOL_KM_S * _V_ESC_MARS_1SOL_KM_S
-                                 + v_inf_mars * v_inf_mars)
-                       - _V_ELL_MARS_1SOL_KM_S)
-
-    return {
-        "v_inf_mars":              v_inf_mars,
-        "dv_depart_for_mars":      dv_depart,
-        # Aeroentry: the atmosphere absorbs capture AND most of the descent,
-        # leaving only terminal retropropulsion.  Paid for in TPS mass.
-        "ret_mars_surface_aero":   dv_depart + DV_MARS_RETROPROP_KM_S,
-        # All-propulsive: capture into low Mars orbit, then fly the lander
-        # down against gravity with no atmospheric help.  Brutal, and the
-        # reason nobody plans a Mars mission this way.
-        "ret_mars_surface_prop":   dv_depart + dv_capture
-                                   + DV_MARS_POWERED_DESCENT_KM_S,
-        # ── Mars ORBIT depot (v1.18.0) ───────────────────────────────────────
-        # Nothing lands, so neither the retropropulsion nor the powered
-        # descent applies and there is no entry-survival fraction on the
-        # price side either.  What is left is the departure burn and the
-        # capture.
-        "ret_mars_orbit_prop":     dv_depart + dv_capture_1sol,
-        # Aerocapture into the 1-sol ellipse, then a periapsis-raise burn to
-        # get out of the atmosphere: Odyssey and MRO flew exactly this at
-        # Mars.  Charged at the Earth aerobrake trim, which is CONSERVATIVE
-        # here; the real raise from an aerocapture periapsis to 250 km, taken
-        # at a 37,189 km apoapsis, is ~12 m/s against the 100 charged.  The
-        # existing sourced constant is preferred over a new invented one for
-        # a term this far inside the noise of the departure burn.
-        "ret_mars_orbit_aero":     dv_depart + DV_AEROBRAKE_TRIM_KM_S,
-    }
-
-
-# ─────────────────────────────────────────────────────────────────────────────
 # DELIVERY ARCHITECTURE  (v1.5.0)
 # ─────────────────────────────────────────────────────────────────────────────
 # `delivery_destination` is not a price label; it selects a physically
@@ -3755,16 +1636,6 @@ def uses_tps(config: CalcConfig) -> bool:
     return bool(config.use_aerocapture_return and arch["aero_allowed"])
 
 
-# Earth's entry interface, 125 km up: where an entry speed is quoted.
-_R_ENTRY_INTERFACE_KM = 6_378.14 + 125.0
-
-
-def earth_entry_speed_km_s(v_inf_km_s: float) -> float:
-    """Speed at Earth's entry interface for an arrival at this v_infinity."""
-    v_esc_sq = 2.0 * MU_EARTH_KM3_S2 / _R_ENTRY_INTERFACE_KM
-    return math.sqrt(v_esc_sq + v_inf_km_s * v_inf_km_s)
-
-
 def tps_frac_for_entry(v_inf_km_s: Optional[float], config: CalcConfig) -> float:
     """Heat-shield mass per kg returned for an Earth entry at this arrival.
 
@@ -3906,8 +1777,9 @@ def _resolve_dv_options(dv_options, config: CalcConfig) -> List[tuple]:
     ]
 
 
-# calc 1.49.17: the constants `es_core.DvOptions` reads, by name, and the
-# object built from them for the config fields in `key`.
+# calc 1.49.17: the constants of `trajectory` that `es_core.DvOptions` reads, by
+# name (with `_G_SI` below them), and the object built from them for the config
+# fields in `key`.
 _DV_CONSTS = (
     "V_EARTH_KM_S", "MU_EARTH_KM3_S2", "R_LEO_KM", "R_MOON_ORBIT_KM",
     "DV_NRHO_INSERTION_KM_S", "DV_LEO_DEORBIT_KM_S", "DV_AEROBRAKE_TRIM_KM_S",
@@ -3916,7 +1788,7 @@ _DV_CONSTS = (
     "_DV_GTO_APOGEE_TO_GEO_KM_S", "_COS_ECLIPTIC_TILT", "A_MARS_AU",
     "MU_MARS_KM3_S2", "R_MARS_PARK_KM", "_V_ESC_MARS_1SOL_KM_S",
     "_V_ELL_MARS_1SOL_KM_S", "DV_MARS_RETROPROP_KM_S",
-    "DV_MARS_POWERED_DESCENT_KM_S", "_R_ENTRY_INTERFACE_KM", "_G_SI")
+    "DV_MARS_POWERED_DESCENT_KM_S", "_R_ENTRY_INTERFACE_KM")
 _DV_NATIVE: Dict[str, Any] = {}
 
 
@@ -3941,9 +1813,9 @@ def _native_dv_options(asteroid_row: Row, config: CalcConfig) -> Optional[List[t
             modes = [True, False] if key[2] else [True]
         # an int here only ever meets floats, and ends as one
         if all(type(key[k]) in (float, int) for k in (3, 5, 7, 8, 10)):
-            names = globals()
+            consts = {n: float(getattr(trajectory, n)) for n in _DV_CONSTS}
             native = _ES_CORE.DvOptions(
-                {n: float(names[n]) for n in _DV_CONSTS},
+                dict(consts, _G_SI=_G_SI),
                 [(m, arch["aero_leg"] if m else arch["prop_leg"]) for m in modes],
                 key[3], bool(key[4]), key[5], (key[7], key[8]) if key[6] else None,
                 key[10] if gate else None)
@@ -7234,7 +5106,8 @@ def _report_rust_counters(totals: Tuple[int, ...]) -> None:
             ("combo bound  ", "bound_rust", "bound_python")):
         print(f"    {label}  {share(fast, slow)}")
         if c[fast] == 0 and c[slow] > 0:
-            print(f"     WARN   every {label.strip()} call fell back to Python")
+            _warn("rust_unused",
+                  f"     WARN   every {label.strip()} call fell back to Python")
     print(f"    ladder self-check mismatches  {c['ladder_selfcheck_mismatch']:,}")
     if c["ladder_selfcheck_mismatch"]:
         raise RuntimeError(
@@ -12113,7 +9986,8 @@ def _evaluate_in_parallel(
                                combos, config),
             )
         except (OSError, ValueError, RuntimeError, ImportError) as exc:
-            print(f"     WARN   Could not start worker processes ({exc}) - "
+            _warn("no_workers",
+                  f"     WARN   Could not start worker processes ({exc}) - "
                   f"evaluating in a single process")
             return None
 
@@ -12293,13 +10167,15 @@ def write_stage4_csv(df: pd.DataFrame, out_path: str) -> str:
     return "es_core"
 
 
-def write_result_manifest(csv_path: str, df: pd.DataFrame) -> str:
+def write_result_manifest(csv_path: str, df: pd.DataFrame, read: dict) -> str:
     """Write the identifiers a quoted Stage 4 result needs, beside its CSV.
 
     CITATIONS.md, "Citing a result": a result is reproducible from `pipeline_version`
     and `catalog_date`, which every row carries, plus the git commit, which
     no row does (General_Research rc-777).  Written by every build, GUI or
     not; the UI's run manifest records the same commit.  No number changes.
+    `inputs` is what `ready.record` found when the tables were loaded, and
+    `warnings` is everything `_warn` has said since, so this is written last.
     """
     import hashlib  # noqa: PLC0415  (only here)
     h = hashlib.sha256()
@@ -12317,6 +10193,8 @@ def write_result_manifest(csv_path: str, df: pd.DataFrame) -> str:
         "engine_commit": engine["commit"],
         "file": {"name": os.path.basename(csv_path), "rows": int(len(df)),
                  "sha256": h.hexdigest()},
+        "inputs": read,
+        "warnings": list(_WARNINGS),
     }
     if "note" in src:
         manifest["git_note"] = src["note"]
@@ -12339,10 +10217,12 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
     print("=" * 75)
 
     # ── Step 1, Load catalogs ───────────────────────────────────────────────
+    _WARNINGS.clear()
     catalogs = load_all_catalogs(config)
+    read = ready.record(config)
 
     # ── Step 2, Integrity checks ────────────────────────────────────────────
-    integrity_check(catalogs)
+    integrity_check(catalogs, config)
     destination_check(catalogs, config)
     market_config_check(config)
     if not phase_price_check(catalogs):
@@ -12520,7 +10400,6 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
     # existing Windows output, so pinning it changes nothing here.
     write_stage4_csv(df, out_path)
     print(f"\n       Profitability catalog -> {out_path}  ({len(df):,} rows)")
-    write_result_manifest(out_path, df)
 
     # ── What the architecture search actually chose ──────────────────────────
     # Worth printing rather than burying in the CSV: if every row picks the
@@ -12555,7 +10434,8 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
     #   • EVERY ROW AT F = 1 means the fleet never wanted to grow, so the axis
     #     is costing runtime and buying nothing.
     if config.optimise_programme_scale and not config.model_rig_service_life:
-        print("     WARN   optimise_programme_scale is ON but model_rig_service_life "
+        _warn("search_refused",
+              "     WARN   optimise_programme_scale is ON but model_rig_service_life "
               "is OFF, so one rig serves any programme, nothing is ever "
               "concurrent, and the market cannot push back. The search "
               "is refused rather than run - it would report the ladder's top "
@@ -12567,7 +10447,8 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
     # off; it is a four-valued selector now and two of the four values leave
     # nothing pushing back on N.
     elif config.optimise_programme_scale and _market_mode(config) == "unbounded":
-        print("     WARN   market_model is 'unbounded' with optimise_programme_scale "
+        _warn("nothing_bounds_the_search",
+              "     WARN   market_model is 'unbounded' with optimise_programme_scale "
               "ON, so prices never move, no ceiling binds, and every lever "
               "improves with N. The objective is monotone and every row will "
               "run to max_fleet_ships. That is a DIAGNOSTIC, not a result - "
@@ -12585,7 +10466,8 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
                   f"(calendar cap {df['rig_trips_calendar_cap'].median():.0f})  |  "
                   f"cycle bound binds on {binds.mean():.1%} of rows")
         if at_cap:
-            print(f"     WARN   {at_cap:,} row(s) ({at_cap/len(df):.1%}) sit AT "
+            _warn("rows_at_max_fleet",
+                  f"     WARN   {at_cap:,} row(s) ({at_cap/len(df):.1%}) sit AT "
                   f"max_fleet_ships = {config.max_fleet_ships}. The ladder is "
                   f"binding, not bounding - check those rows have a finite "
                   f"market before reading their N as an optimum.")
@@ -12608,7 +10490,8 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
                   f"({share:.1%})  |  median clearing "
                   f"{df['market_clearing_fraction'].median():.4f}")
             if bound == 0:
-                print( "     WARN   NO row was bound by a market ceiling, so "
+                _warn("no_ceiling_bound",
+                       "     WARN   NO row was bound by a market ceiling, so "
                        "nothing pushed back on programme size anywhere in this "
                        "run. Every N here is the ladder's top rung, not an "
                        "optimum. Expected at earth_surface, whose ceilings are "
@@ -12616,10 +10499,13 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
                        "are too small to reach a ceiling, or the destination "
                        "has no annual_market_kg entries.")
             elif share < 0.10 and at_cap:
-                print(f"     WARN   only {share:.1%} of rows were bound by a "
+                _warn("few_ceilings_bound",
+                      f"     WARN   only {share:.1%} of rows were bound by a "
                       f"ceiling while {at_cap:,} sit at max_fleet_ships. The "
                       f"unbound rows are monotone in N; read their fleet size "
                       f"as where the loop stopped.")
+
+    write_result_manifest(out_path, df, read)
 
     n_viable = int(df["viable"].sum())
     elapsed  = (datetime.now() - t0).total_seconds()
