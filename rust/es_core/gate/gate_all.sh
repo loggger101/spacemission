@@ -6,19 +6,17 @@
 #   bash rust/es_core/gate/make_workdir.sh WORKDIR      # once
 #   bash rust/es_core/gate/gate_all.sh WORKDIR > WORKDIR/gate_all.log 2>&1
 #
-# WORKDIR is outside OneDrive.  Env: SPACEVALUE (default: ../spacevalue next
-# to this repo, on branch rust-cargo-prototype), DEST (default cislunar; the
-# work dir's Stage 2 table must be priced for it).  About 75 minutes on the
-# reference host.  Run nothing else that reads the catalog meanwhile.
+# WORKDIR is outside OneDrive.  Env: DEST (default cislunar; the work dir's
+# Stage 2 table must be priced for it).  About 75 minutes on the reference
+# host.  Run nothing else that reads the catalog meanwhile.
 #
-# It REINSTALLS es_core and spacevalue_cargo_rs (good, planted, good again)
-# into the current interpreter, and leaves the good builds installed.
+# It REINSTALLS es_core (good, planted, good again) into the current
+# interpreter, and leaves the good build installed.
 set -u
 W="${1:?usage: gate_all.sh WORKDIR}"
 W="$(cd "$W" && pwd)"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
-SV="${SPACEVALUE:-$(cd "$REPO/../spacevalue" && pwd)}"
 DEST="${DEST:-cislunar}"
 OUT="$W/out"
 # check 8 reads the work folder, not whichever checkout is beside this one
@@ -34,7 +32,6 @@ rec() {  # name want got
 }
 
 inst_es() { python -m pip install -q --force-reinstall --no-deps "$B/$1"/es_core-*.whl < /dev/null; }
-inst_sv() { python -m pip install -q --force-reinstall --no-deps "$B/$1"/spacevalue_cargo_rs-*.whl < /dev/null; }
 SH="rust/es_core/shadow_rust.py"
 BEN="--destination $DEST --beneficiated --search"
 RAW="--destination $DEST --raw --search"
@@ -50,45 +47,29 @@ for f in "$OUT/asteroid_catalog.csv" "$W/cap_ben.pkl" "$W/cap_raw.pkl" "$W/cap_p
   [ -f "$f" ] || { echo "missing $f: run make_workdir.sh first"; exit 2; }
 done
 cd "$REPO"; python tree_check.py < /dev/null 2>&1 | tail -1
-git log -1 --oneline; git status --short; (cd "$SV"; git branch --show-current; git log -1 --oneline; git status --short)
-
-echo "== STEP the spacevalue checkout is the pinned tag"
-# es_core links cargo_core at the tag Cargo.toml names (Cargo.lock holds its
-# commit), while the steps below build the binding and run spacevalue's tests
-# from the checkout at $SV.  Two different knapsacks would compare nothing.
-SVTAG=$(sed -n 's/^spacevalue_cargo_core *= *{.*tag *= *"\([^"]*\)".*/\1/p' "$REPO/rust/es_core/Cargo.toml")
-SVLOCK=$(grep -A2 'name = "spacevalue_cargo_core"' "$REPO/rust/es_core/Cargo.lock" | sed -n 's/^source = .*#\([0-9a-f]*\)"$/\1/p')
-SVHEAD=$(git -C "$SV" rev-parse HEAD)
-echo "Cargo.toml tag $SVTAG, Cargo.lock $SVLOCK, $SV HEAD $SVHEAD"
-[ -n "$SVTAG" ] && [ "$SVLOCK" = "$SVHEAD" ] && [ "$(git -C "$SV" rev-parse "$SVTAG^{commit}" 2>/dev/null)" = "$SVHEAD" ] \
-  && [ -z "$(git -C "$SV" status --porcelain -- rust spacevalue/cargo.py tests)" ]; rec sv_checkout_at_pin 0 $?
+git log -1 --oneline; git status --short
 
 echo "== STEP build"
 rm -rf "$B"; mkdir -p "$B"
 cd "$REPO/rust/es_core"
 export CARGO_TARGET_DIR="$HOME/.cargo-target/es_core"
 python -m maturin build --release -o "$B/good" < /dev/null 2>&1 | tail -1
-ES_PLANTS="planted_defect planted_loop_defect planted_ladder_defect planted_memo_defect planted_knapsack_defect planted_hook_defect planted_capped_defect planted_prologue_defect planted_sec_m3a planted_sec_m3b planted_sec_m3c1 planted_sec_m3c2a planted_sec_m3c2b planted_sec_m3d planted_helper_defect planted_sec_m3e planted_sec_m3f planted_search_defect planted_prefilter_defect planted_bound_defect planted_loop_skip planted_csv_defect planted_records_defect planted_prep_defect planted_link_defect planted_layout_defect planted_aim_defect planted_optional_defect planted_body_defect planted_dv_defect"
+ES_PLANTS="planted_defect planted_loop_defect planted_ladder_defect planted_memo_defect planted_knapsack_defect planted_cargo_defect planted_hook_defect planted_capped_defect planted_prologue_defect planted_sec_m3a planted_sec_m3b planted_sec_m3c1 planted_sec_m3c2a planted_sec_m3c2b planted_sec_m3d planted_helper_defect planted_sec_m3e planted_sec_m3f planted_search_defect planted_prefilter_defect planted_bound_defect planted_loop_skip planted_csv_defect planted_records_defect planted_prep_defect planted_link_defect planted_layout_defect planted_aim_defect planted_optional_defect planted_body_defect planted_dv_defect"
 for f in $ES_PLANTS; do
   python -m maturin build --release --features $f -o "$B/$f" < /dev/null 2>&1 | tail -1
 done
-cd "$SV/rust/cargo_py"
-export CARGO_TARGET_DIR="$HOME/.cargo-target/spacevalue_cargo"
-python -m maturin build --release -o "$B/svgood" < /dev/null 2>&1 | tail -1
-python -m maturin build --release --features planted_knapsack_defect -o "$B/svplant" < /dev/null 2>&1 | tail -1
-# one wheel per es_core plant, the good es_core build, and spacevalue's good and planted builds
-want=$(( $(echo $ES_PLANTS | wc -w) + 3 ))
+# one wheel per plant, and the good build
+want=$(( $(echo $ES_PLANTS | wc -w) + 1 ))
 n=$(ls "$B"/*/*.whl | wc -l); [ "$n" = "$want" ]; rec build_wheels 0 $?
 cd "$REPO"
-inst_es good; inst_sv svgood
-python -c "import es_core, spacevalue_cargo_rs; print('installed good:', es_core.planted_defect(), spacevalue_cargo_rs.planted_defect())" < /dev/null
+inst_es good
+python -c "import es_core; print('installed good:', es_core.planted_defect())" < /dev/null
 
-echo "== STEP pytest (spacevalue)"
-# No `cargo test` of cargo_core: it has no Rust tests, so that step passed on
-# zero (removed 2026-11-17).  cargo_core is tested against cargo.py through
-# the binding, here and in spacevalue's CI.
-(cd "$SV"; SPACEVALUE_REQUIRE_RUST=1 python -m pytest -q -p no:cacheprovider tests/test_cargo_rust.py < /dev/null 2>&1 | tail -3; exit ${PIPESTATUS[0]}); rec sv_pytest 0 $?
-python "$HERE/plants/sv_share.py" "$SV" < /dev/null 2>&1 | tail -1; rec plant_sv_test_share 0 ${PIPESTATUS[0]}
+echo "== STEP the knapsack against cargo.py (pytest)"
+# cargo.rs has no Rust tests: it is held to the Python through es_core's own
+# three functions, recorded calls and a fuzz.
+ECONOMICSPACE_RUST=1 python -m pytest -q -p no:cacheprovider tests/test_cargo_rust.py < /dev/null 2>&1 | tail -3; rec cargo_pytest 0 ${PIPESTATUS[0]}
+python "$HERE/plants/cargo_share.py" < /dev/null 2>&1 | tail -1; rec plant_cargo_test_share 0 ${PIPESTATUS[0]}
 python "$HERE/plants/e2e_stale.py" < /dev/null 2>&1 | tail -1; rec plant_e2e_stale 0 ${PIPESTATUS[0]}
 
 echo "== STEP es_core unit tests (keyword tables)"
@@ -202,20 +183,18 @@ $PY $SH --set price_engineered_hold=False "$OUT" 12 $BEN < /dev/null 2>&1 | tail
 echo "== STEP shadow refuses --set on a CLI-owned field"
 $PY $SH --set use_beneficiation=False "$OUT" 5 $BEN < /dev/null 2>&1 | tail -1; rec shadow_set_refused 1 ${PIPESTATUS[0]}
 
-echo "== STEP plant: cargo calls bypassing Rust (shim)"
-PYTHONPATH="$HERE/plants/svshim" $PY $SH "$OUT" 20 $BEN < /dev/null 2>&1 | grep -E "^CARGO|^VERDICT"; rec plant_cargo_bypass 1 ${PIPESTATUS[0]}
-
-echo "== STEP guard: missing spacevalue_cargo_rs"
-python -m pip uninstall -y -q spacevalue_cargo_rs < /dev/null
-ECONOMICSPACE_RUST=1 python -c "import sys; sys.path.insert(0,'.'); import spacemission.calc" < /dev/null 2>&1 | tail -1; rec guard_missing_sv 1 ${PIPESTATUS[0]}
-inst_sv svgood
+echo "== STEP plant: calc's cargo calls bypassing Rust"
+$PY "$HERE/plants/cargo_bypass.py" "$OUT" 20 $BEN < /dev/null 2>&1 | grep -E "^CARGO|^VERDICT"; rec plant_cargo_bypass 1 ${PIPESTATUS[0]}
 
 echo "== STEP plant: planted_defect (solver)"
 inst_es planted_defect
 ECONOMICSPACE_RUST=1 python -c "import sys; sys.path.insert(0,'.'); import spacemission.calc" < /dev/null 2>&1 | tail -1; rec guard_planted_es 1 ${PIPESTATUS[0]}
 $PY rust/es_core/verify_rust.py --expect-defect --capture "$W/cap_ben.pkl" "$W/cap_raw.pkl" < /dev/null 2>&1 | tail -3; rec plant_solver_replay 0 ${PIPESTATUS[0]}
 $PY $SH --expect-defect "$OUT" 40 $BEN < /dev/null 2>&1 | grep -E "^SHADOW|^OUTSIDE|^PLANT"; rec plant_solver_shadow 0 ${PIPESTATUS[0]}
-for f in planted_loop_defect planted_ladder_defect planted_memo_defect planted_knapsack_defect planted_capped_defect; do
+echo "== STEP plant: planted_knapsack_defect fails every test of the knapsack"
+inst_es planted_knapsack_defect
+ECONOMICSPACE_RUST=1 python -m pytest -q -p no:cacheprovider tests/test_cargo_rust.py < /dev/null 2>&1 | tail -1 | tee "$W/knap_plant.txt"; grep -Eq "^6 failed in" "$W/knap_plant.txt"; rec plant_knapsack_tests 0 $?
+for f in planted_loop_defect planted_ladder_defect planted_memo_defect planted_knapsack_defect planted_cargo_defect planted_capped_defect; do
   echo "== STEP plant: $f"
   inst_es $f
   $PY $SH --expect-defect "$OUT" 40 $BEN < /dev/null 2>&1 | grep -E "^SHADOW|^OUTSIDE|^PLANT"; rec "plant_$f" 0 ${PIPESTATUS[0]}
@@ -296,13 +275,6 @@ echo "== STEP plant: planted_hook_defect (check 8 hook, ladder only)"
 inst_es planted_hook_defect
 $PY "$C8" parity "$C8REF" --ladder-only < /dev/null 2>&1 | grep -E "^PARITY|^CHECK8"; rec plant_planted_hook_defect 1 ${PIPESTATUS[0]}
 inst_es good
-
-echo "== STEP plant: spacevalue planted_knapsack_defect"
-inst_sv svplant
-ECONOMICSPACE_RUST=1 python -c "import sys; sys.path.insert(0,'.'); import spacemission.calc" < /dev/null 2>&1 | tail -1; rec guard_planted_sv 1 ${PIPESTATUS[0]}
-$PY $SH "$OUT" 40 $BEN < /dev/null 2>&1 | grep -E "^SHADOW|^CARGO|^VERDICT"; rec plant_sv_shadow 1 ${PIPESTATUS[0]}
-inst_sv svgood
-python -c "import es_core, spacevalue_cargo_rs; print('reinstalled good:', es_core.planted_defect(), spacevalue_cargo_rs.planted_defect())" < /dev/null
 
 echo "== STEP bench benef/search 20 (results compared)"
 $PY rust/es_core/bench_rust.py "$OUT" 20 $BEN < /dev/null 2>&1 | tail -4; rec bench_benef 0 ${PIPESTATUS[0]}

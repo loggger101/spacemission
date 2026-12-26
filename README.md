@@ -35,11 +35,7 @@ charge for and what it cannot capture is in [MODEL.md](MODEL.md).
 pip install git+https://github.com/loggger101/spacemission@v0.1.2
 ```
 
-It needs Python 3.12 or later, numpy, pandas below 3.1 and
-[spacevalue](https://github.com/loggger101/spacevalue), which decides what a
-hold is worth. spacevalue is pinned to one release, because another release of
-it is another model: importing `spacemission.calc` beside a different one is
-refused, with the command that fixes it.
+It needs Python 3.12 or later, numpy and pandas below 3.1, and nothing else.
 
 economicspace installs the tag it pins by itself, so there is nothing to
 install here if that is what you run.
@@ -340,15 +336,18 @@ spacemission/          The package
     calc.py            The model: the search and the cost cascade
     settings.py        Every setting, its default and what it is for
     trajectory.py      Delta-v from an orbit to each destination and back
+    cargo.py           What a hold is worth: the phases a rock is sorted into,
+                       the refinery, market ceilings, the best load
     dials.py           Which settings a screen should show, and their limits
     ready.py           Which tables a run reads, and what stops or spoils one
-    _runtime.py        Encoding, worker quiet mode, the folders, the
-                       spacevalue pin, and what an application registers
+    _runtime.py        Encoding, worker quiet mode, the folders, and what an
+                       application registers
 stage4.py              Run the model from here
 verify.py              The checks every change to the model runs
 checks/                Checks run on their own:
     bound_destinations.py     the bounds at every destination
-    cargo_golden.py           records the calls spacevalue's tests replay
+    cargo_golden.py           records the calls tests/test_cargo_golden.py replays
+    cargo_codec.py            how those calls are written down and read back
     catalog_cache_check.py    the opt-in catalog cache against the CSV
     composition_range.py      a body re-priced under each class it could be
     install_prices.py         make a folder price another destination
@@ -371,7 +370,7 @@ This was `modules/calc.py` in
 around it, until December 2026. It moved without changing a bit, and its
 history moved with it. The rest of that pipeline had already left the same way:
 [AsteroidCatalog](https://github.com/loggger101/AsteroidCatalog) builds the
-asteroids, spacevalue the prices, and
+asteroids, [spacevalue](https://github.com/loggger101/spacevalue) the prices, and
 [spacecost](https://github.com/loggger101/spacecost) the vehicles, propellants
 and burns.
 

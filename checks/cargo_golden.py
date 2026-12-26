@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """The cargo valuation's seam: coverage cells and the golden fixture.
 
-Since calc 1.33.0 what a hold is worth is `spacevalue.cargo`, and spacevalue's
-`tests/test_cargo_golden.py` replays calls recorded HERE, inside a Stage 4
-run, for the last bit.  This file is the recorder, and the extra coverage
+What a hold is worth is `spacemission/cargo.py`, and `tests/test_cargo_golden.py`
+replays calls recorded HERE, inside a Stage 4 run, for the last bit.  This file
+is the recorder, and the extra coverage
 `verify.py` does not have.
 
 verify.py's four cells run the default flags, and check 7 adds `unbounded`.
@@ -21,7 +21,7 @@ is cislunar like its own.
 `--fixtures` wraps the functions calc calls across the seam (BOUNDARY) on
 `spacemission.calc` and keeps a seeded sample of real calls: arguments before and
 after (the knapsack spends its `caps`) and the result, every float as `repr`,
-written with spacevalue's own codec so the two ends cannot disagree.  Re-record
+written with the codec the test reads them with (`cargo_codec.py`).  Re-record
 only at a calc release that moves a number, and name the fixture's directory
 for that calc.  `--plant NAME` multiplies one cargo function's float result by
 (1 + 2**-50), in whichever module defines it, to prove a check can fail.
@@ -38,7 +38,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
 import verify  # noqa: E402
-from spacevalue import _cargo_codec  # noqa: E402
+from checks import cargo_codec  # noqa: E402
+from spacemission import cargo  # noqa: E402
 
 RAW, BENEF = 150, 40
 
@@ -59,8 +60,8 @@ VARIANTS = [
     ("surplus_wall/benef+search",  "benef+search", BENEF, dict(sell_surplus_at_discount=False)),
 ]
 
-# The cargo functions calc calls.  spacevalue's golden test holds this list to
-# the callables of its consumer contract.
+# The cargo functions calc calls.  tests/test_cargo_golden.py holds this list to
+# what calc imports from cargo.py.
 BOUNDARY = [
     "market_table", "_parse_phases", "_row_phases", "_row_water_fraction",
     "asteroid_refinery", "refinery_plant_kg", "_hold_refining",
@@ -72,15 +73,6 @@ BOUNDARY = [
 # Per cell and function: the first K_FIRST calls, then a K_RES reservoir.
 K_FIRST, K_RES = 8, 24
 SEED = 20261026
-
-
-def cargo_module():
-    """The module that defines the cargo code: calc before 1.33.0, else spacevalue."""
-    calc = sys.modules["spacemission.calc"]
-    if hasattr(calc, "_blend"):
-        return calc
-    import spacevalue.cargo
-    return spacevalue.cargo
 
 
 def _perturb(x):
@@ -100,15 +92,14 @@ def plant(name):
     and so would never see a patch made only in the cargo module.  A plant
     patched in one place once read MATCH on a cell it should have moved.
     """
-    mod = cargo_module()
-    orig = getattr(mod, name)
+    orig = getattr(cargo, name)
 
     def planted(*a, **k):
         """`name`, perturbed."""
         return _perturb(orig(*a, **k))
-    where = [mod]
+    where = [cargo]
     calc = sys.modules["spacemission.calc"]
-    if calc is not mod and getattr(calc, name, None) is orig:
+    if getattr(calc, name, None) is orig:
         where.append(calc)
     for m in where:
         setattr(m, name, planted)
@@ -122,7 +113,7 @@ class Recorder(object):
     def __init__(self, calc):
         """A recorder for `calc`, empty until `install`."""
         self.calc = calc
-        self.enc = _cargo_codec.Encoder()
+        self.enc = cargo_codec.Encoder()
         self.rng = random.Random(SEED)
         self.slots = {}
         self.count = {}
@@ -210,8 +201,7 @@ def main():
 
     m = verify.load_model()
     calc = sys.modules["spacemission.calc"]
-    print("calc %s, cargo code in %s" % (calc.CONFIG.pipeline_version,
-                                         cargo_module().__name__))
+    print("calc %s, cargo code in %s" % (calc.CONFIG.pipeline_version, cargo.__name__))
     rec = None
     if a.fixtures:
         rec = Recorder(calc)

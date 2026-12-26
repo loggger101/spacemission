@@ -8,15 +8,12 @@ name = "spacemission"
 dynamic = ["version"]
 description = "The best mission to each asteroid: vehicle, propellant, route, power, ore grade and fleet size searched per body, sized by the rocket equation and priced end to end."
 readme = "README.md"
-# 3.12, as spacevalue: Python 3.12 made sum() over floats compensated, and
-# the model and its Rust are held to that answer bit for bit.
+# 3.12, because it made sum() over floats compensated, and the model and its
+# Rust are held to that answer bit for bit.
 requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
 
-# What a hold is worth is spacevalue's.  It is not on PyPI, so it is pinned to
-# a TAGGED git ref: another release of it is another model.
-#
 # pandas stops below 3.1, which reads a CSV's decimals correctly rounded where
 # the ones before it are off in the last bits of some.  The loader reads its
 # tables that way, so the last digits of a run move and no recorded hash is
@@ -24,11 +21,15 @@ license-files = ["LICENSE"]
 dependencies = [
     "numpy",
     "pandas<3.1",
-    "spacevalue @ git+https://github.com/loggger101/spacevalue@v0.10.1",
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=7.0", "samebytes @ git+https://github.com/loggger101/samebytes@v0.6.0"]
+# spacecost for check_docs.py, which counts its propellants and vehicles.
+test = [
+    "pytest>=7.0",
+    "samebytes @ git+https://github.com/loggger101/samebytes@v0.6.0",
+    "spacecost @ git+https://github.com/loggger101/spacecost@v0.24.0",
+]
 
 [project.urls]
 Repository = "https://github.com/loggger101/spacemission"

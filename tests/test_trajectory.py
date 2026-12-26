@@ -49,6 +49,6 @@ def test_it_needs_nothing_but_python():
     said = subprocess.run(
         [sys.executable, "-c", "import sys, spacemission.trajectory;"
          "print(sorted(m for m in sys.modules if m.split('.')[0] in"
-         " ('numpy', 'pandas', 'spacevalue', 'spacecost') or m.startswith('spacemission.')))"],
+         " ('numpy', 'pandas', 'spacecost') or m.startswith('spacemission.')))"],
         capture_output=True, text=True, cwd=root)
     assert said.stdout.strip() == "['spacemission.trajectory']", said.stderr
