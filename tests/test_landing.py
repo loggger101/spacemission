@@ -2,6 +2,7 @@
 """calc 1.52.0: cargo lands on a rocket stage, not on the engine of the cruise."""
 import dataclasses
 import math
+import pickle
 
 import pandas as pd
 import pytest
@@ -106,6 +107,13 @@ def test_it_is_worked_out_once_and_again_when_a_setting_moves(tables):
     config.return_structure_frac_of_payload = 0.30
     second = calc.landing_config(config, tables)
     assert second._landing.per_payload > first._landing.per_payload
+
+
+def test_a_worker_needs_no_propellant_table(tables):
+    """It is sent the config already changed, and leaves it as it came."""
+    landed = pickle.loads(pickle.dumps(calc.landing_config(at("lunar_surface"), tables)))
+    assert landed._landing.kg(1_000.0) > 1_000.0
+    assert calc.landing_config(landed, {}) is landed
 
 
 @pytest.mark.parametrize("destination, aero, burn", [

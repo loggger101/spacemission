@@ -138,7 +138,7 @@ are under `frozen/` in spacesheet).
 | calc 1.45.0 | sixteen General_Research method flags (versions.md master v1.73.0 lists them; `verify.RESET_FIELDS` holds them) | True | False |
 | calc 1.50.0 | `search_ep_layout`, `finish_settle_repairs` | True | False |
 | calc 1.51.0 | `concentration_narrowing_rounds` / `refine_every_fleet_size` | 4 / True | 0 / False |
-| calc 1.52.0 | `size_ep_on_flown_load`, `search_rig_size`, `search_burn_time`, `search_load`, `surplus_price_curve`, `allow_development_hardware` | True | False |
+| calc 1.52.0 | `size_ep_on_flown_load`, `search_rig_size`, `search_burn_time`, `search_load`, `surplus_price_curve`, `allow_development_hardware`, `land_on_rockets` | True | False |
 | calc 1.52.0 | `vehicle_access` | `"on_sale"` | `"any"` |
 
 Traps in that table:

@@ -10202,6 +10202,8 @@ def _evaluate_in_parallel(
     which `_evaluate_chunk` returns beside its rows in that mode.
     """
     chunks = _chunk_frame(work_df, n_workers)
+    # A worker is sent no propellant table, so the landing stage is worked out here.
+    config = landing_config(config, catalogs)
 
     with _spawn_environment():
         try:

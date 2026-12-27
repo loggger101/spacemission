@@ -294,7 +294,7 @@ RESET_FIELDS = (
     "rig_size_narrowing_rounds", "mining_hardware_kg",
     "search_load", "load_search_rounds", "surplus_price_curve", "vehicle_access",
     "search_burn_time", "burn_time_min_yr", "burn_time_max_yr", "ep_target_thrust_yr",
-    "allow_development_hardware",
+    "allow_development_hardware", "land_on_rockets", "mars_landed_fraction",
 )
 
 

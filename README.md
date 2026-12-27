@@ -108,6 +108,8 @@ its dashboard shows every one there is.
 | `burn_time_max_yr` | `5.87` | The longest burn the search may pick, the most any spacecraft has done. Most missions go to it, because waiting is nearly free here |
 | `allow_development_hardware` | `True` | Let missions fly what is being built and has not flown: a reactor, and four engines. **Default since calc v1.52.0** |
 | `search_load` | `True` | Try smaller loads than the mission could carry. **Default since calc v1.52.0** |
+| `land_on_rockets` | `True` | Set cargo down on the Moon or Mars with a rocket stage carried along for it, not with the engine of the cruise. **Default since calc v1.52.0**; `False` lands on the ion engine. See [Landing](MODEL.md#landing-is-done-by-a-rocket) |
+| `mars_landed_fraction` | `0.30` | How much of what enters the air of Mars is cargo on the ground, the same share goods from Earth are priced with. `0` works it out from the heat shield and landing fuel |
 | `vehicle_access` | `"on_sale"` | Who has to be able to book the rocket. `"any"` adds NASA's SLS and the sold-out ones, as before calc v1.52.0; `"open"` keeps those any buyer can book |
 | `mining_rate_kg_per_day_per_kg_rig` | `0.10` | Extraction throughput per kg of rig; caps payload and sets time at the asteroid |
 | `max_mining_duration_yr` | `3.0` | Ceiling on time at the asteroid, binds how much you can return |

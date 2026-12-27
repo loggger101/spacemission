@@ -317,6 +317,33 @@ Three things it does not see:
 - **Developing a rig costs the same at any size.** A 16-tonne one surely costs more.
 - **The rig's own volume is not held to the fairing**, only the cargo and the fuel are.
 
+### Landing is done by a rocket
+
+**On by default since calc v1.52.0** (`land_on_rockets`). The way home used to be one
+burn on one engine, the landing included. Every leading mission to the Moon and Mars
+cruises on an ion engine, so an engine that pushes with a few newtons was setting down
+30 to 90 tonnes. On the Moon that weighs 50,000 to 150,000 newtons. The two surfaces
+were the best places to sell, and part of why was this.
+
+Now the cruise engine stops in low lunar orbit, or at the top of the air of Mars, and a
+landing stage takes over. It rides from Earth to the asteroid and back, so it costs
+launch mass and fuel both ways, in proportion to what it sets down.
+
+- **On the Moon** it is fuel for the 2,050 m/s descent, in the MMH and NTO that the
+  Moon landers with people aboard flew on: 1.1 kg for each kilogram of cargo.
+- **On Mars** only `mars_landed_fraction` (0.30) of what enters the air is cargo on
+  the ground. That is what NASA's two big rovers did, and it is what Stage 2's price of
+  a kilogram on Mars rests on: goods from Earth are dear there because seven tenths of
+  what arrives is thrown away. Cargo from an asteroid sold at that price while losing a
+  fraction of it. What is thrown away costs `mars_entry_system_usd_per_kg`, as it does
+  for goods from Earth. `mars_landed_fraction = 0` lands on the heat shield and 800 m/s
+  of rocket fuel instead, about twice as good as anything that has flown.
+
+`landing_stage_kg` is the stage's mass, inside `m_dry_return_kg`. Three things it does
+not see: its fuel is not held to the fairing's volume, the sealed hold for water and a
+reactor's fixed mass land without fuel of their own, and no lander comes up from a base
+to fetch the cargo, which might be cheaper on the Moon.
+
 ### So are the burn time, the power supply and the load
 
 **The burn time** (`search_burn_time`, on since calc v1.52.0). An electric stage that

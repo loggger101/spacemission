@@ -82,6 +82,8 @@ BOUNDS = {
     "default_dv_return_m_s":             (0.0, 30_000.0, 100.0),
     "aerocapture_dv_savings_m_s":        (0.0, 15_000.0, 100.0),
     "heat_shield_frac_of_payload":       (0.0, 2.0, 0.01),
+    "mars_landed_fraction":              (0.0, 1.0, 0.01),
+    "mars_entry_system_usd_per_kg":      (0.0, 1_000_000.0, 1_000.0),
     "tps_reference_entry_km_s":          (5.0, 20.0, 0.1),
     "tps_entry_speed_exponent":          (0.0, 5.0, 0.01),
 
@@ -220,6 +222,8 @@ GROUPS = [
         "concepts too.",
         [
             "use_aerocapture_return",
+            "land_on_rockets",
+            "mars_landed_fraction",
             "use_isru_return_propellant",
             "use_per_asteroid_dv",
             "vehicle_access",
