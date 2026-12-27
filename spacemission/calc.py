@@ -9472,6 +9472,7 @@ def _search_load(solve, best, config: CalcConfig):
         best, best_key, at = dict(res), key, (m, r)
         # evaluated again from the top under this ceiling, repairs and all
         best["_link"] = (m, 0, 0, None, True, False, None)
+        best["_load"] = (m, r if conc else None)
         return True
 
     for j in range(1, 5):
@@ -9686,6 +9687,7 @@ def evaluate_asteroid(
     _key, best, won, config, supply = max(found, key=lambda f: f.key)
     ctx, ops_df = supply.ctx, supply.ops_df
 
+    load_limit, load_ratio = best.get("_load", (None, None))
     if key_only:
         # The winner, evaluated in full with the arguments `evaluate_combo`'s
         # `solve` passed it, and held to its key.
@@ -9763,6 +9765,11 @@ def evaluate_asteroid(
         best["mining_rig_kg"] = float(config.mining_hardware_kg)
     if config.search_burn_time:
         best["ep_burn_limit_yr"] = float(config.ep_target_thrust_yr)
+    # Both blank where the mission flies all its binding limit allows.  The ratio
+    # is the one asked for, and `concentration_ratio` the one the feed gave.
+    if config.search_load:
+        best["load_limit_kg"] = load_limit
+        best["load_limit_ratio"] = load_ratio
     if supply.name == "fission":
         best["power_source"] = "fission"
 

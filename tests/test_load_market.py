@@ -29,12 +29,15 @@ def test_the_load_search_finds_a_smaller_load_and_its_ratio():
     best = load(lambda m, r: 2.0 + math.log(m / 6000) ** 2 + math.log(r / 9.0) ** 2, (10000.0, 5.0))
     assert best["max_payload_kg"] == pytest.approx(6000, rel=0.03)
     assert best["_target_ratio"] == pytest.approx(9.0, rel=0.03)
-    assert best["_link"][0] >= best["max_payload_kg"]
+    assert best["_link"][0] == best["_load"][0] >= best["max_payload_kg"]
+    assert best["_load"][1] == best["_target_ratio"]                # the row says both
+    raw = load(lambda m, r: 2.0 + math.log(m / 6000) ** 2, (10000.0, 1.0), conc=False)
+    assert raw["_load"][0] == pytest.approx(6000, rel=0.03) and raw["_load"][1] is None
 
 
 def test_a_full_hold_that_is_best_stays():
     best = load(lambda m, r: 2.0 - m / 1e6 + math.log(r / 5.0) ** 2, (10000.0, 5.0))
-    assert best["max_payload_kg"] == 10000.0 and "_link" not in best
+    assert best["max_payload_kg"] == 10000.0 and not {"_link", "_load"} & set(best)
 
 
 def curve(kg, elasticity=0.5, ceiling=1000.0):
