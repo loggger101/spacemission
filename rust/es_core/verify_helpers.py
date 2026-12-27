@@ -2,8 +2,8 @@
 """M3e's replay: es_core's ported programme helpers (`src/helpers.rs`) held
 to calc.py's own, bit for bit.
 
-    python rust/es_core/verify_helpers.py --grid [--expect-defect]
-    python rust/es_core/verify_helpers.py --live OUT_DIR ROWS [--expect-defect] [--set F=V ...] [stage4 flags...]
+    python rust/es_core/verify_helpers.py --grid [--expect-defect[=HELPER]]
+    python rust/es_core/verify_helpers.py --live OUT_DIR ROWS [--expect-defect[=HELPER]] [--set F=V ...] [stage4 flags...]
 
 --grid sweeps each helper over a synthetic grid that includes the edges
 where Python raises (an overflowing `**`, a zero divisor) or answers early.
@@ -18,8 +18,12 @@ Per call there are three outcomes:
     counted, so a refusal that fires on every call shows up;
   * DIFFER: anything else, including a native answer where Python raised.
 The verdict fails on any DIFFER, and on a run that compared nothing.
---expect-defect inverts it for the plant (`planted_helper_defect`, one ulp of
-every learning-curve factor): it passes only if the learning curve DIFFERs.
+--expect-defect inverts it for a plant, and names the helper that plant breaks
+(one of `NAMES`; `learning` where none is named): it passes only if that
+helper DIFFERs and no other does.  `planted_helper_defect` moves every
+learning-curve factor by one ulp; `planted_fleet_defect` leaves the top fleet
+size out of each refinement (`refine`).  Until calc 1.51.0 it read the
+learning curve alone, so it could not have caught any other plant.
 """
 import math
 import os
@@ -83,8 +87,10 @@ class Tally:
             print("FIRST   %s%r: python %r, rust %r" % (k, args, want, got))
         differ = sum(v[2] for v in self.n.values())
         if expect_defect:
-            caught = self.n["learning"][2] > 0
-            print("PLANT   %s" % ("CAUGHT (learning curve differs)" if caught else "NOT CAUGHT"))
+            wrong = [k for k in NAMES if self.n[k][2]]
+            caught = wrong == [expect_defect]
+            print("PLANT   %s (expected %s to differ; what did: %s)"
+                  % ("CAUGHT" if caught else "NOT CAUGHT", expect_defect, ", ".join(wrong) or "nothing"))
             return 0 if caught else 1
         if total == 0:
             print("VERDICT NOT VERIFIED: nothing compared")
@@ -250,9 +256,13 @@ _orig = {
 
 
 def main(argv):
-    expect = "--expect-defect" in argv
-    argv = [a for a in argv if a != "--expect-defect"]
-    if es_core.planted_defect() != expect:
+    asked = [a for a in argv if a.partition("=")[0] == "--expect-defect"]
+    argv = [a for a in argv if a not in asked]
+    expect = (asked[-1].partition("=")[2] or "learning") if asked else None
+    if expect is not None and expect not in NAMES:
+        print("REFUSED --expect-defect=%s: not one of %s" % (expect, ", ".join(NAMES)))
+        return 2
+    if es_core.planted_defect() != bool(expect):
         print("REFUSED es_core planted=%s but --expect-defect=%s" % (es_core.planted_defect(), expect))
         return 2
     if argv[:1] == ["--grid"]:

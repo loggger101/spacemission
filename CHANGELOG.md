@@ -62,7 +62,18 @@ destination, 86,461 that close in all, cost over revenue against calc 1.50.1:
 
 **With both at their old values** every row of `verify.py`'s four cells is calc 1.50.1's to
 the bit, in Rust and in Python, and so are the 32,801 sampled at `mars_surface`,
-`cislunar` and `gto` against that release's published runs. @@CHECKS@@
+`cislunar` and `gto` against that release's published runs.
+
+**Checked:** `verify.py check` against 1.50.1's baseline: the raw cell identical, the
+three that search changed as meant, every pruner on and off and serial against parallel
+the same, no body worse. `checks/bound_destinations.py` holds at all eight destinations
+(at `earth_surface` no sale it sampled was capped, so the capped rung's ceiling is not
+tested there). The Rust gate's 118 steps pass, two of them after a repair to the step
+itself, neither to the engine: `verify_helpers.py --expect-defect` read the learning curve
+alone and could not have caught the fleet's planted fault, so it now names the helper it
+expects to differ; and the finer searches moved all eight bodies that
+`planted_optional_defect` was flown on off the missions it changes, so the step has eight
+new ones. spacesheet's worksheet derives the best mission at each destination to the bit.
 
 Two config fields are added and no output column. `calc.fleet_refinement` and
 `calc._fleet_refinement_cached` take the switch as an argument whose default is the new
