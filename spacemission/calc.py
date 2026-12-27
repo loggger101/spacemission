@@ -4444,6 +4444,22 @@ def _damp_blend(base: Tuple[float, ...], target: Tuple[float, ...],
     return tuple(b + step * (t - b) for b, t in zip(base, target))
 
 
+def surplus_terms(config: CalcConfig) -> float:
+    """What the sale is told about cargo past a ceiling, as one number.
+
+    0.0 is a wall, above it the flat fraction of full price it fetches, and
+    below it (calc 1.52.0, `surplus_price_curve`) minus the elasticity of the
+    demand it is sold into.  One number because it is what every caller, the
+    Rust ladder's included, already carries.
+    """
+    if not config.sell_surplus_at_discount:
+        return 0.0
+    if config.surplus_price_curve:
+        return -float(config.demand_elasticity)
+    # Clamped as well as refused at the start of a run: see `price_programme`.
+    return min(1.0, max(0.0, float(config.surplus_price_fraction)))
+
+
 def _evaluate_combo_at_ratio(
     asteroid_row:      Row,
     vehicle:           Row,
@@ -5777,8 +5793,7 @@ def _evaluate_combo_at_ratio(
     # in a normal run this clamp never fires; it is here because a harness can
     # reach this function without going through that check, and a silently
     # inverted invariant is the worst failure this module has.
-    surplus_frac = (min(1.0, max(0.0, float(config.surplus_price_fraction)))
-                    if config.sell_surplus_at_discount else 0.0)
+    surplus_frac = surplus_terms(config)
     # v1.21.2: (kg, price, ceiling_kg_per_yr, market_key).  The key is what
     # lets every consumer below pool phases that sell into ONE market; see
     # `phase_market_key`.
@@ -7587,7 +7602,8 @@ def _m3f_body_dicts(asteroid_row: Row, bulk_value_per_kg: float,
         market_mode=market_mode or _market_mode(config),
         has_markets=markets is not None,
         sell_surplus_at_discount=bool(config.sell_surplus_at_discount),
-        surplus_price_fraction=float(config.surplus_price_fraction),
+        surplus_price_fraction=(surplus_terms(config) if config.surplus_price_curve
+                                else float(config.surplus_price_fraction)),
         phases=[(n, float(f), float(pr), float(phase_market_kg(markets, n)),
                  str(phase_market_key(markets, n))) for n, f, pr in (phases or [])],
         model_reliability=bool(config.model_reliability),
@@ -8151,6 +8167,15 @@ def _truthy(series: pd.Series, default: bool) -> pd.Series:
     return parsed.fillna(default).astype(bool)
 
 
+# `vehicle_access`: the Stage 3 `availability` values each choice flies, None
+# for all of them.
+VEHICLE_ACCESS: Dict[str, Optional[Tuple[str, ...]]] = {
+    "any": None,
+    "on_sale": ("open", "restricted"),
+    "open": ("open",),
+}
+
+
 def candidate_combos(
     catalogs: Dict[str, pd.DataFrame],
     config:   CalcConfig,
@@ -8200,6 +8225,11 @@ def candidate_combos(
         # rocket by omission, not a railgun.  Same defensive default as the
         # rest of the Module 3 reads.
         vdf = vdf[~(accel > config.max_payload_accel_g)]
+    # Who can book it (calc 1.52.0).  A table without the column cannot say, and
+    # a filter that then passed everything would answer another question.
+    sold = VEHICLE_ACCESS[config.vehicle_access]
+    if sold is not None:
+        vdf = vdf[vdf["availability"].isin(sold)]
     if config.candidate_vehicles is not None:
         vdf = vdf[vdf["name"].isin(config.candidate_vehicles)]
 

@@ -300,6 +300,15 @@ pub struct SaleTerm<'a> {
     pub key: &'a str,
 }
 
+/// `_surplus_ceilings`; None where a power is not one `py_pow` answers.
+fn surplus_ceilings(start: f64, end: f64, elasticity: f64) -> Option<f64> {
+    let e = 1.0 - 1.0 / elasticity;
+    if e == 0.0 {
+        return crate::cost::py_log(end / start);
+    }
+    Some((crate::cost::py_pow(end, e)? - crate::cost::py_pow(start, e)?) / e)
+}
+
 /// `_capped_sale_value`: `(value_usd, unsold_kg, surplus_kg)`.  Caller
 /// guarantees no NaN price (the grant order is a sort on it).
 pub fn capped_sale_value(terms: &[SaleTerm<'_>], window_yr: f64, surplus_price_frac: f64) -> (f64, f64, f64) {
@@ -308,6 +317,10 @@ pub fn capped_sale_value(terms: &[SaleTerm<'_>], window_yr: f64, surplus_price_f
     order.sort_by(|&a, &b| (-terms[a].price).partial_cmp(&(-terms[b].price)).unwrap());
     let mut remaining: Vec<(&str, f64)> = Vec::new();
     let mut grants = vec![0.0f64; terms.len()];
+    // the curve (calc 1.52.0): a negative fraction is minus the elasticity
+    let curve = surplus_price_frac < 0.0;
+    let mut past: Vec<(&str, f64)> = Vec::new();
+    let mut fetched: Vec<Option<f64>> = if curve { vec![None; terms.len()] } else { Vec::new() };
     for &i in &order {
         let t = terms[i];
         let allowance = match remaining.iter().find(|(k, _)| *k == t.key) {
@@ -320,6 +333,19 @@ pub fn capped_sale_value(terms: &[SaleTerm<'_>], window_yr: f64, surplus_price_f
             Some(e) => e.1 = left,
             None => remaining.push((t.key, left)),
         }
+        if curve && t.kg > allowance {
+            let ceiling = t.mkt * window_yr;
+            if ceiling > 0.0 {
+                let start = past.iter().find(|(k, _)| *k == t.key).map_or(1.0, |(_, v)| *v);
+                let end = start + (t.kg - allowance) / ceiling;
+                // NaN where the Python would raise: the caller asks it
+                fetched[i] = Some(ceiling * surplus_ceilings(start, end, -surplus_price_frac).unwrap_or(f64::NAN));
+                match past.iter_mut().find(|(k, _)| *k == t.key) {
+                    Some(e) => e.1 = end,
+                    None => past.push((t.key, end)),
+                }
+            }
+        }
     }
     let (mut value, mut unsold, mut surplus) = (0.0f64, 0.0f64, 0.0f64);
     for (i, t) in terms.iter().enumerate() {
@@ -329,6 +355,9 @@ pub fn capped_sale_value(terms: &[SaleTerm<'_>], window_yr: f64, surplus_price_f
             value += granted * t.price;
             if sells {
                 value += over * t.price * surplus_price_frac;
+                surplus += over;
+            } else if let Some(Some(f)) = fetched.get(i) {
+                value += f * t.price;
                 surplus += over;
             } else {
                 unsold += over;

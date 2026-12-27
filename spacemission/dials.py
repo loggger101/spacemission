@@ -25,6 +25,7 @@ PATHS = ("input_dir", "output_dir", "transportation_subdir", "asteroid_catalog_f
 # list, and the comment says who has them.
 CHOICES = {
     "delivery_destination": None,          # the keys of calc.DELIVERY_ARCHITECTURES
+    "vehicle_access": ["any", "on_sale", "open"],
     "market_model": None,                  # calc.MARKET_MODELS
     "selection_objective": ["cost_revenue_ratio", "profit"],
     # Only consulted when eval_row_cap > 0.  "stride" samples the whole
@@ -200,6 +201,7 @@ GROUPS = [
             "demand_elasticity",
             "sell_surplus_at_discount",
             "surplus_price_fraction",
+            "surplus_price_curve",
         ],
     ),
     (
@@ -213,6 +215,7 @@ GROUPS = [
             "use_aerocapture_return",
             "use_isru_return_propellant",
             "use_per_asteroid_dv",
+            "vehicle_access",
             "operational_vehicles_only",
             "operational_propellants_only",
             "allow_rtg_power",

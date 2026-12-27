@@ -67,6 +67,13 @@ def market_config_check(config: CalcConfig) -> None:
             "It is what a kilogram past a market ceiling fetches as a "
             "fraction of the full price; 0.0 is v1.21.0's hard wall and 1.0 "
             "removes the ceiling entirely." % (frac,))
+    if getattr(config, "surplus_price_curve", False):
+        if not float(config.demand_elasticity) > 0.0:
+            raise ValueError("surplus_price_curve needs a demand_elasticity above 0, not %r."
+                             % (config.demand_elasticity,))
+        if not config.price_engineered_hold:
+            raise ValueError("surplus_price_curve needs price_engineered_hold: the mix "
+                             "that is re-picked under a ceiling knows only a flat fraction.")
 
 
 def destination_check(catalogs: Dict[str, pd.DataFrame], config: CalcConfig,

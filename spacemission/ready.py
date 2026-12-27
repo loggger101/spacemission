@@ -36,7 +36,7 @@ READS = {
     "launch_vehicles_file": """
         name operator status payload_leo_kg fairing_volume_m3 list_price_usd
         usd_per_kg_to_leo origin max_accel_g tanker_flights_for_escape country
-        catalog_date pipeline_version
+        availability catalog_date pipeline_version
         """.split(),
     "propellants_file": """
         name status restartable propellantless storage_class tank_kg_per_L

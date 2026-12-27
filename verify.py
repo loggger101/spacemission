@@ -287,6 +287,8 @@ RESET_FIELDS = (
     "search_ep_layout", "finish_settle_repairs",   # v1.50.0
     # v1.51.0: the two finer searches are A/B'd against the search before them
     "concentration_narrowing_rounds", "refine_every_fleet_size",
+    # v1.52.0: off by default, and each is A/B'd against off
+    "search_rig_size", "search_load", "surplus_price_curve", "vehicle_access",
 )
 
 
