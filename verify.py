@@ -783,7 +783,14 @@ def check_bound(m, names: List[str], report: Optional[Dict[str, Dict[str, int]]]
     every solve's rungs are also held to the floor at the payload it flew.
     The cheapest rung since the last solve is the next solve's: a nested solve
     finishes before its parent's ladder, or flies less than its parent.
+
+    calc v1.52.0: it flies every rocket, those nobody can book included.  Only
+    SLS costs come near the floor of an EMPTY ship in a cell without the
+    programme search, and `vehicle_access` leaves SLS out by default: the
+    cheapest rung was then 2.26 times that floor and the planted one caught
+    none.  Every combo of a default run is still among those checked.
     """
+    override.setdefault("vehicle_access", "any")
     calc = sys.modules["spacemission.calc"]
     # The Rust ladder (ECONOMICSPACE_RUST=1, prototype) prices a rung's tail
     # itself unless a market ceiling binds, past the `_mission_cost_tail`
