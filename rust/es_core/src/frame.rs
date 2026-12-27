@@ -498,9 +498,10 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
     // M3c1
     let (Some(isru), Some(beneficiate), Some(models_boiloff), Some(target_ratio)) =
         (lb(3, "isru"), lb(4, "beneficiate"), lb(1, "models_boiloff"), lf(25, "target_ratio")) else { return Ok(Err("m3a")) };
+    let Some(flown_stage) = lb(2, "is_electric").map(|e| e && p.flown) else { return Ok(Err("m3a")) };
     let x1 = evaluator::Settle1 {
         density_gcm3: p.density_gcm3, fairing_m3: p.fairing_m3, throughput_cap_kg: a.throughput_cap_kg,
-        mineable_kg: a.mineable_kg, isru, beneficiate, target_ratio, models_boiloff, payload_cap: a.payload_cap,
+        mineable_kg: a.mineable_kg, isru, beneficiate, target_ratio, models_boiloff, flown_stage, payload_cap: a.payload_cap,
         repair_depth: a.repair_depth, damped_steps: a.damped_steps, resize_load: a.resize_load,
         model_isru_feed_budget: p.feed_budget, reclose_volume_capped_hold: p.reclose,
         isru_feed_kg: ran.isru_feed_kg, trial_payload: ran.trial_payload,
@@ -581,7 +582,7 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
         isp_s_val: isp, dv_out_m_s: dv_out, dv_ret_eff: ran.dv_ret_eff(),
         tps_frac, tank_frac, leo_cap, is_electric, beneficiate, isru,
         ep_system_kg: ran.ep_system_kg, ep_thrust_n: ran.ep_thrust_n_yr().0,
-        ep_thrust_yr: ran.ep_thrust_n_yr().1, mining_hardware_kg: p.mhk,
+        ep_thrust_yr: ran.ep_thrust_n_yr().1, ep_ret_share: ran.ep_ret_share(), mining_hardware_kg: p.mhk,
         mine_rate_kg_per_day: p.mine_rate, station_keeping_floor_yr: p.floor,
         model_raw_excavation_power: p.raw_ex, model_water_liberation: p.water_lib,
         rtg_max_power_w: p.rtg_max, refit_rtg_ceiling: p.refit_rtg,

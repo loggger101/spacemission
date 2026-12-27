@@ -581,15 +581,15 @@ fn py_sqrt(x: f64) -> Option<f64> {
 
 /// `_ep_units_kg` (calc 1.47.0, `separate_ep_units`, rc-246): two units, one
 /// per leg, or the one shared stage flown home, whichever costs less launch
-/// mass; `hold_one` and `hold_two` (calc 1.50.0) hold the choice for the whole
-/// solve.  `m_out`, `m_ret` are the loads it reads off its cascade argument
+/// mass; `layout` is (one held, two held), calc 1.50.0's choice for a whole
+/// solve or `_stage_on_flown_load`'s for one pass.  `m_out`, `m_ret` are the loads it reads off its cascade argument
 /// (`dict(cascade, **flown)` on the flown-load path), `k_ret`, `r_ret` that
 /// cascade's.  Returns (ep_system_kg, ep_power_w, ep_thrust_n, ep_thrust_yr,
 /// return_share).
 #[allow(clippy::too_many_arguments)]
 fn ep_units(
     g0: f64, m_out: f64, m_ret: f64, k_ret: f64, r_ret: f64,
-    tps: f64, tank: f64, isru: bool, x: &In,
+    tps: f64, tank: f64, isru: bool, layout: (bool, bool), x: &In,
 ) -> Option<(f64, f64, f64, f64, f64)> {
     let total_t = x.f[idx!("ep_target_thrust_yr")];
     if m_out <= 0.0 || m_ret <= 0.0 || total_t <= 0.0 {
@@ -607,7 +607,7 @@ fn ep_units(
     let (ret_kg, ret_w, ret_n) = ep_leg(g0, m_ret, t_ret, x)?;
     let total_kg = out_kg + ret_kg;
     let (shared_kg, shared_w, shared_n, shared_yr) = ep_stage(g0, m_out, m_ret, x)?;
-    let (hold_one, hold_two) = (x.b[b_idx("hold_one")], x.b[b_idx("hold_two")]);
+    let (hold_one, hold_two) = layout;
     if hold_one || (!hold_two && w_ret * shared_kg <= out_kg + w_ret * ret_kg) {
         return Some((shared_kg, shared_w, shared_n, shared_yr, 1.0));
     }
@@ -629,6 +629,91 @@ fn flown_prop(
     let out_load = hardware_kg + dry + tps_frac * (payload_kg + dry)
         + tank_frac * return_prop + (if isru { 0.0 } else { return_prop });
     (out_load * k_out * (c.r_out() - 1.0), return_prop)
+}
+
+type Stage = (f64, f64, f64, f64, f64);
+
+/// `_stage_on_flown_load` (calc 1.52.0): the stage that flies this payload and
+/// itself.  `Some(None)` where no stage can push itself; `None` hands the loop
+/// back to Python.  `STAGE_RTOL` and `STAGE_SOLVES` are its two constants.
+const STAGE_RTOL: f64 = 1e-6;
+const STAGE_SOLVES: u32 = 30;
+
+#[allow(clippy::too_many_arguments)]
+fn stage_on_flown_load(
+    payload_kg: f64, others_kg: f64, vehicle_dry_kg: f64, structure_frac: f64,
+    tps: f64, tank: f64, c: &Cascade, isru: bool,
+    stage: &dyn Fn(f64, f64) -> Option<Stage>,
+) -> Option<Option<Stage>> {
+    let back = c.k_ret() * (1.0 + tps) * (c.r_ret() - 1.0);
+    let push = c.k_out() * (c.r_out() - 1.0);
+    let drag = 1.0 + tps + (tank + (if isru { 0.0 } else { 1.0 })) * back;
+    let (mut left, mut home) = (0.0f64, 0.0f64);
+    let (mut bare_out, mut bare_ret) = (0.0f64, 0.0f64);
+    let (mut low, mut high) = (0.0f64, 0.0f64);
+    let mut tried: Option<f64> = None;
+    let mut before: Option<(f64, f64)> = None;
+    for tries in 0..STAGE_SOLVES {
+        let (m_out, m_ret) = flown_prop(
+            payload_kg, others_kg + left, vehicle_dry_kg + home, structure_frac,
+            tps, tank, c, isru);
+        let got = stage(m_out, m_ret)?;
+        let (kg, share) = (got.0, got.4);
+        if (kg - (left + home)).abs() <= STAGE_RTOL * kg
+            && (kg * share - home).abs() <= STAGE_RTOL * kg {
+            return Some(Some(got));
+        }
+        if tries == 0 {
+            (bare_out, bare_ret) = (m_out, m_ret);
+        }
+        if !(0.0 < share && share < 1.0) {
+            let per_fuel = py_div(kg, m_out + m_ret)?;
+            // `if share`: any share but 0.0 flies home
+            let burns = if share != 0.0 { push * drag + back } else { push };
+            if !(per_fuel * burns < 1.0) {
+                return Some(None);
+            }
+            let both = per_fuel * (bare_out + bare_ret) / (1.0 - per_fuel * burns);
+            (left, home) = if share != 0.0 { (0.0, both) } else { (both, 0.0) };
+            continue;
+        }
+        let per_ret = py_div(kg * share, m_ret)?;
+        let per_out = py_div(kg * (1.0 - share), m_out)?;
+        let whole = py_div(per_out * per_ret, per_out + per_ret)?;
+        let asked = py_div(whole, per_out)?;
+        let mut time_out = asked;
+        match tried {
+            None => {
+                low = whole * push;
+                high = 1.0 - whole * back;
+                if !(low < high) {
+                    return Some(None);
+                }
+            }
+            Some(at) => {
+                let off = asked - at;
+                if off > 0.0 {
+                    low = at;
+                } else {
+                    high = at;
+                }
+                if let Some((was, was_off)) = before {
+                    if off != was_off {
+                        time_out = at - (off * (at - was) / (off - was_off));
+                    }
+                }
+                before = Some((at, off));
+            }
+        }
+        if !(low < time_out && time_out < high) {
+            time_out = 0.5 * (low + high);
+        }
+        tried = Some(time_out);
+        let (per_out, per_ret) = (py_div(whole, time_out)?, py_div(whole, 1.0 - time_out)?);
+        home = py_div(per_ret * bare_ret, 1.0 - per_ret * back)?;
+        left = py_div(per_out * (bare_out + push * drag * home), 1.0 - per_out * push)?;
+    }
+    Some(None)
 }
 
 fn blend(base: &[f64; 7], target: &[f64; 7], step: f64) -> [f64; 7] {
@@ -688,6 +773,7 @@ fn run_loop(
     let (isru, beneficiate, is_electric) = (bv("isru"), bv("beneficiate"), bv("is_electric"));
     let (damp, relax) = (bv("damp"), bv("relax"));
     let separate_ep = bv("separate_ep");
+    let held = (bv("hold_one"), bv("hold_two"));
     let isru_plant_rate = f(idx!("isru_plant_rate"));
     let containment_per_kg = f(idx!("containment_per_kg"));
 
@@ -755,7 +841,8 @@ fn run_loop(
         let mut new_ep_share = st.ep_ret_share;
         if is_electric && separate_ep {
             let (mo, mr) = c.props();
-            let r = tryf!(ep_units(g0, mo, mr, c.k_ret(), c.r_ret(), tps, tank, isru, x));
+            let r = tryf!(ep_units(g0, mo, mr, c.k_ret(), c.r_ret(), tps, tank, isru,
+                                   held, x));
             new_ep_kg = r.0;
             (st.ep_power_watts, st.ep_thrust_n, st.ep_thrust_yr) = (r.1, r.2, r.3);
             new_ep_share = r.4;
@@ -799,21 +886,36 @@ fn run_loop(
             }
         }
 
-        if is_electric && bv("size_ep_on_flown_load") {
+        let lifts_less = trial_payload < c.max_payload();
+        if is_electric && bv("size_ep_on_flown_load") && (isru || lifts_less) {
+            // `_stage(fuel, layout)`: the flown loads, the cascade's k_ret, r_ret
+            let stage = |mo: f64, mr: f64, layout: (bool, bool)| -> Option<Stage> {
+                if separate_ep {
+                    ep_units(g0, mo, mr, c.k_ret(), c.r_ret(), tps, tank, isru, layout, x)
+                } else {
+                    let r = ep_stage(g0, mo, mr, x)?;
+                    Some((r.0, r.1, r.2, r.3, if bv("carry_ep_home") { 1.0 } else { 0.0 }))
+                }
+            };
             let (mo, mr) = flown_prop(
                 trial_payload, st.hardware_est_kg - st.carried_ep_kg, st.return_dry_kg,
                 st.structure_frac_eff, tps, tank, c, isru);
+            let mut sized = tryf!(stage(mo, mr, held));
+            if lifts_less {
+                let layout = if sized.4 == 1.0 { (true, false) } else { (false, true) };
+                sized = match tryf!(stage_on_flown_load(
+                    trial_payload, st.hardware_est_kg - st.ep_system_kg,
+                    f(idx!("return_vehicle_dry_kg")), st.structure_frac_eff, tps, tank,
+                    c, isru, &|mo, mr| stage(mo, mr, layout),
+                )) {
+                    Some(v) => v,
+                    None => return Ok(Exit::Refuse),
+                };
+            }
+            new_ep_kg = sized.0;
+            (st.ep_power_watts, st.ep_thrust_n, st.ep_thrust_yr) = (sized.1, sized.2, sized.3);
             if separate_ep {
-                // `_ep_units_kg(dict(cascade, **flown), ...)`: the flown
-                // loads, the cascade's k_ret and r_ret
-                let r = tryf!(ep_units(g0, mo, mr, c.k_ret(), c.r_ret(), tps, tank, isru, x));
-                new_ep_kg = r.0;
-                (st.ep_power_watts, st.ep_thrust_n, st.ep_thrust_yr) = (r.1, r.2, r.3);
-                new_ep_share = r.4;
-            } else {
-                let r = tryf!(ep_stage(g0, mo, mr, x));
-                new_ep_kg = r.0;
-                (st.ep_power_watts, st.ep_thrust_n, st.ep_thrust_yr) = (r.1, r.2, r.3);
+                new_ep_share = sized.4;
             }
         }
 

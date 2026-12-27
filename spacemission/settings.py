@@ -677,7 +677,9 @@ class CalcConfig:
     model_rig_calendar_cadence: bool = True
     # Off, a cryogenic hold clipped to the fairing after sizing keeps the boil-off
     # of the longer dig that loop assumed.  On, the mission is solved again with
-    # the clipped hold as its ceiling, so fuel and clock describe one mission.
+    # the clipped hold as its ceiling, so fuel and clock describe one mission.  An
+    # electric stage sized on the flown fuel (`size_ep_on_flown_load`) is solved
+    # again too, or it would be sized for the hold before the clip.
     reclose_volume_capped_hold: bool = True
     # Three more (v1.37.0).
     #
@@ -733,8 +735,8 @@ class CalcConfig:
     model_return_coast_boiloff: bool = True
     # Four more (v1.39.0); the first is on since calc 1.52.0, the second stays off.
     #
-    # On, the electric stage is sized on the fuel the mission flies, and its burn
-    # time is read from that fuel.  Off, it is sized on a provisional cascade and
+    # On, the electric stage is sized on the fuel the mission flies, its own ride
+    # included, and its burn time is read from that fuel.  Off, it is sized on a provisional cascade and
     # reported as burning for `ep_target_thrust_yr` whatever it carries: with
     # fuel made at the asteroid that cascade has no return fuel, so the stage is
     # several times too small, and otherwise it is a full vehicle's.

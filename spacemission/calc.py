@@ -1860,6 +1860,122 @@ def _flown_propellant_kg(
             "m_return_prop":   return_prop}
 
 
+# How closely `_stage_on_flown_load` closes on the stage, and the tries it has.
+_STAGE_RTOL   = 1e-6
+_STAGE_SOLVES = 30
+
+
+def _stage_on_flown_load(
+    payload_kg:     float,
+    others_kg:      float,
+    vehicle_dry_kg: float,
+    structure_frac: float,
+    tps_frac:       float,
+    tank_frac:      float,
+    cascade:        Dict[str, float],
+    isru:           bool,
+    stage:          Callable[..., Tuple[float, float, float, float, float]],
+    layout:         Optional[str],
+) -> Optional[Tuple[float, float, float, float, float]]:
+    """The electric stage that flies this payload and itself, or None.
+
+    `stage(fuel, layout)` sizes one for two legs' fuel and says what share of it
+    flies home; `others_kg` is the rest of the hardware.  A stage is pushed by
+    the fuel it burns, so its own mass is in what it is sized on.  Feeding that
+    back a sizing pass at a time adds a fixed share of the last step, which for
+    a stage near the heaviest that can fly is nearly all of it: every step falls
+    under the loop's one per cent while the stage is still a tenth too small.
+
+    The fuel is linear in the mass left at the body and in the mass flown home,
+    and a unit's mass is linear in its fuel at a given thrust time, so both
+    masses are solved outright.  One stage is then done; two units split their
+    thrust time by their fuel, and that one number is closed in on between the
+    shortest time either unit can push itself in.  Where a kilogram of stage
+    burns fuel that takes a kilogram of stage, none is enough for its own,
+    whatever it carries.
+    """
+    k_ret = float(cascade.get("k_ret", 1.0))
+    k_out = float(cascade.get("k_out", 1.0))
+    # fuel per kilogram of stage: on the way home for one flown home, and on the
+    # way out for one left there, times `drag` for one that also flies home
+    back = k_ret * (1.0 + tps_frac) * (cascade["r_ret"] - 1.0)
+    push = k_out * (cascade["r_out"] - 1.0)
+    drag = 1.0 + tps_frac + (tank_frac + (0.0 if isru else 1.0)) * back
+    left = home = bare_out = bare_ret = low = high = 0.0
+    tried = before = None
+    for tries in range(_STAGE_SOLVES):
+        fuel = _flown_propellant_kg(
+            payload_kg, others_kg + left, vehicle_dry_kg + home,
+            structure_frac, tps_frac, tank_frac, cascade, isru)
+        m_out, m_ret = fuel["m_outbound_prop"], fuel["m_return_prop"]
+        got = stage(fuel, layout)
+        kg, share = got[0], got[4]
+        if (abs(kg - (left + home)) <= _STAGE_RTOL * kg
+                and abs(kg * share - home) <= _STAGE_RTOL * kg):
+            return got
+        if tries == 0:
+            bare_out, bare_ret = m_out, m_ret
+        if not 0.0 < share < 1.0:
+            per_fuel = kg / (m_out + m_ret)
+            burns = push * drag + back if share else push
+            if not per_fuel * burns < 1.0:
+                return None
+            both = per_fuel * (bare_out + bare_ret) / (1.0 - per_fuel * burns)
+            left, home = (0.0, both) if share else (both, 0.0)
+            continue
+        per_ret = kg * share / m_ret
+        per_out = kg * (1.0 - share) / m_out
+        # A unit's mass per kilogram of fuel goes as one over its time, so
+        # `whole` is what it would be with all of the time, whatever the split.
+        whole = per_out * per_ret / (per_out + per_ret)
+        asked = whole / per_out              # the outbound unit's share of it
+        time_out = asked
+        if tried is None:
+            low, high = whole * push, 1.0 - whole * back
+            if not low < high:
+                return None
+        else:
+            off = asked - tried
+            if off > 0.0:
+                low = tried
+            else:
+                high = tried
+            if before is not None and off != before[1]:
+                time_out = tried - (off * (tried - before[0])
+                                    / (off - before[1]))
+            before = (tried, off)
+        if not low < time_out < high:
+            time_out = 0.5 * (low + high)
+        tried = time_out
+        per_out, per_ret = whole / time_out, whole / (1.0 - time_out)
+        home = per_ret * bare_ret / (1.0 - per_ret * back)
+        left = (per_out * (bare_out + push * drag * home)
+                / (1.0 - per_out * push))
+    return None
+
+
+def _ep_burn_yr(
+    m_outbound_prop: float,
+    m_return_prop:   float,
+    thrust_n:        float,
+    return_share:    float,
+    isp_s:           float,
+) -> float:
+    """Years the stage flown takes to burn the fuel flown, at its own thrust.
+
+    One stage burns both legs.  Two units burn one after the other, each its own
+    leg's fuel, and `return_share` splits the thrust as it does the mass: a
+    unit's array, PPU and thruster all go as its fuel over its time.
+    """
+    if 0.0 < return_share < 1.0:
+        return (ep_thrust_required_n(m_outbound_prop, isp_s, 1.0)
+                / (thrust_n * (1.0 - return_share))
+                + ep_thrust_required_n(m_return_prop, isp_s, 1.0)
+                / (thrust_n * return_share))
+    return (ep_thrust_required_n(m_outbound_prop + m_return_prop, isp_s, 1.0)
+            / thrust_n)
+
+
 def _pass1_cascade(
     leo_capacity_kg: float,
     sizing_consts:   Tuple[float, Optional[float], Optional[float],
@@ -5089,23 +5205,40 @@ def _evaluate_combo_at_ratio(
                         target_ratio if beneficiate else 1.0)
                 return None
 
-        if is_electric and config.size_ep_on_flown_load:
-            flown = _flown_propellant_kg(
+        # The cascade fills the rocket and carries its fuel from Earth, so the
+        # stage sized on it above is the right one unless the fuel is made there
+        # or the load is held under what the rocket could lift.
+        lifts_less = trial_payload < cascade["max_payload_kg"]
+        if is_electric and config.size_ep_on_flown_load and (isru or lifts_less):
+            def _stage(fuel, layout):
+                """The stage for two legs' fuel, and its share that flies home."""
+                if separate_ep:
+                    return _ep_units_kg(
+                        dict(cascade, **fuel), isp_s_val, eff_used, ep_w_per_kg,
+                        ppu_kg_per_kw, thruster_kg_per_n, config,
+                        tps_frac, tank_frac, isru, layout)
+                return _ep_stage_kg(
+                    fuel, isp_s_val, eff_used, ep_w_per_kg, ppu_kg_per_kw,
+                    thruster_kg_per_n, config) + (
+                        1.0 if config.carry_ep_home else 0.0,)
+
+            sized = _stage(_flown_propellant_kg(
                 trial_payload, hardware_est_kg - carried_ep_kg, return_dry_kg,
-                structure_frac_eff, tps_frac, tank_frac, cascade, isru)
+                structure_frac_eff, tps_frac, tank_frac, cascade, isru),
+                _ep_layout)
+            if lifts_less:
+                # The rocket has room, so nothing but the stage's own mass says
+                # what it burns; the layout is the lighter of this pass.
+                sized = _stage_on_flown_load(
+                    trial_payload, hardware_est_kg - ep_system_kg,
+                    config.return_vehicle_dry_kg, structure_frac_eff, tps_frac,
+                    tank_frac, cascade, isru, _stage,
+                    "one" if sized[4] == 1.0 else "two")
+                if sized is None:
+                    return None
+            new_ep_kg, ep_power_watts, ep_thrust_n, ep_thrust_yr = sized[:4]
             if separate_ep:
-                (new_ep_kg, ep_power_watts, ep_thrust_n, ep_thrust_yr,
-                 new_ep_share) = _ep_units_kg(
-                    dict(cascade, **flown), isp_s_val, eff_used, ep_w_per_kg,
-                    ppu_kg_per_kw, thruster_kg_per_n, config,
-                    tps_frac, tank_frac, isru, _ep_layout,
-                )
-            else:
-                (new_ep_kg, ep_power_watts,
-                 ep_thrust_n, ep_thrust_yr) = _ep_stage_kg(
-                    flown, isp_s_val, eff_used, ep_w_per_kg,
-                    ppu_kg_per_kw, thruster_kg_per_n, config,
-                )
+                new_ep_share = sized[4]
 
         trial_feed = (min(trial_payload * target_ratio,
                           max(0.0, throughput_cap_kg - new_isru_feed),
@@ -5346,7 +5479,9 @@ def _evaluate_combo_at_ratio(
         m_payload = min(m_payload_demand, volume_capacity_kg, ore_throughput_kg)
     if m_payload <= 0:
         return None
-    if (config.reclose_volume_capped_hold and models_boiloff and not volume_fits
+    if (config.reclose_volume_capped_hold and not volume_fits
+            and (models_boiloff
+                 or (is_electric and config.size_ep_on_flown_load))
             and m_payload == volume_capacity_kg
             and _repair_depth < _EXACT_REPAIRS):
         reclosed = _solved_under(volume_capacity_kg, may_finish=False)
@@ -5601,8 +5736,8 @@ def _evaluate_combo_at_ratio(
 
     if is_electric and config.size_ep_on_flown_load and ep_thrust_n > 0:
         # The stage's thrust is fixed; the fuel it has to burn is now known.
-        ep_thrust_yr = (ep_thrust_required_n(m_outbound_prop + m_return_prop,
-                                             isp_s_val, 1.0) / ep_thrust_n)
+        ep_thrust_yr = _ep_burn_yr(m_outbound_prop, m_return_prop, ep_thrust_n,
+                                   ep_ret_share, isp_s_val)
 
     actual_cascade = {
         "max_payload_kg":  m_payload,

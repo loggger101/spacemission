@@ -470,6 +470,13 @@ provisional load, which under ISRU has no return fuel in it at all: the row stil
 said 3 years, and the engine it bought would have needed several times that to
 burn what was made at the asteroid. `False` gives that model back.
 
+The stage also pushes itself. A load that fills the rocket is sized with the stage
+aboard; a lighter one, held down by the rock, the rig, the hold or the market, is
+solved for the stage that burns its own fuel in `ep_target_thrust_yr`, its own
+mass included. A stage that cannot push itself at any size is no mission. With a
+stage for each leg (`separate_ep_units`) they burn one after the other, and the
+row's `ep_thrust_yr` is the sum of the two.
+
 ✅  Validated against **Dawn**, the only mission to have flown this regime: at
 its 2.2-3.0 AU operating distance the formula gives 5.0-9.3 years of thrusting
 against ~5.9 actually flown. The 1/r² term does the work; evaluated at Dawn's

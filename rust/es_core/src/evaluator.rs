@@ -348,6 +348,8 @@ pub struct Settle1 {
     pub beneficiate: bool,
     pub target_ratio: f64,
     pub models_boiloff: bool,
+    /// `is_electric and config.size_ep_on_flown_load`
+    pub flown_stage: bool,
     pub payload_cap: Option<f64>,
     pub repair_depth: i64,
     pub damped_steps: i64,
@@ -445,7 +447,7 @@ fn settle1_rest(
         return if m_payload.is_nan() { Next1::HandBack("nan") } else { Next1::Refuse };
     }
     let mut reclose: Option<Recurse> = None;
-    if x.reclose_volume_capped_hold && x.models_boiloff && !volume_fits
+    if x.reclose_volume_capped_hold && !volume_fits && (x.models_boiloff || x.flown_stage)
         && m_payload == volume_capacity_kg && x.repair_depth < EXACT_REPAIRS
     {
         reclose = Some((Some(volume_capacity_kg), x.repair_depth + 1, damped, None, x.resize_load));
@@ -623,6 +625,7 @@ pub struct Settle2b {
     pub ep_system_kg: f64,
     pub ep_thrust_n: f64,
     pub ep_thrust_yr: f64,
+    pub ep_ret_share: f64,
     // the config and the propellant
     pub mining_hardware_kg: f64,
     pub mine_rate_kg_per_day: f64,
@@ -750,14 +753,21 @@ pub fn settle2b(x: &Settle2b) -> Next2 {
     }
     let mut ep_thrust_yr = x.ep_thrust_yr;
     if x.is_electric && x.size_ep_on_flown_load && x.ep_thrust_n > 0.0 {
-        // ep_thrust_required_n(m_outbound_prop + m_return_prop, isp_s_val, 1.0) / ep_thrust_n
-        let m = m_outbound_prop + x.m_return_prop;
-        let req = if m <= 0.0 || x.isp_s_val <= 0.0 {
-            0.0
-        } else {
-            m * (x.isp_s_val * x.g0) / (1.0 * 365.25 * 24.0 * 3600.0)
+        // `_ep_burn_yr`: `ep_thrust_required_n(m, isp_s_val, 1.0)` over a thrust
+        let need = |m: f64| {
+            if m <= 0.0 || x.isp_s_val <= 0.0 {
+                0.0
+            } else {
+                m * (x.isp_s_val * x.g0) / (1.0 * 365.25 * 24.0 * 3600.0)
+            }
         };
-        ep_thrust_yr = req / x.ep_thrust_n;
+        let share = x.ep_ret_share;
+        ep_thrust_yr = if 0.0 < share && share < 1.0 {
+            need(m_outbound_prop) / (x.ep_thrust_n * (1.0 - share))
+                + need(x.m_return_prop) / (x.ep_thrust_n * share)
+        } else {
+            need(m_outbound_prop + x.m_return_prop) / x.ep_thrust_n
+        };
     }
     Next2::Continue(vec![
         ("mining_yr", mining_yr), ("processing_power_watts", processing_power_watts),

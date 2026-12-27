@@ -1005,6 +1005,15 @@ fn m3b_after_loop<'py>(
     Ok(PyTuple::new(py, [kind.into_pyobject(py)?.into_any(), state.into_any(), args, next])?.into_any())
 }
 
+/// `is_electric and config.size_ep_on_flown_load`, for the replays below; None
+/// when either is not an exact bool.
+fn flown_stage(li: &evaluator::LoopIn, extra: &Bound<'_, PyDict>) -> PyResult<Option<bool>> {
+    let on = extra.get_item(crate::pykey(extra.py(), "size_ep_on_flown_load"))?
+        .and_then(|v| v.downcast_exact::<PyBool>().ok().map(|b| b.is_true()));
+    let electric = li.b.iter().find(|(k, _)| crate::same(k, "is_electric")).map(|(_, v)| *v);
+    Ok(on.zip(electric).map(|(a, b)| a && b))
+}
+
 /// M3c1 of RATIO_SEARCH.md, for the replay only: M3a, M3b, then the settle-up
 /// from the volume cap to the beneficiation mass balance (`evaluator::settle1`).
 /// `s1` holds what it reads besides the loop: the body's `density_gcm3`
@@ -1021,7 +1030,7 @@ fn m3c1_settle<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     use pyo3::exceptions::PyTypeError;
     let s = |v: &str| -> PyResult<Bound<'py, PyAny>> { Ok(v.into_pyobject(py)?.into_any()) };
-    let (ran, a, _li) = match m3b_core(py, &run, &body, &combo, &cand, &extra)? {
+    let (ran, a, li) = match m3b_core(py, &run, &body, &combo, &cand, &extra)? {
         Ok(v) => v,
         Err(p) => return pre_tuple(py, p),
     };
@@ -1068,9 +1077,10 @@ fn m3c1_settle<'py>(
             let isru = bx(&get("isru")?).unwrap_or(false);
             let beneficiate = bx(&get("beneficiate")?).unwrap_or(false);
             let target_ratio = match fx(&get("target_ratio")?) { Some(v) => v, None => return back("not_exact") };
+            let Some(flown_stage) = flown_stage(&li, &extra)? else { return back("not_exact") };
             let x = evaluator::Settle1 {
                 density_gcm3, fairing_m3, throughput_cap_kg: a.throughput_cap_kg,
-                mineable_kg: a.mineable_kg, isru, beneficiate, target_ratio, models_boiloff,
+                mineable_kg: a.mineable_kg, isru, beneficiate, target_ratio, models_boiloff, flown_stage,
                 payload_cap: a.payload_cap, repair_depth: a.repair_depth,
                 damped_steps: a.damped_steps, resize_load: a.resize_load,
                 model_isru_feed_budget: feed_budget, reclose_volume_capped_hold: reclose,
@@ -1140,9 +1150,10 @@ fn m3c2a_settle<'py>(
         bx(&get(&s1, "reclose_volume_capped_hold")?)) else { return back("not_exact") };
     let (Some(isru), Some(beneficiate), Some(models_boiloff), Some(target_ratio)) =
         (lb("isru"), lb("beneficiate"), lb("models_boiloff"), lf("target_ratio")) else { return back("m3a") };
+    let Some(flown_stage) = flown_stage(&li, &extra)? else { return back("not_exact") };
     let x1 = evaluator::Settle1 {
         density_gcm3, fairing_m3, throughput_cap_kg: a.throughput_cap_kg, mineable_kg: a.mineable_kg,
-        isru, beneficiate, target_ratio, models_boiloff, payload_cap: a.payload_cap,
+        isru, beneficiate, target_ratio, models_boiloff, flown_stage, payload_cap: a.payload_cap,
         repair_depth: a.repair_depth, damped_steps: a.damped_steps, resize_load: a.resize_load,
         model_isru_feed_budget: feed_budget, reclose_volume_capped_hold: reclose,
         isru_feed_kg: ran.isru_feed_kg, trial_payload: ran.trial_payload,
@@ -1234,7 +1245,7 @@ fn m3c2a_settle<'py>(
                 isp_s_val: isp, dv_out_m_s: dv_out, dv_ret_eff: ran.dv_ret_eff(),
                 tps_frac, tank_frac, leo_cap, is_electric, beneficiate, isru,
                 ep_system_kg: ran.ep_system_kg, ep_thrust_n: ran.ep_thrust_n_yr().0,
-                ep_thrust_yr: ran.ep_thrust_n_yr().1, mining_hardware_kg: mhk,
+                ep_thrust_yr: ran.ep_thrust_n_yr().1, ep_ret_share: ran.ep_ret_share(), mining_hardware_kg: mhk,
                 mine_rate_kg_per_day: mine_rate, station_keeping_floor_yr: floor,
                 model_raw_excavation_power: raw_ex, model_water_liberation: water_lib,
                 rtg_max_power_w: rtg_max, refit_rtg_ceiling: refit_rtg,
