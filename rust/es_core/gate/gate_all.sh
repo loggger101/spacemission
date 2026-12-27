@@ -44,6 +44,10 @@ UNFIT="2016 HQ19,2014 GF1,2013 UJ9,162695,280244,523667,2005 DD,279744,2021 UG3,
 # a mission.  These eight, on three launchers, change with its two searches on
 # and with them off; about 3% of a cislunar sample does.
 OPTIONAL="109548,148964,209287,456267,877853,335690,38668,2025 PK3"
+# With the stage sized on the fuel flown (calc 1.52.0) the last repair almost
+# never decides a mission: its planted aim moved 1 of 6,787 cislunar bodies and
+# the optional one none.  Both are tested on the stage before that.
+OLD_EP="--set size_ep_on_flown_load=False"
 
 date; hostname
 for f in "$OUT/asteroid_catalog.csv" "$W/cap_ben.pkl" "$W/cap_raw.pkl" "$W/cap_pro_cis.pkl" "$W/cap_pro_dials.pkl" "$W/cap_pro_mars.pkl"; do
@@ -150,6 +154,8 @@ $PY rust/es_core/bound_ab.py "$OUT" 40 $BEN < /dev/null 2>&1 | grep -A1 "^BOUND_
 $PY rust/es_core/bound_ab.py "$OUT" 300 $RAW < /dev/null 2>&1 | grep -A1 "^BOUND_AB"; rec bound_shadow_raw 0 ${PIPESTATUS[0]}
 echo "== STEP the combo loop in Rust (calc 1.49.8): native and Python loops, every body"
 $PY rust/es_core/loop_ab.py "$OUT" 150 $BEN < /dev/null 2>&1 | grep -A1 "^LOOP_AB"; rec loop_shadow_benef 0 ${PIPESTATUS[0]}
+$PY rust/es_core/loop_ab.py "$OUT" 60 $BEN --rig-search < /dev/null 2>&1 | grep -A1 "^LOOP_AB"; rec loop_shadow_rigs 0 ${PIPESTATUS[0]}
+$PY rust/es_core/loop_ab.py "$OUT" 200 $RAW --rig-search < /dev/null 2>&1 | grep -A1 "^LOOP_AB"; rec loop_shadow_rigs_raw 0 ${PIPESTATUS[0]}
 $PY rust/es_core/loop_ab.py "$OUT" 400 $RAW < /dev/null 2>&1 | grep -A1 "^LOOP_AB"; rec loop_shadow_raw 0 ${PIPESTATUS[0]}
 $PY rust/es_core/loop_ab.py --bodies "$UNFIT" "$OUT" 1000 --destination cislunar --beneficiated --no-search < /dev/null 2>&1 | grep -A1 "^LOOP_AB"; rec loop_unfit 0 ${PIPESTATUS[0]}
 $PY rust/es_core/loop_ab.py --bodies "$UNFIT" "$OUT" 1000 --destination cislunar --beneficiated --search < /dev/null 2>&1 | grep -A1 "^LOOP_AB"; rec loop_unfit_search 0 ${PIPESTATUS[0]}
@@ -254,7 +260,7 @@ inst_es planted_loop_skip
 $PY rust/es_core/loop_ab.py --expect-defect "$OUT" 40 $BEN < /dev/null 2>&1 | grep -E "^LOOP_AB|^PLANT"; rec plant_loop 0 ${PIPESTATUS[0]}
 echo "== STEP plant: planted_start_defect (a rig size starts from a key 2% better than the one in hand, calc 1.52.0)"
 inst_es planted_start_defect
-$PY rust/es_core/loop_ab.py --expect-defect "$OUT" 40 $BEN < /dev/null 2>&1 | grep -E "^LOOP_AB|^PLANT"; rec plant_start 0 ${PIPESTATUS[0]}
+$PY rust/es_core/loop_ab.py --expect-defect "$OUT" 40 $BEN --rig-search < /dev/null 2>&1 | grep -E "^LOOP_AB|^PLANT"; rec plant_start 0 ${PIPESTATUS[0]}
 echo "== STEP plant: planted_prep_defect (a combo parsed once a run launches at a price one ulp off)"
 inst_es planted_prep_defect
 $PY rust/es_core/loop_ab.py --expect-defect "$OUT" 40 $BEN < /dev/null 2>&1 | grep -E "^LOOP_AB|^PLANT"; rec plant_prep 0 ${PIPESTATUS[0]}
@@ -266,12 +272,12 @@ inst_es planted_layout_defect
 $PY $VS --m3f "$OUT" 6 --expect-defect $BEN < /dev/null 2>&1 | grep -E "^M3F|^PLANT"; rec plant_layout 0 ${PIPESTATUS[0]}
 echo "== STEP plant: planted_aim_defect (the native last repair aims half a percent off)"
 inst_es planted_aim_defect
-$PY $VS --m3f "$OUT" 6 --expect-defect $BEN < /dev/null 2>&1 | grep -E "^M3F|^PLANT"; rec plant_aim 0 ${PIPESTATUS[0]}
+$PY $VS --m3f "$OUT" 6 --expect-defect $OLD_EP $BEN < /dev/null 2>&1 | grep -E "^M3F|^PLANT"; rec plant_aim 0 ${PIPESTATUS[0]}
 echo "== STEP plant: planted_optional_defect (an optional repair is given the last one too)"
 inst_es good
-$PY rust/es_core/loop_ab.py --bodies "$OPTIONAL" "$OUT" 1000 --destination cislunar --beneficiated --search < /dev/null 2>&1 | grep -E "^LOOP_AB"; rec optional_bodies 0 ${PIPESTATUS[0]}
+$PY rust/es_core/loop_ab.py --bodies "$OPTIONAL" $OLD_EP "$OUT" 1000 --destination cislunar --beneficiated --search < /dev/null 2>&1 | grep -E "^LOOP_AB"; rec optional_bodies 0 ${PIPESTATUS[0]}
 inst_es planted_optional_defect
-$PY rust/es_core/loop_ab.py --expect-defect --bodies "$OPTIONAL" "$OUT" 1000 --destination cislunar --beneficiated --search < /dev/null 2>&1 | grep -E "^LOOP_AB|^PLANT"; rec plant_optional 0 ${PIPESTATUS[0]}
+$PY rust/es_core/loop_ab.py --expect-defect --bodies "$OPTIONAL" $OLD_EP "$OUT" 1000 --destination cislunar --beneficiated --search < /dev/null 2>&1 | grep -E "^LOOP_AB|^PLANT"; rec plant_optional 0 ${PIPESTATUS[0]}
 echo "== STEP plant: planted_body_defect (every body keeps the first one's synodic period)"
 inst_es planted_body_defect
 $PY rust/es_core/body_ab.py --expect-defect "$OUT" 40 $BEN < /dev/null 2>&1 | grep -E "^BODY_AB|^PLANT"; rec plant_body 0 ${PIPESTATUS[0]}
