@@ -229,6 +229,10 @@ impl FlownFloor {
         {
             kg *= 1.6;
         }
+        #[cfg(feature = "planted_prefilter_defect")]
+        {
+            kg *= 0.5;
+        }
         (kg, s.e_w * fuel)
     }
 }

@@ -22,7 +22,73 @@ answer a question.
 **calc `1.52.0`: numbers move.** The electric stage is sized on the fuel it burns, and
 each asteroid gets the mining rig that makes its best mission.
 
-MEASURED
+- **`size_ep_on_flown_load`** (True; False is calc 1.51.0's stage). Until now the stage
+  was sized on a provisional load. With fuel made at the asteroid that load has no
+  return fuel in it, so the engine was several times too small and the row still said it
+  burned for 3 years: 39% to 56% of the rows of the last full run, `gto`'s best among
+  them, whose engine needed 18. The switch was there and off since calc 1.39.0, waiting
+  for a bound of its own. Turned on, it had faults, repaired here:
+  - two units (`separate_ep_units`) divided their burn time wrongly;
+  - a load held down by the rock, the rig, the hold or the market got a stage up to 13%
+    too small, because the stage's own mass was left out of what it pushes;
+  - the sizing loop slowed down when it swung and never sped up again, so it could stop
+    before it had settled. Where the extra passes were not
+    enough it now doubles its step and goes on, to 156 passes at most.
+- **A mission whose stage would burn more than 1% past `ep_target_thrust_yr` is refused.**
+- **`search_rig_size`** (True; False flies `mining_hardware_kg` for all, as calc 1.51.0).
+  The 2,000 kg rig first, then 4,000, 1,000, 8,000, 500 and 16,000, then
+  `rig_size_narrowing_rounds` (2) rounds of the sizes between, ten at most, each a whole
+  search. A rig costs and digs in proportion to its mass, so this is also the search over
+  how many rigs a ship carries. No body gets worse.
+- **The pre-filter and the combo bound know the lightest stage a mission can carry**, so
+  neither has to give up on electric missions. Without that the run took 16 to 36 times as
+  long as 0.6.0; with it, 2.9 to 4.7.
+
+**Measured** on `data-2026-12-03b` and `prices-2026-12-02c` in Rust, 20,000 asteroids a
+destination, cost over revenue against calc 1.51.0. The last two columns are the best 300
+of the last full run:
+
+| destination | close, before and after | better | worse | median body | best 300, median | best case |
+|---|---|---|---|---|---|---|
+| `mars_surface` | 11,079 to 12,877 | 60% | 40% | -3.7% | -6.3% | 1.6005x to 1.5054x |
+| `lunar_surface` | 8,056 to 3,954 | 94% | 6% | -18.6% | -1.6% | 2.7859x to 2.7344x |
+| `mars_orbit` | 12,058 to 13,807 | 62% | 38% | -3.3% | +14.0% | 4.6088x to 4.4152x |
+| `cislunar` | 10,104 to 8,806 | 64% | 36% | -1.3% | -4.7% | 4.9030x to 4.4721x |
+| `geo` | 10,367 to 9,741 | 62% | 38% | -2.1% | +22.4% | 6.9701x to 6.4322x |
+| `gto` | 11,400 to 13,322 | 59% | 40% | -0.4% | +6.5% | 9.4187x to 8.5785x |
+| `leo` | 11,383 to 13,307 | 60% | 40% | -1.0% | +6.6% | 17.5147x to 17.1924x |
+| `earth_surface` | 11,517 to 13,451 | 60% | 38% | -3.5% | -1.7% | 5887x to 5845x |
+
+- **Both directions are real.** The stage alone makes many missions dearer, because they
+  now carry the engine they need. The rig then wins part of it back, or more than all.
+- **Bodies stop closing at `lunar_surface` (4,325 of 8,056), `cislunar` (1,594 of 10,104)
+  and `geo` (1,119 of 10,367).** Every one flew water made at the asteroid through an ion
+  engine, and no engine that burns that fuel in 3 years fits the rocket. Given 6 years
+  every one of them closes again.
+- **`ep_target_thrust_yr` (3 years) is a judgement, and it decides a lot**, as it did
+  before this release. The best 300 at each destination all do better at 4 and 5 years: by
+  a median 4% to 13% at 4. Their best cases stop gaining at 5 to 8. Waiting costs little
+  here, because no cost of capital is charged. It is not moved.
+- **Small rigs suit ordinary bodies, and the smallest is a judgement.** 28% to 51% of the
+  sampled bodies end at `rig_size_min_kg`, 500 kg. None of the best 300 does at any
+  destination, and none anywhere ends at 16,000. With 1,000 kg as the smallest,
+  `mars_surface`'s best case is 1.5190x and the other seven are the same.
+- No mission is viable.
+- **Time:** 3.2 to 4.7 times the processor time of 0.6.0 on the same 20,000 (the stage
+  alone is faster, 0.6 to 0.9). A sample predicts a full run to a factor of about 5.
+
+**With both off** every row is calc 1.51.0's to the bit: `verify.py`'s four cells and
+1,551 sampled rows at the eight destinations.
+
+**An older limit stays:** a load that swings is repaired four times at most. In 1,920
+checks at a fixed rig, four had a smaller load that did better: two by 0.6% and 1.9%, and
+one body by 32% at two destinations.
+
+CHECKED
+
+**Config fields added:** `search_rig_size`, `rig_size_min_kg`, `rig_size_max_kg`,
+`rig_size_narrowing_rounds`. **Output column added:** `mining_rig_kg`, the rig the mission
+flies. The engine is es_core 1.1.0.
 
 ## 0.6.0 - 2026-12-26
 
