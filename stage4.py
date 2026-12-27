@@ -26,11 +26,11 @@ from spacemission import ready
 # dataclass by tests/test_stage4.py.
 PRESETS = {
     "quick": dict(eval_row_cap=400, use_beneficiation=False,
-                  optimise_programme_scale=False),
+                  optimise_programme_scale=False, search_rig_size=False),
     "standard": dict(eval_row_cap=20_000, use_beneficiation=False,
-                     optimise_programme_scale=False),
+                     optimise_programme_scale=False, search_rig_size=False),
     "full": dict(eval_row_cap=0, use_beneficiation=True,
-                 optimise_programme_scale=True),
+                 optimise_programme_scale=True, search_rig_size=True),
 }
 ASK_ABOVE = 50_000
 
@@ -67,6 +67,8 @@ SWITCHES = (
      "concentrate the ore before flying it, or fly it as mined"),
     ("--search", "--no-search", "optimise_programme_scale",
      "search fleet size and campaigns, or price one mission per body"),
+    ("--rig-search", "--no-rig-search", "search_rig_size",
+     "find each body's own mining rig, or fly the one size"),
     ("--surplus-sales", "--no-surplus-sales", "sell_surplus_at_discount",
      "sell or abandon what is past a market ceiling"),
     ("--reliability", "--no-reliability", "model_reliability",
