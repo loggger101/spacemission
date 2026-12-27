@@ -79,6 +79,7 @@ from . import _runtime
 # IMPORTS & CONFIGURATION
 # ─────────────────────────────────────────────────────────────────────────────
 import contextlib
+import copy
 import functools
 import math
 import multiprocessing as mp
@@ -7795,11 +7796,11 @@ def _bound_key(asteroid_row, vehicle, propellant, bulk_value_per_kg,
         tps_frac=tps_frac, power_mode=power_mode)[0]
 
 
-def _m3f_solve(h, cand: Dict[str, Any]):
+def _m3f_solve(h, cand: Dict[str, Any], cap_kg: Optional[float] = None):
     """One candidate through an `es_core.M3fHandle`: its key, None, or
     `_HANDED_BACK` for the Python to evaluate (calc 1.49.4)."""
     hook = _ES_FRAME_HOOK
-    res = h.key(cand, trace=hook is not None)
+    res = h.key(cand, cap=cap_kg, trace=hook is not None)
     kind = res[0]
     if kind == "handback":
         _FRAME_COUNTS[1] += 1
@@ -8522,7 +8523,7 @@ def _native_body(asteroid_row, combos, config, bulk_value, ops_df, phases,
 def _native_loop(asteroid_row, combos, config, dv_resolved, power_modes,
                  bound_on, window_wait_yr, prefilter2, ctx, isru_allowed,
                  bulk_value, ops_df, phases, markets, market_mode, refinery,
-                 best_phase_value):
+                 best_phase_value, start_key=(-np.inf, -np.inf)):
     """`evaluate_asteroid`'s combo loop through `es_core.LoopGrid.run`:
     `(best_key, best, won)` as the loop leaves them."""
     grid, props = _native_loop_grid(combos, config)
@@ -8609,7 +8610,9 @@ def _native_loop(asteroid_row, combos, config, dv_resolved, power_modes,
         window_wait_yr, prefilter2, ctx.ops, ctx.solar_w_per_kg,
         ctx.structure_frac, handle, stage1, stage2, bound, combo, isru_ratios,
         _native_body(asteroid_row, combos, config, bulk_value, ops_df, phases,
-                     markets, ctx, market_mode, refinery))
+                     markets, ctx, market_mode, refinery),
+        # None, the call it always was, where there is no key in hand
+        **({} if start_key == (-np.inf, -np.inf) else {"start_key": start_key}))
     _PREFILTER_COUNTS[0] += counts[0]
     _BOUND_COUNTS[0] += counts[1]
     _FRAME_COUNTS[0] += counts[2]
@@ -8624,118 +8627,18 @@ def _native_loop(asteroid_row, combos, config, dv_resolved, power_modes,
     return best_key, best, won
 
 
-def evaluate_asteroid(
-    asteroid_row: Row,
-    catalogs:     Dict[str, pd.DataFrame],
-    config:       CalcConfig,
-    combos:       Optional[List[Tuple[Dict[str, Any], Dict[str, Any]]]] = None,
-) -> Optional[dict]:
-    """Pick the highest-profit mission for one asteroid.
+def _search_combos(asteroid_row, combos, config, dv_resolved, power_modes, ctx,
+                   isru_allowed, bulk_value, ops_df, phases, markets,
+                   market_mode, refinery, best_phase_value,
+                   start_key=(-np.inf, -np.inf)):
+    """`evaluate_asteroid`'s loop over (vehicle x propellant x Delta-v option x
+    ISRU x power source), for one rig: `(best_key, best, won)`.
 
-    The search space is (vehicle × propellant × return mode × propellant
-    sourcing × concentration ratio), and every axis of it is resolved for THIS
-    asteroid.  v1.10.0 added the last two architecture axes: before it, the
-    return mode and whether to make propellant on site were set once for the
-    whole catalog, which meant a body whose best mission was an aerocaptured
-    return was flown propulsively, or vice versa, purely because of what some
-    other asteroid needed.
-
-    Returns a single result dict (best mission) or None if nothing is viable.
-
-    `combos` is the precomputed candidate cross-join from candidate_combos().
-    Left as None it is rebuilt per call, correct but slow, so the main loop
-    builds it once and passes it in.
-
-    `asteroid_row` may be a Series or a dict; it is normalised to a dict here,
-    once, because the search below reads it thousands of times.
+    `start_key` (calc 1.52.0) is the best key already in hand, from another rig
+    size.  Only a better mission is answered; with none, `best` is None and the
+    key comes back as it was.  Each combo's bound is still proved at this
+    config's one rig, so nothing about the pruning changes but where it starts.
     """
-    # the search's handle cache holds one body (`_m3f_handle`)
-    _M3F_BODY.clear()
-    asteroid_row = _row_to_dict(asteroid_row)
-
-    minerals = catalogs["minerals"]
-    ops_df   = catalogs["ops"]
-
-    # Bulk $/kg for this asteroid's blended composition
-    bulk_value = asteroid_bulk_value_usd_per_kg(asteroid_row, minerals)
-    if bulk_value <= 0:
-        return None
-
-    # Everything about this BODY that the mission search would otherwise
-    # re-derive per candidate: mineable mass, throughput cap, launch-window
-    # wait, ops constants, dark period, eclipse-corrected specific power
-    # (v1.14.1).  None means no usable mass, which no candidate could rescue.
-    ctx = asteroid_context(asteroid_row, ops_df, config)
-    if ctx is None:
-        return None
-    if config.model_cargo_volume:
-        ctx = ctx._replace(phase_density_kg_per_L=phase_densities(minerals))
-    # v1.34.0: a body measured to spin faster than its lift period has no loose
-    # regolith to dig, so no candidate is flown to it.  Read only when the flag
-    # is on, so a default run takes no new branch.
-    if config.model_spin_limit:
-        lift_period_h = spin_lift_period_h(asteroid_row.get("density_gcm3"))
-        if spin_limited(asteroid_row.get("rotation_period_h"), lift_period_h):
-            return None
-    # Purity bound for beneficiation, the richest concentrate obtainable.
-    # Computed once per asteroid rather than per combo; it depends only on
-    # composition and prices.
-    # Phase table for the load optimiser, and the purity ceiling for reporting.
-    # Both depend only on composition and prices, so compute once per asteroid
-    # rather than once per (vehicle x propellant) combo.
-    # v1.7.0: the phase table is needed even without beneficiation, because
-    # the market model prices each commodity in the haul separately.
-    phases  = asteroid_phase_table(asteroid_row, minerals)
-    markets = market_table(minerals)
-    # v1.25.0: per-body, so resolved once here rather than per candidate.
-    refinery = asteroid_refinery(asteroid_row, minerals)
-    # v1.21.0.  A per-RUN config value, resolved beside `markets` and threaded
-    # the same way.  Asked once per CANDIDATE it was 332 calls per evaluable
-    # row and ~47 s of a full beneficiated cell; asked here it is one.
-    market_mode = _market_mode(config)
-    best_phase_value = (asteroid_best_phase_usd_per_kg(asteroid_row, minerals)
-                        if config.use_beneficiation else bulk_value)
-
-    if combos is None:
-        combos = candidate_combos(catalogs, config)
-
-    # Whether to make return propellant on site is a (target × propellant)
-    # question; it needs water in the rock AND a stage that can burn what
-    # water makes, so it is decided inside the combo loop rather than here.
-    isru_allowed = (config.use_isru_return_propellant
-                    and config.optimise_architecture_per_asteroid)
-
-    # ── Power sources worth pricing for this body (v1.14.0) ──────────────────
-    # A radioisotope plant is only ever a candidate where it would be LIGHTER
-    # than photovoltaics, which depends on the body's distance and, since the
-    # eclipse term, on its rotation.  Both are properties of the asteroid, so
-    # the filter is resolved once here rather than per candidate mission, and
-    # inner-system bodies never pay for a second pass.
-    #
-    # `power_source_for_target` keeps its job as the MASS comparator; what
-    # changed in v1.14.0 is that its answer generates a candidate instead of
-    # being the decision.  Probed at 1 W, any positive draw under the ceiling
-    # answers "could nuclear ever be lighter here", and the ceiling itself is
-    # enforced per candidate against the real draw.
-    power_modes = ["solar"]
-    if config.allow_rtg_power:
-        (_dw, _bw, _base_w, _ee, _ekw,
-         _rtg_w, _ppu, _df, _swh, _seta, _bdh, _cpk) = _ops_sizing_constants(ops_df)
-        _bare = solar_specific_power_w_per_kg(
-            asteroid_row.get("semi_major_axis_au"), _base_w)
-        _dark, _ = dark_period_hours(
-            asteroid_row.get("rotation_period_h"),
-            _df if config.model_eclipse_power else 0.0,
-            config.default_rotation_period_h, config.max_dark_period_h,
-        )
-        _eff, _ = eclipse_effective_w_per_kg(
-            _bare, _dark, _df if config.model_eclipse_power else 0.0,
-            _swh, _seta, _bdh,
-        )
-        if power_source_for_target(
-                _eff, _rtg_w, 1.0, config.rtg_max_power_w)[1] == "rtg":
-            power_modes.append("rtg")
-
     # ── Candidate pre-filter (v1.14.1) ───────────────────────────────────────
     # The launch-window wait is part of the shortest stay the sizing loop can
     # settle on, so the pre-filter has to price boil-off at the same hold the
@@ -8768,18 +8671,6 @@ def evaluate_asteroid(
     close_terms_cache: Dict[Tuple[int, int, bool],
                             Optional[Tuple[bool, float, float, float]]] = {}
 
-    # v1.17.6: the Δv options resolved to plain scalars once per asteroid.  All
-    # three call sites below re-read them out of the dict and re-ran `float()` /
-    # `bool()` / `str()` on every (combo × Δv × ISRU) iteration, for a list this
-    # asteroid has two or three entries in.  Values and types are unchanged; only
-    # the conversions stop repeating.  The options are the return modes worth
-    # flying to this body, each with its best rendezvous apsis already resolved
-    # against the destination; from Rust where it answers (calc 1.49.17).
-    dv_resolved = _native_dv_options(asteroid_row, config)
-    if dv_resolved is None:
-        dv_resolved = _resolve_dv_options(
-            asteroid_dv_options(asteroid_row, config), config)
-
     # v1.41.0: the combo bound, resolved once per asteroid.  See
     # `_combo_key_bound`; off, or under a regime its proof does not cover,
     # every combo is solved exactly as before.
@@ -8790,7 +8681,7 @@ def evaluate_asteroid(
                 and _combo_bound_applies(config, market_mode))
 
     best     = None
-    best_key = (-np.inf, -np.inf)
+    best_key = start_key
     # calc 1.49.1: the search ranks candidates by key (`_cand_key`) and the
     # winner is evaluated in full once, below.  `won` is what it needs.
     key_only = _KEY_ONLY_SEARCH
@@ -8803,7 +8694,8 @@ def evaluate_asteroid(
         loop_out = _native_loop(
             asteroid_row, combos, config, dv_resolved, power_modes, bound_on,
             window_wait_yr, prefilter2, ctx, isru_allowed, bulk_value, ops_df,
-            phases, markets, market_mode, refinery, best_phase_value)
+            phases, markets, market_mode, refinery, best_phase_value,
+            start_key)
         best_key, best, won = loop_out
     slots = []
     for vehicle, propellant in (combos if loop_out is None else ()):
@@ -8941,7 +8833,9 @@ def evaluate_asteroid(
         for i, s in enumerate(slots):
             if seed is None or s[-1] > slots[seed][-1]:
                 seed = i
-    seeded = search_slot(slots[seed]) if seed is not None else None
+    # no bound beats the key in hand: every slot is passed over below
+    seeded = (search_slot(slots[seed])
+              if seed is not None and slots[seed][-1] > start_key else None)
     for i, s in enumerate(slots):
         if bound_on:
             bound = s[-1]
@@ -8958,8 +8852,356 @@ def evaluate_asteroid(
             if key_only:
                 won = s[:-1]
 
-    if best is None:
+    return best_key, best, won
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# THE RIG'S SIZE AND THE LOAD  (calc 1.52.0, both off by default)
+# ─────────────────────────────────────────────────────────────────────────────
+# The rig is a config constant everywhere below `evaluate_asteroid`, so another
+# size is the same search under a copy of the config.  What the copies share
+# across a run's bodies is kept per size here: the config, the Rust grid and
+# the run's parsed handle, each of which the module holds one of.
+_RIG_RUN: Dict[str, Any] = {}
+
+
+def _rig_sizes(config: CalcConfig) -> Dict[int, float]:
+    """`{rung: kg}`: the sizes a search may price, `2 ** rounds` rungs an octave
+    from `mining_hardware_kg` (rung 0) out to the two limits.
+
+    Whole kilograms, so a size is the same number on every host and no size is
+    reported to a precision the search does not have.
+    """
+    first = float(config.mining_hardware_kg)
+    step = 2 ** max(0, int(config.rig_size_narrowing_rounds))
+    sizes = {0: first}
+    for way, inside in ((1, lambda m: m <= float(config.rig_size_max_kg)),
+                        (-1, lambda m: m >= float(config.rig_size_min_kg))):
+        k = way
+        while True:
+            m = first * 2.0 ** (k / step)
+            if not inside(m) or m < 1.0:
+                break
+            sizes[k] = float(round(m))
+            k += way
+    return sizes
+
+
+def _rig_run(config: CalcConfig) -> Dict[str, Any]:
+    """This run's `_RIG_RUN`, rebuilt whenever a config value changed."""
+    run = _RIG_RUN
+    if run.get("config") != vars(config):
+        run.clear()
+        run.update(config=dict(vars(config)), sizes=_rig_sizes(config), at={})
+    return run
+
+
+def _search_rigs(search, config, ctx):
+    """The best rig for one body: `[(key, best, won, config, ctx), ...]`, best
+    first, one entry per size that beat every size before it.
+
+    `search(config, ctx, start_key)` is `_search_combos` for this body.  The
+    configured size goes first and starts from nothing, so it answers exactly
+    what a run without this search answers; every other size starts from the
+    best key so far and can only improve on it.  Then the doublings and
+    halvings inside the limits, nearest first, then `rig_size_narrowing_rounds`
+    rounds that each price the middle (geometric) between the best size and its
+    nearest priced neighbour on either side.
+
+    Not a walk uphill from the first size: some bodies have two good sizes with
+    a worse one between them.
+    """
+    global _LOOP_GRID, _NATIVE_RUN
+    run = _rig_run(config)
+    sizes, at = run["sizes"], run["at"]
+    step = 2 ** max(0, int(config.rig_size_narrowing_rounds))
+    found = []
+    tried: List[int] = []
+    best_key = (-np.inf, -np.inf)
+    best_k = None
+    grid, native = _LOOP_GRID, _NATIVE_RUN
+
+    def fly(k):
+        """Price one size, starting from the best key so far."""
+        nonlocal best_key, best_k
+        global _LOOP_GRID, _NATIVE_RUN
+        tried.append(k)
+        if k == 0:
+            cfg, _LOOP_GRID, _NATIVE_RUN = config, grid, native
+        else:
+            held = at.get(k)
+            if held is None:
+                cfg = copy.copy(config)
+                cfg.mining_hardware_kg = sizes[k]
+                held = at[k] = (cfg, {}, {})
+            cfg, _LOOP_GRID, _NATIVE_RUN = held
+        here = ctx._replace(throughput_cap_kg=max_payload_by_throughput_kg(cfg))
+        key, best, won = search(cfg, here, best_key)
+        if best is not None:
+            best_key, best_k = key, k
+            found.insert(0, (key, best, won, cfg, here))
+
+    try:
+        fly(0)
+        for k in sorted((k for k in sizes if k and k % step == 0),
+                        key=lambda k: (abs(k), -k)):
+            fly(k)
+        while step > 1 and best_k is not None:
+            step //= 2
+            centre = best_k                 # both middles are of the round's own
+            for k in (centre - step, centre + step):
+                if k in sizes and k not in tried:
+                    fly(k)
+    finally:
+        _LOOP_GRID, _NATIVE_RUN = grid, native
+    return found
+
+
+def _search_load(solve, best, config: CalcConfig):
+    """The load worth flying, from the winning mission's: `(key, best)`.
+
+    Everywhere else the load is whatever the binding limit allows (the rocket,
+    the dig, the hold), and a smaller one is tried only where a fleet overfills
+    a market (`_LOAD_RESIZE_TRIES`).  This tries smaller loads on their merits.
+    Two moves matter and they are different: fly less and dig for less time, or
+    fly less and concentrate it harder from the same dig.  So it searches the
+    load and the concentration ratio together: four smaller loads each way
+    first, then steps in every direction from the best, halved until they are
+    under 1%.  A raw load has no ratio and only the load moves.
+
+    `solve(ratio, beneficiate, cap_kg)` is one candidate's key under a ceiling on
+    its load.  The mission it starts from stays unless something beats it, so no
+    body gets worse.
+    """
+    best_key = selection_key(best, config)
+    conc = bool(best["_beneficiate"])
+    top = float(config.max_concentration_ratio)
+    load, ratio = float(best["max_payload_kg"]), float(best["_target_ratio"])
+    seen = {(load, ratio)}
+    at = (load, ratio)
+
+    def attempt(m, r):
+        """Price one load at one ratio; True where it is the best so far."""
+        nonlocal best, best_key, at
+        if conc:
+            r = min(top, max(1.0, r))
+        if (m, r) in seen or not m > 0.0:
+            return False
+        seen.add((m, r))
+        res = solve(r, conc, m)
+        key = selection_key(res, config)
+        if res is None or not key > best_key:
+            return False
+        best, best_key, at = dict(res), key, (m, r)
+        # evaluated again from the top under this ceiling, repairs and all
+        best["_link"] = (m, 0, 0, None, True, False, None)
+        return True
+
+    for j in range(1, 5):
+        f = 2.0 ** (-j / 4.0)
+        attempt(load * f, ratio)
+        if conc:
+            attempt(load * f, ratio / f)
+    ways = ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, 1), (1, -1)) if conc else ((-1, 0), (1, 0))
+    octave = 1.0 / 8.0
+    for _ in range(max(0, int(config.load_search_rounds))):
+        for _move in range(8):
+            m, r = at
+            hit = [attempt(m * 2.0 ** (a * octave), r * 2.0 ** (b * octave)) for a, b in ways]
+            if not any(hit):
+                break
+        octave /= 2.0
+    return best_key, best
+
+
+def _candidate_solver(asteroid_row, won, config, ctx, bulk_value, ops_df,
+                      phases, markets, market_mode, refinery, best_phase_value):
+    """`solve(ratio, beneficiate, cap_kg)`: the winning combo's key at another
+    ratio and under a ceiling on its load, from Rust where it answers."""
+    (vehicle, propellant, dv_out, dv_ret, aero, isru, apsis, power_mode,
+     dv_capture, tps_frac) = won
+    native = None
+    if _NATIVE_FRAME and _ES_CORE is not None and not _KEY_ONLY_AUDIT:
+        native = _m3f_handle(asteroid_row, vehicle, propellant, bulk_value, ops_df,
+                             config, phases, markets, isru, ctx, market_mode,
+                             refinery)
+
+    def solve(ratio, beneficiate, cap_kg):
+        """One candidate under one ceiling."""
+        if native is not None:
+            res = _m3f_solve(native, dict(
+                dv_out_m_s=dv_out, dv_ret_m_s=dv_ret, aero=aero,
+                tps_frac=tps_frac, isru=bool(isru), power_rtg=power_mode == "rtg",
+                target_ratio=ratio, beneficiate=beneficiate,
+                dv_capture_m_s=dv_capture, relax=False), cap_kg)
+            if res is not _HANDED_BACK:
+                return res
+        return _evaluate_combo_at_ratio(
+            asteroid_row, vehicle, propellant, bulk_value, dv_out, dv_ret,
+            ops_df, config, best_phase_value_per_kg=best_phase_value,
+            phases=phases, target_ratio=ratio, beneficiate=beneficiate,
+            markets=markets, market_mode=market_mode, aero=aero, isru=isru,
+            rendezvous_apsis=apsis, power_mode=power_mode, ctx=ctx,
+            refinery=refinery, payload_cap_kg=cap_kg, dv_capture_m_s=dv_capture,
+            tps_frac=tps_frac, key_only=True)
+    return solve
+
+
+def evaluate_asteroid(
+    asteroid_row: Row,
+    catalogs:     Dict[str, pd.DataFrame],
+    config:       CalcConfig,
+    combos:       Optional[List[Tuple[Dict[str, Any], Dict[str, Any]]]] = None,
+) -> Optional[dict]:
+    """Pick the highest-profit mission for one asteroid.
+
+    The search space is (vehicle × propellant × return mode × propellant
+    sourcing × concentration ratio), and every axis of it is resolved for THIS
+    asteroid.  v1.10.0 added the last two architecture axes: before it, the
+    return mode and whether to make propellant on site were set once for the
+    whole catalog, which meant a body whose best mission was an aerocaptured
+    return was flown propulsively, or vice versa, purely because of what some
+    other asteroid needed.
+
+    Returns a single result dict (best mission) or None if nothing is viable.
+
+    `combos` is the precomputed candidate cross-join from candidate_combos().
+    Left as None it is rebuilt per call, correct but slow, so the main loop
+    builds it once and passes it in.
+
+    `asteroid_row` may be a Series or a dict; it is normalised to a dict here,
+    once, because the search below reads it thousands of times.
+    """
+    # the search's handle cache holds one body (`_m3f_handle`)
+    _M3F_BODY.clear()
+    asteroid_row = _row_to_dict(asteroid_row)
+
+    minerals = catalogs["minerals"]
+    ops_df   = catalogs["ops"]
+
+    # Bulk $/kg for this asteroid's blended composition
+    bulk_value = asteroid_bulk_value_usd_per_kg(asteroid_row, minerals)
+    if bulk_value <= 0:
         return None
+
+    # Everything about this BODY that the mission search would otherwise
+    # re-derive per candidate: mineable mass, throughput cap, launch-window
+    # wait, ops constants, dark period, eclipse-corrected specific power
+    # (v1.14.1).  None means no usable mass, which no candidate could rescue.
+    ctx = asteroid_context(asteroid_row, ops_df, config)
+    if ctx is None:
+        return None
+    if config.model_cargo_volume:
+        ctx = ctx._replace(phase_density_kg_per_L=phase_densities(minerals))
+    # v1.34.0: a body measured to spin faster than its lift period has no loose
+    # regolith to dig, so no candidate is flown to it.  Read only when the flag
+    # is on, so a default run takes no new branch.
+    if config.model_spin_limit:
+        lift_period_h = spin_lift_period_h(asteroid_row.get("density_gcm3"))
+        if spin_limited(asteroid_row.get("rotation_period_h"), lift_period_h):
+            return None
+    # Purity bound for beneficiation, the richest concentrate obtainable.
+    # Computed once per asteroid rather than per combo; it depends only on
+    # composition and prices.
+    # Phase table for the load optimiser, and the purity ceiling for reporting.
+    # Both depend only on composition and prices, so compute once per asteroid
+    # rather than once per (vehicle x propellant) combo.
+    # v1.7.0: the phase table is needed even without beneficiation, because
+    # the market model prices each commodity in the haul separately.
+    phases  = asteroid_phase_table(asteroid_row, minerals)
+    markets = market_table(minerals)
+    # v1.25.0: per-body, so resolved once here rather than per candidate.
+    refinery = asteroid_refinery(asteroid_row, minerals)
+    # v1.21.0.  A per-RUN config value, resolved beside `markets` and threaded
+    # the same way.  Asked once per CANDIDATE it was 332 calls per evaluable
+    # row and ~47 s of a full beneficiated cell; asked here it is one.
+    market_mode = _market_mode(config)
+    best_phase_value = (asteroid_best_phase_usd_per_kg(asteroid_row, minerals)
+                        if config.use_beneficiation else bulk_value)
+
+    if combos is None:
+        combos = candidate_combos(catalogs, config)
+
+    # Whether to make return propellant on site is a (target × propellant)
+    # question; it needs water in the rock AND a stage that can burn what
+    # water makes, so it is decided inside the combo loop rather than here.
+    isru_allowed = (config.use_isru_return_propellant
+                    and config.optimise_architecture_per_asteroid)
+
+    # ── Power sources worth pricing for this body (v1.14.0) ──────────────────
+    # A radioisotope plant is only ever a candidate where it would be LIGHTER
+    # than photovoltaics, which depends on the body's distance and, since the
+    # eclipse term, on its rotation.  Both are properties of the asteroid, so
+    # the filter is resolved once here rather than per candidate mission, and
+    # inner-system bodies never pay for a second pass.
+    #
+    # `power_source_for_target` keeps its job as the MASS comparator; what
+    # changed in v1.14.0 is that its answer generates a candidate instead of
+    # being the decision.  Probed at 1 W, any positive draw under the ceiling
+    # answers "could nuclear ever be lighter here", and the ceiling itself is
+    # enforced per candidate against the real draw.
+    power_modes = ["solar"]
+    if config.allow_rtg_power:
+        (_dw, _bw, _base_w, _ee, _ekw,
+         _rtg_w, _ppu, _df, _swh, _seta, _bdh, _cpk) = _ops_sizing_constants(ops_df)
+        _bare = solar_specific_power_w_per_kg(
+            asteroid_row.get("semi_major_axis_au"), _base_w)
+        _dark, _ = dark_period_hours(
+            asteroid_row.get("rotation_period_h"),
+            _df if config.model_eclipse_power else 0.0,
+            config.default_rotation_period_h, config.max_dark_period_h,
+        )
+        _eff, _ = eclipse_effective_w_per_kg(
+            _bare, _dark, _df if config.model_eclipse_power else 0.0,
+            _swh, _seta, _bdh,
+        )
+        if power_source_for_target(
+                _eff, _rtg_w, 1.0, config.rtg_max_power_w)[1] == "rtg":
+            power_modes.append("rtg")
+
+    # v1.17.6: the Δv options resolved to plain scalars once per asteroid.  All
+    # three call sites below re-read them out of the dict and re-ran `float()` /
+    # `bool()` / `str()` on every (combo × Δv × ISRU) iteration, for a list this
+    # asteroid has two or three entries in.  Values and types are unchanged; only
+    # the conversions stop repeating.  The options are the return modes worth
+    # flying to this body, each with its best rendezvous apsis already resolved
+    # against the destination; from Rust where it answers (calc 1.49.17).
+    dv_resolved = _native_dv_options(asteroid_row, config)
+    if dv_resolved is None:
+        dv_resolved = _resolve_dv_options(
+            asteroid_dv_options(asteroid_row, config), config)
+
+    def search(cfg, here, start_key=(-np.inf, -np.inf)):
+        """This body's combos under one config, from the best key in hand."""
+        return _search_combos(
+            asteroid_row, combos, cfg, dv_resolved, power_modes, here,
+            isru_allowed, bulk_value, ops_df, phases, markets, market_mode,
+            refinery, best_phase_value, start_key)
+
+    key_only = _KEY_ONLY_SEARCH
+    # calc 1.52.0: the rig's size is searched like everything else, and the
+    # config and context of the size that won are the ones the row is written
+    # from below.  Off, this is the one search it always was.
+    if config.search_rig_size and float(config.mining_hardware_kg) > 0.0:
+        found = _search_rigs(search, config, ctx)
+    else:
+        key, best, won = search(config, ctx)
+        found = [(key, best, won, config, ctx)] if best is not None else []
+    if not found:
+        return None
+    if config.search_load:
+        if not key_only:
+            raise RuntimeError("search_load needs the key-only search")
+        polished = []
+        for key, best, won, cfg, here in found:
+            key, best = _search_load(
+                _candidate_solver(asteroid_row, won, cfg, here, bulk_value,
+                                  ops_df, phases, markets, market_mode, refinery,
+                                  best_phase_value), best, cfg)
+            polished.append((key, best, won, cfg, here))
+        found = polished
+    # the first of equals, which is the order the sizes were found in
+    _key, best, won, config, ctx = max(found, key=lambda f: f[0])
 
     if key_only:
         # The winner, evaluated in full with the arguments `evaluate_combo`'s
@@ -9033,6 +9275,9 @@ def evaluate_asteroid(
     # unchanged.  None where the body has no density.
     if config.model_spin_limit:
         best["spin_lift_period_h"] = lift_period_h
+    # calc 1.52.0: written only by a search, as the config says it otherwise
+    if config.search_rig_size:
+        best["mining_rig_kg"] = float(config.mining_hardware_kg)
 
     return best
 

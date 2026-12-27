@@ -55,7 +55,29 @@ class CalcConfig:
     # it.  For scale, NASA's RASSOR 2.0 lunar excavator is 66 kg and digs at
     # least 2.7 t of regolith a day (Mueller et al., NTRS 20210011366), a
     # surface robot with no anchoring or mission systems (GR rc-370).
+    # With `search_rig_size` on it is the size tried first.
     mining_hardware_kg:        float = 2_000
+    # Give each asteroid the rig that makes its best mission, instead of the one
+    # above for all of them.  A rig costs and digs in proportion to its mass, so
+    # this is also the search over how many rigs a ship carries: two are one of
+    # twice the size.  Every size is a search of its own, so a run takes several
+    # times as long.  No asteroid gets worse.  Off is calc 1.51.0 to the bit.
+    search_rig_size:           bool  = False
+    # The smallest and the largest rig that search may pick.  The rig carries its
+    # communications and its structure as well as the digger, and those do not
+    # shrink much, so the low end is a judgement and it matters: ordinary
+    # asteroids want small rigs.
+    rig_size_min_kg:           float = 500.0
+    rig_size_max_kg:           float = 16_000.0
+    # Rounds that close in on the best size after the doublings and halvings.
+    # Each halves the spacing, so two leave the sizes a fifth apart.
+    rig_size_narrowing_rounds: int   = 2
+    # Try loads smaller than the most the mission could carry home, together with
+    # how hard to concentrate them.  It works from the best mission found, so it
+    # is quick, and no asteroid gets worse.  Off is calc 1.51.0 to the bit.
+    search_load:               bool  = False
+    # How many times that search halves its steps; four end under 1%.
+    load_search_rounds:        int   = 4
 
     # A FLOOR, not the whole return dry mass: `return_structure_frac_of_payload`
     # adds 15% of the haul on top of it.  Flat 500 kg gave 250:1

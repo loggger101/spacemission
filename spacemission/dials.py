@@ -49,6 +49,10 @@ BOUNDS = {
     "top_n_preview":                     (1, 200, 1),
 
     "mining_hardware_kg":                (0.0, 100_000.0, 100.0),
+    "rig_size_min_kg":                   (1.0, 100_000.0, 100.0),
+    "rig_size_max_kg":                   (1.0, 100_000.0, 100.0),
+    "rig_size_narrowing_rounds":         (0, 5, 1),
+    "load_search_rounds":                (0, 8, 1),
     "return_vehicle_dry_kg":             (0.0, 50_000.0, 50.0),
     "return_structure_frac_of_payload":  (0.0, 3.0, 0.01),
     "max_mining_fraction":               (0.0, 1.0, 0.01),
@@ -123,6 +127,8 @@ GROUPS = [
             "optimise_programme_scale",
             "selection_objective",
             "optimise_architecture_per_asteroid",
+            "search_rig_size",
+            "search_load",
         ],
     ),
     (
