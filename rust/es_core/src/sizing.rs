@@ -47,6 +47,7 @@ pub const KIND_REFIT_PLANT: u8 = 4;
 /// v1.28.0 constants, asserted equal to calc's at construction.
 const DAMP_MIN_STEP: f64 = 1.0 / 1024.0;
 const DAMP_EXTRA_PASSES: u32 = 36;
+const DAMP_MOST_PASSES: u32 = 156;
 
 // Float inputs, by the name calc.py passes them under (`name=name`).
 const F_NAMES: [&str; 49] = [
@@ -1076,6 +1077,11 @@ fn run_loop(
             st.damped_here += 1;
             pass_limit += DAMP_EXTRA_PASSES;
         }
+        if is_electric && bv("size_ep_on_flown_load") && st.damped_here > 0 && step < 0.5
+            && passes == pass_limit && pass_limit < DAMP_MOST_PASSES {
+            step *= 2.0;
+            pass_limit += DAMP_EXTRA_PASSES;
+        }
     }
     Ok(Exit::Done)
 }
@@ -1160,12 +1166,14 @@ fn read_inputs<'py>(kw: &Bound<'py, PyDict>) -> PyResult<Option<Inputs<'py>>> {
 #[pymethods]
 impl SizingLoop {
     #[new]
-    fn new(g0: f64, unset: Py<PyAny>, damp_min_step: f64, damp_extra_passes: u32) -> PyResult<Self> {
+    fn new(g0: f64, unset: Py<PyAny>, damp_min_step: f64, damp_extra_passes: u32,
+           damp_most_passes: u32) -> PyResult<Self> {
         if damp_min_step.to_bits() != DAMP_MIN_STEP.to_bits()
             || damp_extra_passes != DAMP_EXTRA_PASSES
+            || damp_most_passes != DAMP_MOST_PASSES
         {
             return Err(PyTypeError::new_err(
-                "SizingLoop: calc's _DAMP_MIN_STEP / _DAMP_EXTRA_PASSES differ from es_core's"));
+                "SizingLoop: calc's _DAMP_ constants differ from es_core's"));
         }
         Ok(SizingLoop { g0, unset, fast: AtomicU64::new(0), slow: AtomicU64::new(0),
                         knap_native: AtomicU64::new(0), knap_callback: AtomicU64::new(0) })

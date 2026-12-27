@@ -19,7 +19,9 @@ For spacemission 0.7.0.
 - `planted_start_defect`, the gate's fault in it.
 - With `size_ep_on_flown_load`, the sizing loop solves for the electric stage that
   pushes itself where the load does not fill the rocket, and the burn time of two
-  stages is the sum of their two burns. Without it nothing differs.
+  stages is the sum of their two burns. A loop that backed off and is still closing in
+  when its passes run out doubles its step and gets as many again. Without it nothing
+  differs.
 
 ## 1.0.0 - 2026-12-26
 

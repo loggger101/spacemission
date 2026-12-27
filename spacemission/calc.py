@@ -4414,6 +4414,10 @@ def asteroid_context(
 # every one of them was before.
 _DAMP_MIN_STEP     = 1.0 / 1024.0
 _DAMP_EXTRA_PASSES = 36
+# calc 1.52.0, `size_ep_on_flown_load`: a loop that backed off never sped up
+# again, and one still closing in when its passes ran out was refused.  Such a
+# loop doubles its step for as many passes again, up to this many in all.
+_DAMP_MOST_PASSES  = 156
 
 # Rust sizing loop (see the solver's block above).  None, in Python mode, leaves
 # `_evaluate_combo_at_ratio` exactly the Python it was.  `_ES_UNSET` marks a
@@ -4431,7 +4435,8 @@ def _rust_sizing_loop(es):
         raise RuntimeError(
             "es_core.SizingLoop.STATE_NAMES does not match calc.py's unpacking; "
             "rebuild es_core from this checkout")
-    return es.SizingLoop(G0_M_S2, _ES_UNSET, _DAMP_MIN_STEP, _DAMP_EXTRA_PASSES)
+    return es.SizingLoop(G0_M_S2, _ES_UNSET, _DAMP_MIN_STEP, _DAMP_EXTRA_PASSES,
+                         _DAMP_MOST_PASSES)
 
 
 if _ES_CORE is not None:
@@ -5388,6 +5393,10 @@ def _evaluate_combo_at_ratio(
         if _relax and not damped_here:
             step = 0.5
             damped_here += 1
+            pass_limit += _DAMP_EXTRA_PASSES
+        if (is_electric and config.size_ep_on_flown_load and damped_here
+                and step < 0.5 and passes == pass_limit < _DAMP_MOST_PASSES):
+            step *= 2.0
             pass_limit += _DAMP_EXTRA_PASSES
 
     if cascade is None or not cascade["viable"]:
