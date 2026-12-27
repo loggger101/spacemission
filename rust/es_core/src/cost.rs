@@ -115,6 +115,12 @@ pub struct In {
     pub ep_rated_per_w: f64,
     // the destination
     pub needs_lander: bool,
+    /// `calc.Landing`'s first three (calc 1.52.0): the stage's mass with an empty
+    /// hold and a kilogram of cargo, and its price a kilogram.  None: nothing
+    /// lands, or the cruise engine does it.
+    pub landing: Option<(f64, f64, f64)>,
+    /// `mass_cascade["max_payload_kg"]`, read with `landing` only
+    pub m_payload: f64,
     pub returns_to_earth: bool,
     // the config
     pub charge_insurance: bool,
@@ -162,6 +168,13 @@ fn planted(v: f64) -> f64 {
     v
 }
 
+/// `_landing_discount`: what to take off a return vehicle priced as if all of
+/// it were lander.
+#[inline(always)]
+pub fn landing_discount(l: (f64, f64, f64), payload_kg: f64, capsule_per_kg: f64) -> f64 {
+    (l.0 + l.1 * payload_kg) * (capsule_per_kg - l.2)
+}
+
 /// `_mission_cost_prologue`, or None for a hand-back (see the module doc).
 pub fn prologue(x: &In) -> Option<Out> {
     if x.charge_faa_event_fee {
@@ -205,7 +218,10 @@ pub fn prologue(x: &In) -> Option<Out> {
     } else {
         o.berthing_per_kg
     };
-    let capsule_base = planted(x.m_dry_return * capsule_per_kg);
+    let capsule_base = planted(match x.landing {
+        None => x.m_dry_return * capsule_per_kg,
+        Some(l) => x.m_dry_return * capsule_per_kg - landing_discount(l, x.m_payload, capsule_per_kg),
+    });
     let plant_per_w = if x.power_is_rtg { o.rtg_per_w } else { o.power_per_w };
     let power_base = py_max(0.0, x.processing_power_w) * plant_per_w * x.plant_rated_per_w;
     let ep_kw = py_max(0.0, x.ep_power_w) / 1000.0;

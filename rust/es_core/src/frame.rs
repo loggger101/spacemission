@@ -664,6 +664,7 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
     cin.refinery_kg = v3("refinery_kg");
     cin.isru_plant_kg = v3("isru_plant_kg");
     cin.m_dry_return = v2("m_dry_return");
+    cin.m_payload = m_payload;
     cin.m_tank_return = v2("m_tank_return");
     cin.m_tank_outbound = v3("m_tank_outbound");
     cin.m_tps = v2("m_tps");
@@ -1576,7 +1577,11 @@ impl Parsed {
             if p.rated_on && p.ep_w > 0.0 {
                 ep_rated = p.base_w / p.ep_w;
             }
-            per_unit = d0 * capsule_per_kg
+            let capsule_least = match cin.landing {
+                None => d0 * capsule_per_kg,
+                Some(l) => d0 * capsule_per_kg - l.0 * (capsule_per_kg - l.2),
+            };
+            per_unit = capsule_least
                 + (if tps_frac > 0.0 { tps_frac * d0 * ops_c.tps_per_kg } else { 0.0 })
                 + tank_frac * (outbound_prop + return_prop) * ops_c.tank_per_kg
                 + ep_w * ops_c.power_per_w * ep_rated
@@ -1859,7 +1864,11 @@ impl Parsed {
                 lines += o.ops_per_year * ((feed - feed_floor) / rate);
             }
             if built_once {
-                lines += (d0 + f * m) * capsule_per_kg;
+                lines += match cin.landing {
+                    None => (d0 + f * m) * capsule_per_kg,
+                    Some(l) => (d0 + f * m) * capsule_per_kg
+                        - crate::cost::landing_discount(l, m, capsule_per_kg),
+                };
                 lines += tps_frac * (grow * m + d0) * o.tps_per_kg;
                 lines += tank_frac * (at_body * esc + ret_prop) * o.tank_per_kg;
                 lines += stage_w * (o.power_per_w * ep_rated + o.ep_drive_per_kw / 1000.0);

@@ -1022,6 +1022,10 @@ def asteroid_dv_options(
     modes = [False]
     if config.use_aerocapture_return and arch["aero_allowed"]:
         modes = [True, False] if config.optimise_architecture_per_asteroid else [True]
+    # A landing stage is sized for one way down, so only that one is offered.
+    landing = getattr(config, "_landing", None)
+    if landing is not None:
+        modes = modes[:1]
 
     options = asteroid_transfer_options_km_s(
         asteroid_row.get("semi_major_axis_au"),
@@ -1032,6 +1036,8 @@ def asteroid_dv_options(
     out: List[Dict[str, object]] = []
     for aero in modes:
         leg = arch["aero_leg"] if aero else arch["prop_leg"]
+        if landing is not None:
+            leg = landing.aero_leg if aero else landing.prop_leg
         offers: List[Dict[str, object]] = []
         for legs in options:
             if leg not in legs:
@@ -1055,6 +1061,8 @@ def asteroid_dv_options(
         offers.sort(key=lambda o: o["dv_out_m_s"] + o["dv_ret_m_s"])
         if not offers:
             dv_out, dv_ret = _dv_fallback_m_s(config, aero)
+            if landing is not None:
+                dv_ret = max(300.0, dv_ret - landing.dv_m_s)
             offers = [{"dv_out_m_s": dv_out, "dv_ret_m_s": dv_ret,
                        "rendezvous_apsis": "reference"}]
         for offer in (offers if config.offer_both_apsides else offers[:1]):
@@ -1115,20 +1123,28 @@ def _native_dv_options(asteroid_row: Row, config: CalcConfig) -> Optional[List[t
            config.offer_both_apsides, config.heat_shield_frac_of_payload,
            config.scale_tps_with_entry_speed, config.tps_reference_entry_km_s,
            config.tps_entry_speed_exponent, gate, config.default_rotation_period_h)
-    if c.get("key") != key:
+    landing = getattr(config, "_landing", None)
+    if c.get("key") != key or c.get("landing") != landing:
         arch, native = delivery_architecture(key[0]), None
         modes = [False]
         if key[1] and arch["aero_allowed"]:
             modes = [True, False] if key[2] else [True]
+        if landing is not None:
+            modes = modes[:1]
         # an int here only ever meets floats, and ends as one
         if all(type(key[k]) in (float, int) for k in (3, 5, 7, 8, 10)):
             consts = {n: float(getattr(trajectory, n)) for n in _DV_CONSTS}
+            if landing is not None:
+                # the same legs with the landing's burn left out of them
+                consts.update(
+                    DV_NRHO_TO_LUNAR_SURFACE_KM_S=float(trajectory.DV_NRHO_TO_LLO_KM_S),
+                    DV_MARS_RETROPROP_KM_S=0.0, DV_MARS_POWERED_DESCENT_KM_S=0.0)
             native = _ES_CORE.DvOptions(
                 dict(consts, _G_SI=_G_SI),
                 [(m, arch["aero_leg"] if m else arch["prop_leg"]) for m in modes],
                 key[3], bool(key[4]), key[5], (key[7], key[8]) if key[6] else None,
                 key[10] if gate else None)
-        c.update(key=key, native=native)
+        c.update(key=key, native=native, landing=landing)
     if c["native"] is None:
         return None
     get = asteroid_row.get
@@ -1139,6 +1155,103 @@ def _native_dv_options(asteroid_row: Row, config: CalcConfig) -> Optional[List[t
 
 
 _DV_OPTIONS_ORIGINAL = asteroid_dv_options
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# LANDING ON A ROCKET  (calc 1.52.0)
+# ─────────────────────────────────────────────────────────────────────────────
+# Until calc 1.52.0 the last burn to a surface was flown on the engine of the
+# cruise.  Every leading mission to the Moon and Mars cruises on an ion engine,
+# whose thrust is a few newtons; 70 tonnes on the Moon weigh 110,000.  So the
+# landing is a stage of its own: rocket fuel that rides from Earth to the asteroid
+# and back, in proportion to what it sets down.
+#
+# It enters as the mass it is, on top of the return vehicle's own: `landing_config`
+# hands the search a config whose return vehicle is that much heavier, and every
+# solver, bound and pre-filter then reads one mass.  Only the price has to know the
+# two apart, and `_landing` tells it.
+
+# Stage 3's row for the fuel: what the Moon landers that carried people burned,
+# and it keeps for years.
+LANDING_PROPELLANT = "MMH / NTO  (hypergolic)"
+
+
+class Landing(NamedTuple):
+    """The stage that sets the cargo down, beside the return vehicle's own mass."""
+    fixed_kg:    float      # with an empty hold
+    per_payload: float      # and for each kilogram of cargo
+    usd_per_kg:  float
+    dv_m_s:      float      # the burn it flies, taken off the cruise engine
+    aero_leg:    Optional[str]
+    prop_leg:    str
+
+    def kg(self, payload_kg: float) -> float:
+        """The stage's mass under a cargo."""
+        return self.fixed_kg + self.per_payload * payload_kg
+
+
+_LANDING_RUN: Dict[str, Any] = {}
+
+
+def _landing_stage(config: CalcConfig, propellants: pd.DataFrame,
+                   ops_df: pd.DataFrame) -> Landing:
+    """The landing stage for `config`'s destination, which has a surface."""
+    s = max(0.0, float(config.return_structure_frac_of_payload))
+    d0 = float(config.return_vehicle_dry_kg)
+    arch = delivery_architecture(config.delivery_destination)
+    through_air = bool(config.use_aerocapture_return and arch["aero_allowed"])
+    if arch["aero_allowed"]:
+        legs = ("ret_mars_entry_aero", "ret_mars_low_orbit_prop")
+        dv = 1_000.0 * (trajectory.DV_MARS_RETROPROP_KM_S if through_air
+                        else trajectory.DV_MARS_POWERED_DESCENT_KM_S)
+        landed = float(config.mars_landed_fraction)
+        if through_air and landed > 0.0:
+            # everything that enters, less the cargo, its structure and its shield
+            whole = 1.0 / (landed * (1.0 + float(config.heat_shield_frac_of_payload)))
+            return Landing(0.0, max(0.0, whole - 1.0 - s),
+                           float(config.mars_entry_system_usd_per_kg), dv, *legs)
+    else:
+        legs = (None, "ret_lunar_orbit_prop")
+        dv = 1_000.0 * trajectory.DV_LUNAR_DESCENT_KM_S
+    rows = propellants[propellants["name"] == LANDING_PROPELLANT]
+    if rows.empty:
+        raise KeyError("Stage 3 has no %r row to land on" % LANDING_PROPELLANT)
+    fuel = _row_to_dict(rows.iloc[0])
+    tank = (float(fuel["tank_kg_per_L"]) / float(fuel["density_kg_per_L"])
+            if config.model_tank_mass else 0.0)
+    f = (math.exp(dv / (float(fuel["isp_vac_s"]) * G0_M_S2)) - 1.0) * (1.0 + tank)
+    tank_usd = _ops_cost_constants(ops_df)[10]
+    usd = (float(fuel["cost_usd_per_kg"]) + tank * tank_usd) / (1.0 + tank)
+    return Landing(f * d0, f * (1.0 + s), usd, dv, *legs)
+
+
+def landing_config(config: CalcConfig, catalogs: Dict[str, pd.DataFrame]) -> CalcConfig:
+    """`config` with the landing stage's mass on its return vehicle, or itself where
+    nothing lands or `land_on_rockets` is off."""
+    if (not config.land_on_rockets or getattr(config, "_landing", None) is not None
+            or not delivery_architecture(config.delivery_destination).get("needs_lander")):
+        return config
+    run, propellants, ops_df = _LANDING_RUN, catalogs["propellants"], catalogs["ops"]
+    if (run.get("propellants") is not propellants or run.get("ops") is not ops_df
+            or run.get("config") != vars(config)):
+        stage = _landing_stage(config, propellants, ops_df)
+        out = copy.copy(config)
+        out.return_vehicle_dry_kg = float(config.return_vehicle_dry_kg) + stage.fixed_kg
+        out.return_structure_frac_of_payload = max(
+            0.0, float(config.return_structure_frac_of_payload)) + stage.per_payload
+        out._landing = stage
+        run.clear()
+        run.update(propellants=propellants, ops=ops_df, config=dict(vars(config)), out=out)
+    return run["out"]
+
+
+def _landing_discount(config: CalcConfig, payload_kg: float,
+                      capsule_per_kg: float) -> float:
+    """What to take off a return vehicle priced as if all of it were lander."""
+    stage = getattr(config, "_landing", None)
+    if stage is None:
+        return 0.0
+    return stage.kg(payload_kg) * (capsule_per_kg - stage.usd_per_kg)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -3793,7 +3906,11 @@ def _mission_cost_prologue(
     # ⚠️  v1.17.2: each `*_base` below is the original expression with its
     # trailing `* lc` removed, and nothing else.  The learning curve is applied
     # in the tail because it is the one factor that moves with N.
-    capsule_base            = dry_return_flown * capsule_per_kg
+    # calc 1.52.0: the landing stage flies inside `m_dry_return` at its own price.
+    capsule_base            = (
+        dry_return_flown * capsule_per_kg if getattr(config, "_landing", None) is None
+        else dry_return_flown * capsule_per_kg - _landing_discount(
+            config, float(mass_cascade["max_payload_kg"]), capsule_per_kg))
     # v1.5.0: the beneficiation plant's solar array, priced per installed Watt
     # off Module 3's power-system row.  Zero unless beneficiation is on; the
     # baseline rig's own power is already implicit in its $/kg recurring rate.
@@ -6782,6 +6899,8 @@ def _evaluate_combo_at_ratio(
         "fairing_volume_m3":    fairing_m3,
         "volume_fits":          volume_fits,
         "m_dry_return_kg":      m_dry_return,
+        "landing_stage_kg":     (0.0 if getattr(config, "_landing", None) is None
+                                 else config._landing.kg(m_payload)),
         "m_launch_kg":          m_launch,
         "m_outbound_prop_kg":   m_outbound_prop,
         "m_return_prop_kg":     m_return_prop,
@@ -7422,6 +7541,7 @@ def _payload_bound(
         if duration_floor > config.max_mission_duration_yr * slack:
             return _NO_RESULT_KEY, lambda _m: math.inf, 0.0
     launch_per_kg = price_leo * (1.0 + esc * (1.0 + tank_frac)) + esc * prop_per_kg
+    landing = getattr(config, "_landing", None)
     built_once = not config.model_learning_curve
     # A stage flown as sized: what a kilogram and a watt of it cost, and the
     # longest it may burn.
@@ -7457,7 +7577,9 @@ def _payload_bound(
         if feed > feed_floor:
             lines += ops_per_year * ((feed - feed_floor) / rate)
         if built_once:
-            lines += (d0 + f * m) * capsule_per_kg
+            lines += ((d0 + f * m) * capsule_per_kg if landing is None
+                      else (d0 + f * m) * capsule_per_kg
+                      - landing.kg(m) * (capsule_per_kg - landing.usd_per_kg))
             lines += tps_frac * (grow * m + d0) * tps_per_kg
             lines += tank_frac * (at_body * esc + ret_prop) * tank_per_kg
             lines += stage_w * (power_per_w * ep_rated + ep_drive_per_kw / 1000.0)
@@ -7769,7 +7891,11 @@ def _combo_key_bound(
         ep_rated = 1.0
         if config.model_rated_array_cost and ctx.solar_w_per_kg > 0:
             ep_rated = ctx.ops[2] / ctx.solar_w_per_kg
-        per_unit = (d0 * capsule_per_kg
+        landing = getattr(config, "_landing", None)
+        capsule_least = (d0 * capsule_per_kg if landing is None
+                         else d0 * capsule_per_kg - landing.fixed_kg
+                         * (capsule_per_kg - landing.usd_per_kg))
+        per_unit = (capsule_least
                     + (tps_frac * d0 * tps_per_kg if tps_frac > 0 else 0.0)
                     + tank_frac * (outbound_prop + return_prop) * tank_per_kg
                     + ep_w * power_per_w * ep_rated
@@ -7888,8 +8014,7 @@ def _m3f_body_dicts(asteroid_row: Row, bulk_value_per_kg: float,
         market_mode=market_mode or _market_mode(config),
         has_markets=markets is not None,
         sell_surplus_at_discount=bool(config.sell_surplus_at_discount),
-        surplus_price_fraction=(surplus_terms(config) if config.surplus_price_curve
-                                else float(config.surplus_price_fraction)),
+        surplus_price_fraction=surplus_terms(config),
         phases=[(n, float(f), float(pr), float(phase_market_kg(markets, n)),
                  str(phase_market_key(markets, n))) for n, f, pr in (phases or [])],
         model_reliability=bool(config.model_reliability),
@@ -7914,6 +8039,8 @@ def _m3f_body_dicts(asteroid_row: Row, bulk_value_per_kg: float,
         power_is_rtg=False, cadence_yr=None, rig_trips=(1, 1, None),
         plant_rated_per_w=1.0, ep_rated_per_w=1.0,
         needs_lander=bool(arch.get("needs_lander")),
+        landing=(None if getattr(config, "_landing", None) is None
+                 else tuple(map(float, config._landing[:3]))), m_payload=0.0,
         returns_to_earth=bool(arch["returns_to_earth"]),
         charge_insurance=bool(config.charge_insurance),
         charge_tanker_flights=bool(config.charge_tanker_flights),
@@ -9556,6 +9683,7 @@ def evaluate_asteroid(
 
     minerals = catalogs["minerals"]
     ops_df   = catalogs["ops"]
+    config   = landing_config(config, catalogs)
 
     # Bulk $/kg for this asteroid's blended composition
     bulk_value = asteroid_bulk_value_usd_per_kg(asteroid_row, minerals)

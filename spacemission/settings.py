@@ -1262,6 +1262,21 @@ class CalcConfig:
     # 10,000 g launchers live, and max_payload_accel_g is what keeps them out
     # once they are admitted.
     operational_vehicles_only: bool = True
+    # Land on the Moon or Mars with a rocket engine, which needs its own fuel
+    # carried from Earth all the way round (MMH / NTO off Stage 3's table).  An ion
+    # engine pushes with a few newtons and cannot hold up tonnes of cargo.  Off
+    # lands on the engine of the cruise, whatever it is, as calc 1.51.0.
+    land_on_rockets:           bool  = True
+    # How much of what enters the air of Mars is cargo on the ground.  0.30 is what
+    # NASA's two big rovers managed, and what the price of goods sent from Earth is
+    # worked out with (spacecost's MARS_LANDED_MASS_FRACTION), so both land alike.
+    # 0 lands the cargo on its heat shield and 800 m/s of rocket fuel instead, which
+    # is about twice as good as anything flown.  Read with `land_on_rockets`.
+    mars_landed_fraction:      float = 0.30
+    # What a kilogram of the rest costs, the shell, parachute and descent stage that
+    # are thrown away: spacecost's own mix of the three (ENTRY_SYSTEM_USD_PER_KG).
+    mars_entry_system_usd_per_kg: float = 49_976.0
+
     # Who has to be able to book the rocket.  "any" flies every one that flies,
     # including NASA's SLS and rockets whose last flights are sold.  "on_sale"
     # drops those two kinds.  "open" also drops the ones a buyer needs the right

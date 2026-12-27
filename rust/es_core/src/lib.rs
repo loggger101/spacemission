@@ -575,14 +575,14 @@ fn planted_defect() -> bool {
 
 /// The keywords `mission_cost_prologue` reads (M2; the replay's adapter,
 /// `verify_prologue.prologue_inputs`, builds exactly these).
-const PRO_F: [&str; 25] = [
+const PRO_F: [&str; 26] = [
     "m_launch", "m_outbound_prop", "m_return_prop", "refinery_kg", "isru_plant_kg",
     "m_dry_return", "m_tank_return", "m_tank_outbound", "m_tps", "usd_per_kg_to_leo",
     "list_price_usd", "cost_per_kg_prop", "mission_duration_yr", "processing_power_w",
     "stay_yr", "ep_power_w", "plant_rated_per_w", "ep_rated_per_w",
     "isru_processing_usd_per_kg", "mining_hardware_kg", "nre_recurring_overlap_fraction",
     "contingency_fraction", "learning_curve_rate", "m_at_asteroid_strict",
-    "m_tank_outbound_strict",
+    "m_tank_outbound_strict", "m_payload",
 ];
 const PRO_B: [&str; 13] = [
     "isru_return", "power_is_rtg", "needs_lander", "returns_to_earth", "charge_insurance",
@@ -605,7 +605,7 @@ fn mission_cost_prologue<'py>(py: Python<'py>, kwargs: Option<&Bound<'py, PyDict
     for (k, _) in kw.iter() {
         let name = k.downcast_exact::<pyo3::types::PyString>()?.to_cow()?.into_owned();
         let known = PRO_F.contains(&name.as_str()) || PRO_B.contains(&name.as_str())
-            || ["ops", "tanker_flights", "cadence_yr", "rig_trips", "nre_amortization_missions"].contains(&name.as_str());
+            || ["ops", "landing", "tanker_flights", "cadence_yr", "rig_trips", "nre_amortization_missions"].contains(&name.as_str());
         if !known {
             return Err(PyTypeError::new_err(format!("mission_cost_prologue: unknown input {name:?}")));
         }
@@ -655,6 +655,15 @@ pub(crate) fn cost_in<'py>(kw: &Bound<'py, PyDict>) -> PyResult<Option<cost::In>
     let (Some(r0), Some(r1)) = (ix(&rt.get_item(0)?), ix(&rt.get_item(1)?)) else { return none() };
     let r2v = rt.get_item(2)?;
     let r2 = if r2v.is_none() { None } else { match ix(&r2v) { Some(v) => Some(v), None => return none() } };
+    let lv = get("landing")?;
+    let landing = if lv.is_none() { None } else {
+        let Ok(t) = lv.downcast_exact::<PyTuple>() else { return none() };
+        if t.len() != 3 { return none(); }
+        match (fx(&t.get_item(0)?), fx(&t.get_item(1)?), fx(&t.get_item(2)?)) {
+            (Some(a), Some(b), Some(c)) => Some((a, b, c)),
+            _ => return none(),
+        }
+    };
     let Some(tanker_flights) = ix(&get("tanker_flights")?) else { return none() };
     let Some(nre_n) = ix(&get("nre_amortization_missions")?) else { return none() };
     let model_learning_curve = b!("model_learning_curve");
@@ -677,7 +686,7 @@ pub(crate) fn cost_in<'py>(kw: &Bound<'py, PyDict>) -> PyResult<Option<cost::In>
         power_is_rtg: b!("power_is_rtg"), cadence_yr: fo!("cadence_yr"),
         rig_trips: (r0, r1, r2),
         plant_rated_per_w: f!("plant_rated_per_w"), ep_rated_per_w: f!("ep_rated_per_w"),
-        needs_lander: b!("needs_lander"), returns_to_earth: b!("returns_to_earth"),
+        needs_lander: b!("needs_lander"), landing, m_payload: f!("m_payload"), returns_to_earth: b!("returns_to_earth"),
         charge_insurance: b!("charge_insurance"),
         charge_tanker_flights: b!("charge_tanker_flights"),
         escape_direct_launch: b!("escape_direct_launch"),
