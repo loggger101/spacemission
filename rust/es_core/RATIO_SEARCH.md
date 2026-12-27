@@ -640,6 +640,11 @@ read until the asteroid's winner is known.
      market mode is `capacity_cap` or `unbounded`: a geometric grid from
      `lo = max(1, r_max)` to `top` with `n - 1` points, then the two
      half-steps around the best of those.
+  8. `_narrow` (calc 1.51.0): `concentration_narrowing_rounds` times (default
+     4), from every concentrated ratio priced so far, closed or refused, and
+     the best of those that closed, `near`: `sqrt(other * near)` for the
+     nearest priced ratio below and then above, skipping one already priced.
+     It runs after 7 on every path, and only adds candidates.
 - Every comparison is a strict `>` on `selection_key` tuples, so ties keep
   the earlier candidate. Order of evaluation is part of the answer.
 - **`best_r` is NOT the winner's ratio.** The grid sets it beside `best`, but
@@ -1603,6 +1608,8 @@ fails parity. That difference is why parity is the gate step.
 | `planted_loser_defect` (M3) | one ulp DOWN on keys of non-raw candidates | the audited shadow, on every planted candidate | (the self-check fires only where a planted candidate wins; the gate requires the shadow's mismatch count to exceed the self-check's, which is the property this plant exists to show) |
 | thinned evaluator hook (M3) | drops half the rung totals | `check8_guard.py` parity | check 8 alone |
 | `planted_search_defect` (M4) | `sqrt` for `pow(step, 0.5)` in the refine | the audited shadow (search) | |
+| `planted_narrow_defect` (calc 1.51.0) | one bit of each narrowing ratio | the audited shadow (search) | |
+| `planted_fleet_defect` (calc 1.51.0) | the top fleet size of each bracket never priced | the helper grid; the shadow's ladder audit | |
 | version mismatch (M3, Python) | `CALC_VERSION` patched in a test build | the banner (`auto`) and refusal (`=1`) | |
 | hand-back flood (M3, `--set market_model='elasticity'`) | 100% hand-back | the limit (run fails) | |
 

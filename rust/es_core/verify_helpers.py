@@ -2,8 +2,8 @@
 """M3e's replay: es_core's ported programme helpers (`src/helpers.rs`) held
 to calc.py's own, bit for bit.
 
-    python rust/es_core/verify_helpers.py --grid [--expect-defect]
-    python rust/es_core/verify_helpers.py --live OUT_DIR ROWS [--expect-defect] [--set F=V ...] [stage4 flags...]
+    python rust/es_core/verify_helpers.py --grid [--expect-defect[=HELPER]]
+    python rust/es_core/verify_helpers.py --live OUT_DIR ROWS [--expect-defect[=HELPER]] [--set F=V ...] [stage4 flags...]
 
 --grid sweeps each helper over a synthetic grid that includes the edges
 where Python raises (an overflowing `**`, a zero divisor) or answers early.
@@ -18,8 +18,12 @@ Per call there are three outcomes:
     counted, so a refusal that fires on every call shows up;
   * DIFFER: anything else, including a native answer where Python raised.
 The verdict fails on any DIFFER, and on a run that compared nothing.
---expect-defect inverts it for the plant (`planted_helper_defect`, one ulp of
-every learning-curve factor): it passes only if the learning curve DIFFERs.
+--expect-defect inverts it for a plant, and names the helper that plant breaks
+(one of `NAMES`; `learning` where none is named): it passes only if that
+helper DIFFERs and no other does.  `planted_helper_defect` moves every
+learning-curve factor by one ulp; `planted_fleet_defect` leaves the top fleet
+size out of each refinement (`refine`).  Until calc 1.51.0 it read the
+learning curve alone, so it could not have caught any other plant.
 """
 import math
 import os
@@ -83,8 +87,10 @@ class Tally:
             print("FIRST   %s%r: python %r, rust %r" % (k, args, want, got))
         differ = sum(v[2] for v in self.n.values())
         if expect_defect:
-            caught = self.n["learning"][2] > 0
-            print("PLANT   %s" % ("CAUGHT (learning curve differs)" if caught else "NOT CAUGHT"))
+            wrong = [k for k in NAMES if self.n[k][2]]
+            caught = wrong == [expect_defect]
+            print("PLANT   %s (expected %s to differ; what did: %s)"
+                  % ("CAUGHT" if caught else "NOT CAUGHT", expect_defect, ", ".join(wrong) or "nothing"))
             return 0 if caught else 1
         if total == 0:
             print("VERDICT NOT VERIFIED: nothing compared")
@@ -139,8 +145,9 @@ def grid(expect_defect):
                     ladders.append(lad)
     for lad in ladders:
         for fb in set(lad) | {lad[0] - 1, lad[-1] + 1, (lad[0] + lad[-1]) // 2}:
-            t.add("refine", lambda: calc.fleet_refinement(fb, lad, lad[0], lad[-1]),
-                  lambda: es_core.helper_fleet_refinement(fb, lad, lad[0], lad[-1]), (fb, lad))
+            for every in (True, False):
+                t.add("refine", lambda: calc.fleet_refinement(fb, lad, lad[0], lad[-1], every),
+                      lambda: es_core.helper_fleet_refinement(fb, lad, lad[0], lad[-1], every), (fb, lad, every))
     for trips in [None, 0] + list(range(1, 13)) + [20, 40]:
         for nre in (0, 1, 2, 3, 5, 10, 20, 50):
             for cal in (False, True):
@@ -203,7 +210,7 @@ def live(argv, expect_defect):
     calc.programme_calendar_multipliers = wrap("calendar", calc.programme_calendar_multipliers, fr)
     calc.mining_success_probability = wrap("mining", calc.mining_success_probability, fr)
     calc.fleet_search_ladder = wrap("ladder", calc.fleet_search_ladder, fr)
-    calc.fleet_refinement = wrap("refine", calc.fleet_refinement, lambda f, lad, a, b: (f, tuple(lad), a, b))
+    calc.fleet_refinement = wrap("refine", calc.fleet_refinement, lambda f, lad, a, b, every=True: (f, tuple(lad), a, b, every))
     orig_opts = calc.programme_options
     calc.programme_options = wrap("options", orig_opts, lambda rt, cfg, mode=None: (
         rt[0] if rt else None, cfg.nre_amortization_missions, cfg.model_programme_calendar,
@@ -231,7 +238,7 @@ def live(argv, expect_defect):
     for a, _kw in calls["ladder"]:
         t.add("ladder", lambda: _orig["ladder"](*a), lambda: es_core.helper_fleet_search_ladder(*(int(x) for x in a)), a)
     for a, _kw in calls["refine"]:
-        t.add("refine", lambda: _orig["refine"](*a), lambda: es_core.helper_fleet_refinement(int(a[0]), list(a[1]), int(a[2]), int(a[3])), a[:1])
+        t.add("refine", lambda: _orig["refine"](*a), lambda: es_core.helper_fleet_refinement(int(a[0]), list(a[1]), int(a[2]), int(a[3]), bool(a[4])), a[:1])
     for a, kw in calls["options"]:
         rt, cfg = a[0], a[1]
         mode = a[2] if len(a) > 2 else kw.get("market_mode")
@@ -249,9 +256,13 @@ _orig = {
 
 
 def main(argv):
-    expect = "--expect-defect" in argv
-    argv = [a for a in argv if a != "--expect-defect"]
-    if es_core.planted_defect() != expect:
+    asked = [a for a in argv if a.partition("=")[0] == "--expect-defect"]
+    argv = [a for a in argv if a not in asked]
+    expect = (asked[-1].partition("=")[2] or "learning") if asked else None
+    if expect is not None and expect not in NAMES:
+        print("REFUSED --expect-defect=%s: not one of %s" % (expect, ", ".join(NAMES)))
+        return 2
+    if es_core.planted_defect() != bool(expect):
         print("REFUSED es_core planted=%s but --expect-defect=%s" % (es_core.planted_defect(), expect))
         return 2
     if argv[:1] == ["--grid"]:

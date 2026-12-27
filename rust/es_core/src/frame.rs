@@ -306,6 +306,7 @@ impl Parsed {
                 optimise_programme_scale: nx!(bx(&g2("optimise_programme_scale")?)),
                 max_fleet_ships: nx!(ix(&g2("max_fleet_ships")?)),
                 programme_search_steps: nx!(ix(&g2("programme_search_steps")?)),
+                every_fleet: nx!(bx(&g2("refine_every_fleet_size")?)),
                 single_mission: false,
             },
             budget: nx!(bx(&g2("model_body_resource_budget")?)),
@@ -811,7 +812,7 @@ impl M3fHandle {
             (Ok(p), Some(x)) => match &p.search {
                 None => (Err("not_exact"), 0, None),
                 Some(sp) => {
-                    let mut sv = Solver { py, p, x, t, candidates: 0 };
+                    let mut sv = Solver { py, p, x, t, candidates: 0, tried: Vec::with_capacity(32), near: None };
                     let a = search(&mut sv, sp)?;
                     (a, sv.candidates, sv.t.trace)
                 }
@@ -1022,7 +1023,7 @@ impl M3fHandle {
         };
         let Some(sp) = &p.search else { return Ok((Err("not_exact"), 0)) };
         let t = Tally { frames: 0, trace: None };
-        let mut sv = Solver { py, p, x, t, candidates: 0 };
+        let mut sv = Solver { py, p, x, t, candidates: 0, tried: Vec::with_capacity(32), near: None };
         let a = search(&mut sv, sp)?;
         Ok((a, sv.candidates))
     }
@@ -1110,6 +1111,7 @@ pub(crate) struct Search {
     recovery: f64,
     max_ratio: f64,
     steps: i64,
+    narrow: i64,
     past_purity: bool,
     config_market_mode: String,
 }
@@ -1124,9 +1126,11 @@ impl Search {
             else { return Ok(None) };
         let Ok(steps) = get("concentration_search_steps")?.downcast_exact::<PyInt>().map(|i| i.extract::<i64>()) else { return Ok(None) };
         let Ok(steps) = steps else { return Ok(None) };
+        let Ok(narrow) = get("concentration_narrowing_rounds")?.downcast_exact::<PyInt>().map(|i| i.extract::<i64>()) else { return Ok(None) };
+        let Ok(narrow) = narrow else { return Ok(None) };
         let Ok(past_purity) = get("search_concentration_past_purity")?.downcast_exact::<PyBool>().map(|b| b.is_true()) else { return Ok(None) };
         let config_market_mode: String = get("config_market_mode")?.extract()?;
-        Ok(Some(Search { recovery, max_ratio, steps, past_purity, config_market_mode }))
+        Ok(Some(Search { recovery, max_ratio, steps, narrow, past_purity, config_market_mode }))
     }
 }
 
@@ -1180,9 +1184,27 @@ struct Solver<'a, 'py> {
     x: evaluator::Cand,
     t: Tally,
     candidates: u64,
+    /// calc 1.51.0, `evaluate_combo`'s `tried`, `near_r` and `near_key`
+    tried: Vec<f64>,
+    near: Option<(f64, (f64, f64))>,
 }
 
 impl Solver<'_, '_> {
+    /// `priced(r)`: one concentrated candidate and its selection key,
+    /// remembered for `narrow`.
+    fn priced(&mut self, r: f64) -> PyResult<Result<(Option<Key>, (f64, f64)), &'static str>> {
+        let res = match self.solve(r, true)? { Ok(v) => v, Err(why) => return Ok(Err(why)) };
+        let key = selection_key(&res, self.p.on_profit);
+        self.tried.push(r);
+        if res.is_some() {
+            let Some(better) = key_gt(key, self.near.map_or(NO_KEY, |n| n.1)) else { return Ok(Err("nan")) };
+            if better {
+                self.near = Some((r, key));
+            }
+        }
+        Ok(Ok((res, key)))
+    }
+
     /// `solve(r, b)`: one candidate, as `evaluate_combo`'s lambda calls it.
     fn solve(&mut self, r: f64, b: bool) -> PyResult<Ans> {
         let mut x = self.x;
@@ -1206,13 +1228,48 @@ macro_rules! pw {
 
 /// `evaluate_combo(key_only=True)`'s search, line for line: the unconcentrated
 /// baseline, the geometric grid to the purity bound, one refinement around the
-/// overall, unrepaired and undamped winners, then the ratios past purity.
+/// overall, unrepaired and undamped winners, the ratios past purity, and the
+/// rounds that narrow in on the best of them all.
 fn search(s: &mut Solver<'_, '_>, sp: &Search) -> PyResult<Ans> {
-    let on_profit = s.p.on_profit;
-    let sk = |k: &Option<Key>| selection_key(k, on_profit);
     if !s.p.r.use_beneficiation {
         return s.solve(1.0, false);
     }
+    let best = ask!(sweep(s, sp));
+    narrow(s, sp, best)
+}
+
+/// `_narrow(best)` (calc 1.51.0): each round prices the geometric middle
+/// between the best concentrated ratio and the nearest one tried on either
+/// side of it.
+fn narrow(s: &mut Solver<'_, '_>, sp: &Search, mut best: Option<Key>) -> PyResult<Ans> {
+    let mut best_key = selection_key(&best, s.p.on_profit);
+    for _ in 0..sp.narrow {
+        let Some((centre, _)) = s.near else { break };
+        // the nearest tried ratio below and above, as `sorted(set(tried))` gives
+        let below = s.tried.iter().copied().filter(|&r| r < centre).fold(None, |m: Option<f64>, r| Some(m.map_or(r, |v| v.max(r))));
+        let above = s.tried.iter().copied().filter(|&r| r > centre).fold(None, |m: Option<f64>, r| Some(m.map_or(r, |v| v.min(r))));
+        let known = s.tried.len();
+        for other in [below, above].into_iter().flatten() {
+            let r = (other * centre).sqrt();
+            #[cfg(feature = "planted_narrow_defect")]
+            let r = f64::from_bits(r.to_bits() ^ 1);
+            if s.tried[..known].contains(&r) {
+                continue;
+            }
+            let (res, key) = ask!(s.priced(r));
+            if res.is_some() && gt!(key, best_key) {
+                best_key = key;
+                best = res;
+            }
+        }
+    }
+    Ok(Ok(best))
+}
+
+/// The search before calc 1.51.0, up to and past the purity bound.
+fn sweep(s: &mut Solver<'_, '_>, sp: &Search) -> PyResult<Ans> {
+    let on_profit = s.p.on_profit;
+    let sk = |k: &Option<Key>| selection_key(k, on_profit);
     let mut best = ask!(s.solve(1.0, false));
     let mut best_key = sk(&best);
     let mut best_r = 1.0f64;
@@ -1239,8 +1296,7 @@ fn search(s: &mut Solver<'_, '_>, sp: &Search) -> PyResult<Ans> {
             candidates.push(pw!(cost::py_pow(r_max, i as f64 / nm1)));
         }
         for r in candidates {
-            let res = ask!(s.solve(r, true));
-            let key = sk(&res);
+            let (res, key) = ask!(s.priced(r));
             if let Some(k) = res {
                 if gt!(key, best_key) {
                     best_key = key;
@@ -1284,8 +1340,7 @@ fn search(s: &mut Solver<'_, '_>, sp: &Search) -> PyResult<Ans> {
                     if !(1.0 <= r && r <= r_max) {
                         continue;
                     }
-                    let res = ask!(s.solve(r, true));
-                    let key = sk(&res);
+                    let (res, key) = ask!(s.priced(r));
                     if res.is_some() && gt!(key, best_key) {
                         best_key = key;
                         best = res;
@@ -1312,8 +1367,7 @@ fn search(s: &mut Solver<'_, '_>, sp: &Search) -> PyResult<Ans> {
     let mut ex_past: Option<f64> = None;
     let mut ex_past_key = NO_KEY;
     for r in rs {
-        let res = ask!(s.solve(r, true));
-        let key = sk(&res);
+        let (res, key) = ask!(s.priced(r));
         if res.is_some() && gt!(key, past_key) {
             best_past = Some(r);
             past_key = key;
@@ -1332,8 +1386,7 @@ fn search(s: &mut Solver<'_, '_>, sp: &Search) -> PyResult<Ans> {
         let h = pw!(half_power(step));
         for r in [bp / h, bp * h] {
             if lo <= r && r <= top {
-                let res = ask!(s.solve(r, true));
-                let key = sk(&res);
+                let (res, key) = ask!(s.priced(r));
                 if res.is_some() && gt!(key, best_key) {
                     best_key = key;
                     best = res;

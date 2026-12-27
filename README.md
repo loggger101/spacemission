@@ -32,7 +32,7 @@ charge for and what it cannot capture is in [MODEL.md](MODEL.md).
 ## Installing it
 
 ```bash
-pip install git+https://github.com/loggger101/spacemission@v0.5.0
+pip install git+https://github.com/loggger101/spacemission@v0.6.0
 ```
 
 It needs Python 3.12 or later, numpy and pandas below 3.1, and nothing else.
@@ -95,6 +95,8 @@ its dashboard shows every one there is.
 | `use_beneficiation` | `True` | Return concentrate instead of run-of-mine ore. Charges the extra dig time, processing energy and solar-array mass. **Default since calc v1.17.0**; almost every historical table is `False`. See [Beneficiation](MODEL.md#beneficiation) |
 | `beneficiation_recovery` | `0.90` | Fraction of the valuable phase reporting to concentrate |
 | `max_concentration_ratio` | `50.0` | Safety cap on feed:concentrate. The purity bound normally binds first |
+| `concentration_search_steps` | `7` | Ratios in the coarse sweep of how hard to concentrate, before one refinement pass |
+| `concentration_narrowing_rounds` | `4` | Rounds that then close in on the best ratio, each pricing the middle between it and its nearest priced neighbours. **Since calc v1.51.0**; `0` is the search before it, to the bit |
 | `use_per_asteroid_dv` | `True` | Δv from each asteroid's own orbital elements. `False` gives every asteroid the same Δv |
 | `mining_rate_kg_per_day_per_kg_rig` | `0.10` | Extraction throughput per kg of rig; caps payload and sets time at the asteroid |
 | `max_mining_duration_yr` | `3.0` | Ceiling on time at the asteroid, binds how much you can return |
@@ -126,6 +128,7 @@ its dashboard shows every one there is.
 | `surplus_price_fraction` | `0.5` | What a kilogram past a ceiling fetches, as a fraction of the full price. Read ONLY when `sell_surplus_at_discount` is `True`; `0.0` reproduces the wall |
 | `max_fleet_ships` | `64` | Where the fleet ladder stops. Rows piling up against it mean their payloads have no finite market, not that bigger is better; the run says so |
 | `programme_search_steps` | `8` | Rungs in the coarse fleet sweep, before one refinement pass. Same idiom as `concentration_search_steps` |
+| `refine_every_fleet_size` | `True` | What that pass prices: every fleet size between the rungs on either side of the best one. **Since calc v1.51.0**; `False` is the four sizes it priced before, to the bit |
 | `model_rig_trip_limit` | `True` | Cap rig life in duty CYCLES as well as calendar years. Inert at N = 1 |
 | `model_programme_calendar` | `True` | Charge the calendar a programme actually spans: the NRE and rig are bought once and carried across every campaign. Inert at N = 1; also what makes the programme search two-dimensional |
 | `contingency_fraction` | `0.20` | Flat contingency on the cost cascade |
@@ -348,7 +351,7 @@ repository, so that stays a check you run before committing.
 
 - `spacemission.__version__` counts releases of this package, and is what an
   application pins. [CHANGELOG.md](CHANGELOG.md) has them.
-- `calc.CalcConfig.pipeline_version`, now `1.50.1`, is the model's own line. It
+- `calc.CalcConfig.pipeline_version`, now `1.51.0`, is the model's own line. It
   is stamped into every row, and moves when a release can move a number a run
   produces. It carried on from economicspace's, whose
   [versions.md](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#module-changelogs)

@@ -11,11 +11,10 @@ measurement of a changed model is in the model's changelog.
 
 ## 1.0.0 - 2026-12-26
 
-The first release of its own, for spacemission 0.5.0.
+The first release of its own, for spacemission 0.6.0.
 
 - `es_core.SOURCE`, the fingerprint of the source it was built from (`build.rs`).
-- Nothing else differs from the engine in spacemission 0.2.0 to 0.4.1, whose
-  `src/` was the same in all four.
+- Nothing else differs from the engine released with spacemission 0.5.0.
 
 The history before that is the model's: spacemission's changelog, and economicspace's
 [versions.md](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md)

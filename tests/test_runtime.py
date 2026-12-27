@@ -86,7 +86,7 @@ def test_a_build_of_this_rust_is_used_whatever_commit_it_is_from(
 @pytest.mark.parametrize("changed, named", [
     ({"SOURCE": "0123456789abcdef"}, "0123456789abcdef"),   # its version is right
     ({"SOURCE": "0123456789abcdef", "__version__": "1.0.7"}, "1.0.7"),
-    ({"SOURCE": None, "__version__": "0.4.1"}, "0.4.1"),    # the last with no fingerprint
+    ({"SOURCE": None, "__version__": "0.5.0"}, "0.5.0"),    # the last with no fingerprint
     ({"SOURCE": None, "__version__": None, "built_from": None}, "before 0.2.0")])
 @pytest.mark.parametrize("at", [None, HERE], ids=["installed", "checkout"])
 def test_a_build_of_other_rust_is_named_with_the_one_wanted(

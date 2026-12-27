@@ -22,11 +22,11 @@ PLANTS = [
      "The default cell went 11.29% better, 16.3739x to 13.2109x.\n\n## The package and who runs it"),
     ("help", "spacemission/settings.py", "    contingency_fraction:",
      "\n    contingency_fraction:"),
-    ("stamps", "README.md", "now `1.50.1`", "now `1.50.0`"),
-    ("stamps", "README.md", "spacemission@v0.5.0", "spacemission@v0.0.9"),
-    ("stamps", "CLAUDE.md", "calc `1.50.1`", "calc `1.50.0`"),
-    ("stamps", "CLAUDE.md", "spacemission `0.5.0`", "spacemission `0.0.9`"),
-    ("stamps", "CHANGELOG.md", "## 0.5.0 - ", "## 0.0.9 - "),
+    ("stamps", "README.md", "now `1.51.0`", "now `1.50.0`"),
+    ("stamps", "README.md", "spacemission@v0.6.0", "spacemission@v0.0.9"),
+    ("stamps", "CLAUDE.md", "calc `1.51.0`", "calc `1.50.0`"),
+    ("stamps", "CLAUDE.md", "spacemission `0.6.0`", "spacemission `0.0.9`"),
+    ("stamps", "CHANGELOG.md", "## 0.6.0 - ", "## 0.0.9 - "),
     ("stamps", "pyproject.toml", 'dynamic = ["version"]', 'version = "0.1.0"'),
     # The engine's own line, held to `spacemission.ES_CORE_VERSION`.
     ("stamps", "CLAUDE.md", "es_core `1.0.0`", "es_core `0.0.9`"),
@@ -40,8 +40,8 @@ PLANTS = [
     ("stamps", "README.md", "`es_core-1.0.0-cp312-abi3-manylinux_2_28_aarch64",
      "`es_core-0.1.0-cp312-abi3-manylinux_2_28_aarch64"),
     ("stamps", "README.md", "releases/download/engine-1.0.0/", "releases/download/engine-0.1.0/"),
-    # Where the files were until 0.5.0; no release of the model has any since.
-    ("stamps", "README.md", "releases/download/engine-1.0.0/", "releases/download/v0.5.0/"),
+    # Where the files were until 0.6.0; no release of the model has any since.
+    ("stamps", "README.md", "releases/download/engine-1.0.0/", "releases/download/v0.6.0/"),
     ("pins", "pyproject.toml", "loggger101/spacecost@v0.24.0", "loggger101/spacecosts@v0.24.0"),
     ("pins", "rust/es_core/Cargo.toml", 'pyo3 = { version = "=0.26.0"',
      'pyo3 = { path = "../../../pyo3"'),

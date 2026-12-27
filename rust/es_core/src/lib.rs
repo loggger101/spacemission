@@ -548,6 +548,8 @@ fn planted_defect() -> bool {
         || cfg!(feature = "planted_sec_m3e")
         || cfg!(feature = "planted_sec_m3f")
         || cfg!(feature = "planted_search_defect")
+        || cfg!(feature = "planted_narrow_defect")
+        || cfg!(feature = "planted_fleet_defect")
         || cfg!(feature = "planted_prefilter_defect")
         || cfg!(feature = "planted_bound_defect")
         || cfg!(feature = "planted_loop_skip")
@@ -1424,6 +1426,7 @@ fn m3e_programme<'py>(py: Python<'py>, pro_kw: Bound<'py, PyDict>, d: Bound<'py,
             optimise_programme_scale: b!("optimise_programme_scale"),
             max_fleet_ships: i!("max_fleet_ships"),
             programme_search_steps: i!("programme_search_steps"),
+            every_fleet: b!("refine_every_fleet_size"),
             single_mission: b!("single_mission"),
         },
         model_body_resource_budget: b!("model_body_resource_budget"),
@@ -1488,8 +1491,8 @@ fn helper_fleet_search_ladder(f_min: i64, f_max: i64, steps: i64) -> Option<Vec<
 }
 
 #[pyfunction]
-fn helper_fleet_refinement(f_best: i64, ladder: Vec<i64>, f_min: i64, f_max: i64) -> Option<Vec<i64>> {
-    helpers::fleet_refinement(f_best, &ladder, f_min, f_max)
+fn helper_fleet_refinement(f_best: i64, ladder: Vec<i64>, f_min: i64, f_max: i64, every: bool) -> Option<Vec<i64>> {
+    helpers::fleet_refinement(f_best, &ladder, f_min, f_max, every)
 }
 
 #[pyfunction]
@@ -1502,6 +1505,8 @@ fn helper_programme_options(
     helpers::programme_options(trips, &helpers::ProgrammeDials {
         nre_amortization_missions, model_programme_calendar, optimise_programme_scale,
         max_fleet_ships, programme_search_steps, single_mission,
+        // the refinement's, which the options do not read
+        every_fleet: true,
     })
 }
 
