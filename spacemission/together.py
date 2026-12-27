@@ -33,7 +33,6 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 import pandas as pd
 
 from . import calc
-from .cargo import phase_market_kg, phase_market_key
 
 Pool = Tuple[str, str]          # (where it is bought, the market's id)
 EARTH = "earth"
@@ -88,7 +87,7 @@ def sold_kg_per_yr(row: Dict[str, Any], minerals: pd.DataFrame,
         phase, _, kg = part.rpartition(" ")
         if not kg.endswith("kg"):
             continue
-        key, ceiling = phase_market_key(markets, phase), phase_market_kg(markets, phase)
+        key, ceiling = calc.phase_market_key(markets, phase), calc.phase_market_kg(markets, phase)
         if ceiling == float("inf") or key not in where:
             continue
         rate = float(kg[:-2].replace(",", "")) / window
