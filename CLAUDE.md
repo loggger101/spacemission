@@ -355,7 +355,11 @@ there first. `rust.yml` runs the check on Linux.
   `damp_sizing_loop` on it sizes the EP stage off the **floor** (full-vehicle
   outbound load plus the empty return vehicle, less 1%), except under ISRU.
   Pass 1 and that stage are `_pass1_cascade` and `_ep_stage_floor`, which the
-  combo bound reads too; a change there is a change to both pruners.
+  combo bound reads too; a change there is a change to both pruners. Under
+  `size_ep_on_flown_load` the stage is `_flown_stage_floor`'s for both, and its
+  proof is the refusal of a burn past `_BURN_RTOL`: change one, re-prove the
+  other. Claiming no stage there made a run with a searched rig 7 to 15 times
+  as long.
 - A pre-filter proven against the loop is not proven against the problem: the
   prune and the loop can be wrong together and check 2 cannot see it.
 - A damped loop must converge; an undamped one may fly its last pass. At step

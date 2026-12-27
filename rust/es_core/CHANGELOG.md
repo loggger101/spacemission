@@ -20,8 +20,11 @@ For spacemission 0.7.0.
 - With `size_ep_on_flown_load`, the sizing loop solves for the electric stage that
   pushes itself where the load does not fill the rocket, and the burn time of two
   stages is the sum of their two burns. A loop that backed off and is still closing in
-  when its passes run out doubles its step and gets as many again. Without it nothing
-  differs.
+  when its passes run out doubles its step and gets as many again. A mission whose stage
+  burns more than 1% past its time is refused, and the pre-filter and the combo bound
+  read the least stage that follows from it (`prefilter::flown_stage_floor`). Without
+  the switch nothing differs.
+- `Prefilter` takes `separate_ep_units` and `carry_ep_home` with the settings it had.
 
 ## 1.0.0 - 2026-12-26
 

@@ -762,12 +762,16 @@ pub fn settle2b(x: &Settle2b) -> Next2 {
             }
         };
         let share = x.ep_ret_share;
-        ep_thrust_yr = if 0.0 < share && share < 1.0 {
+        let burn_yr = if 0.0 < share && share < 1.0 {
             need(m_outbound_prop) / (x.ep_thrust_n * (1.0 - share))
                 + need(x.m_return_prop) / (x.ep_thrust_n * share)
         } else {
             need(m_outbound_prop + x.m_return_prop) / x.ep_thrust_n
         };
+        if burn_yr > ep_thrust_yr * (1.0 + crate::prefilter::BURN_RTOL) {
+            return Next2::Refuse; // sized for another stack, not this one
+        }
+        ep_thrust_yr = burn_yr;
     }
     Next2::Continue(vec![
         ("mining_yr", mining_yr), ("processing_power_watts", processing_power_watts),

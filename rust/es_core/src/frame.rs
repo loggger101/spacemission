@@ -1450,7 +1450,14 @@ impl Parsed {
             return Some(NO_RESULT);
         }
         let (mut ep_kg, mut ep_w) = (0.0f64, 0.0f64);
-        if r.model_low_thrust_time && dv_penalty > 1.0 && !p.flown {
+        if r.model_low_thrust_time && dv_penalty > 1.0 && p.flown {
+            (ep_kg, ep_w) = crate::prefilter::flown_stage_floor(
+                p1, &pass1, sc, &bd.ops, bd.solar_w_per_kg, bd.structure_frac, tps_frac, x.isru,
+                r.separate_ep_units, p.carry_ep_home)?.stage(0.0, 0.0);
+            if ep_kg == f64::INFINITY {
+                return Some(NO_RESULT);
+            }
+        } else if r.model_low_thrust_time && dv_penalty > 1.0 {
             let (k, w) = crate::prefilter::ep_stage_floor(p1, &pass1, sc, &bd.ops, bd.solar_w_per_kg, tps_frac, !x.isru)?;
             ep_kg = crate::py_max(0.0, k - 0.01 * crate::py_max(k, 1.0));
             ep_w = crate::py_max(0.0, w);
@@ -1640,7 +1647,14 @@ impl Parsed {
         let (mut carried, mut root_a) = (0.0f64, 0.0f64);
         let mut units = 0;
         let mut both = false;
-        let staged = r.model_low_thrust_time && c.dv_penalty > 1.0 && !p.flown;
+        let mut staged = r.model_low_thrust_time && c.dv_penalty > 1.0;
+        let mut flown = None;
+        if staged && p.flown {
+            staged = false;
+            flown = Some(crate::prefilter::flown_stage_floor(
+                p1, pass1, sc, &bd.ops, bd.solar_w_per_kg, bd.structure_frac, tps_frac, x.isru,
+                r.separate_ep_units, p.carry_ep_home)?);
+        }
         if staged {
             let (k, wt) = crate::prefilter::ep_stage_kg(p1, sc, &bd.ops, bd.solar_w_per_kg, 1.0)?;
             e_kg = k / slack;
@@ -1665,7 +1679,10 @@ impl Parsed {
                 }
             }
         }
-        let stage = |m: f64| -> (f64, f64) {
+        let stage = |m: f64, plant_kg: f64| -> (f64, f64) {
+            if let Some(ref floor) = flown {
+                return floor.stage(m, plant_kg);
+            }
             let mut fuel = a + sized * (grow * m + d0 + carried);
             if units == 0 {
                 return (e_kg * fuel, e_w * fuel);
@@ -1717,9 +1734,13 @@ impl Parsed {
         };
         let largest = |feed: f64, conc: bool| -> f64 {
             let stack = |m: f64| -> f64 {
-                let mut kg = per_payload * m + stage(m).0;
+                let mut plant_kg = 0.0;
                 if plant_kg_w > 0.0 {
-                    kg += plant(m, feed, conc) / plant_kg_w;
+                    plant_kg = plant(m, feed, conc) / plant_kg_w;
+                }
+                let mut kg = per_payload * m + stage(m, plant_kg).0;
+                if plant_kg_w > 0.0 {
+                    kg += plant_kg;
                 }
                 kg
             };
@@ -1804,16 +1825,36 @@ impl Parsed {
         }
         let launch_per_kg = price_leo * (1.0 + esc * (1.0 + tank_frac)) + esc * prop_per_kg;
         let built_once = !cin.model_learning_curve;
+        // a stage flown as sized: what a kilogram and a watt of it cost, and
+        // the longest it may burn
+        let longest = p1.ep_target_thrust_yr * (1.0 + crate::prefilter::BURN_RTOL);
+        let stay_least = stay_floor + bd.window_wait_yr;
+        let stage_per_kg = launch_per_kg + (if built_once { tank_frac * esc * o.tank_per_kg } else { 0.0 });
+        let stage_per_w = if built_once { o.power_per_w * ep_rated + o.ep_drive_per_kw / 1000.0 } else { 0.0 };
         let cost = |m: f64, feed: f64, conc: bool| -> f64 {
-            let (stage_kg, stage_w) = stage(m);
             let plant_w = plant(m, feed, conc);
+            let plant_kg = if plant_kg_w > 0.0 { plant_w / plant_kg_w } else { 0.0 };
+            let (mut stage_kg, mut stage_w) = stage(m, plant_kg);
+            let mut years = duration_floor;
+            if flown.is_some() && stage_kg > 0.0 {
+                let priced = stage_kg * stage_per_kg + stage_w * stage_per_w;
+                let mut burn = longest;
+                if o.ops_per_year > 0.0 {
+                    burn = crate::py_min(longest, crate::py_max(
+                        duration_floor - stay_least,
+                        (priced * longest / o.ops_per_year).sqrt()));
+                }
+                stage_kg *= longest / burn;
+                stage_w *= longest / burn;
+                years = crate::py_max(duration_floor, burn + stay_least);
+            }
             let mut at_body = rig_kg + stage_kg + base_home + per_payload * m;
             if plant_kg_w > 0.0 {
-                at_body += plant_w / plant_kg_w;
+                at_body += plant_kg;
             }
             let ret_prop = beta * (grow * m + d0);
             let mut lines = at_body * launch_per_kg + ret_prop * ret_per_kg + fixed
-                + o.ops_per_year * duration_floor;
+                + o.ops_per_year * years;
             if feed > feed_floor {
                 lines += o.ops_per_year * ((feed - feed_floor) / rate);
             }

@@ -736,10 +736,12 @@ class CalcConfig:
     # Four more (v1.39.0); the first is on since calc 1.52.0, the second stays off.
     #
     # On, the electric stage is sized on the fuel the mission flies, its own ride
-    # included, and its burn time is read from that fuel.  Off, it is sized on a provisional cascade and
-    # reported as burning for `ep_target_thrust_yr` whatever it carries: with
-    # fuel made at the asteroid that cascade has no return fuel, so the stage is
-    # several times too small, and otherwise it is a full vehicle's.
+    # included, its burn time is read from that fuel, and a mission whose stage
+    # would burn more than 1% past its time is refused.  Off, it is sized on a
+    # provisional cascade and reported as burning for `ep_target_thrust_yr`
+    # whatever it carries: with fuel made at the asteroid that cascade has no
+    # return fuel, so the stage is several times too small, and otherwise it is a
+    # full vehicle's.
     size_ep_on_flown_load:     bool  = True
     # Off, the electric stage is one-way hardware, though the same stage is
     # sized for the return burn.  On, it flies home and is in the return mass.

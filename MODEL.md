@@ -483,6 +483,11 @@ off never sped up again: one still closing in when its passes ran out was refuse
 mission that flies. With the switch on, such a loop doubles its step and gets as many
 passes again, up to 156 in all.
 
+What a mission flies is held to it at the end: one whose stage would burn more than 1%
+past `ep_target_thrust_yr` on the fuel it settled with is refused. That was a loop that
+ran out of passes on a stage sized for another stack, by up to twice the time. It is
+also what tells the search how small a stage can be before it solves a mission.
+
 ✅  Validated against **Dawn**, the only mission to have flown this regime: at
 its 2.2-3.0 AU operating distance the formula gives 5.0-9.3 years of thrusting
 against ~5.9 actually flown. The 1/r² term does the work; evaluated at Dawn's

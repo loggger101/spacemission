@@ -1863,6 +1863,10 @@ def _flown_propellant_kg(
 # How closely `_stage_on_flown_load` closes on the stage, and the tries it has.
 _STAGE_RTOL   = 1e-6
 _STAGE_SOLVES = 30
+# How far past its thrust time the stage flown may burn: the sizing loop's own
+# tolerance.  A solve that ends further out ran out of passes with a stage sized
+# for another stack, and is refused (`size_ep_on_flown_load`).
+_BURN_RTOL    = 0.01
 
 
 def _stage_on_flown_load(
@@ -1974,6 +1978,92 @@ def _ep_burn_yr(
                 / (thrust_n * return_share))
     return (ep_thrust_required_n(m_outbound_prop + m_return_prop, isp_s, 1.0)
             / thrust_n)
+
+
+def _flown_stage_floor(
+    pass1:          Dict[str, float],
+    sizing_consts:  Tuple[float, Optional[float], Optional[float],
+                          float, float, float],
+    ops:            Tuple[float, ...],
+    solar_w_per_kg: float,
+    structure_frac: float,
+    tps_frac:       float,
+    isru:           bool,
+    config:         CalcConfig,
+) -> Callable[[float, float], Tuple[float, float]]:
+    """`stage(m, plant_kg)`: the least electric stage a mission flying m carries.
+
+    calc 1.52.0, `size_ep_on_flown_load`.  Returns `(launch mass, watts)`, the
+    mass as `_payload_bound` counts it: a kilogram flown home is w kilograms at
+    the body, its shield, tank and return fuel with it.
+
+    WHY IT IS A FLOOR.  Every mission returned under that switch burns the fuel
+    it flies within `_BURN_RTOL` of `ep_target_thrust_yr`; one that would not is
+    refused.  A stage's mass goes as its fuel over its time, so with e the mass
+    of one that burns a kilogram in the longest time allowed, a stage is at
+    least e times the fuel flown.  That fuel is known from below: the stack is
+    the rig, `plant_kg`, the vehicle, what m adds to it and the stage itself, at
+    pass 1's burns, tanks and structure, which no later pass goes under.  So the
+    least stage W solves W = e x fuel(W), and nothing under it can fly.
+
+    ONE STAGE flown home (or left there, when neither unit nor stage comes back)
+    is linear in its fuel, so W is one division.  TWO UNITS at the best split of
+    the time have launch mass e (sqrt(a) + sqrt(w b))^2, a the outbound fuel and
+    b the return (Cauchy-Schwarz, `_ep_units_kg`), and a grows with W: a
+    quadratic in sqrt(stack).  b is taken with the least return unit aboard.
+    The lesser of the layouts the settings allow is what is claimed.  Where a
+    kilogram of stage burns fuel that takes a kilogram of stage, no stage is
+    enough and the answer is infinite.
+
+    W and the watts rise with m and with `plant_kg` and are concave in them: the
+    linear case plainly, the other as the edge of W <= e (sqrt(a) + ...)^2, a
+    concave function of all three; a least of concave functions is concave.
+    `_payload_bound` needs both.
+    """
+    eff_used, thruster_kg_per_n, ppu_kg_per_kw = _ep_device_consts(
+        True, sizing_consts[1], sizing_consts[2], ops[3], ops[4], ops[6])
+    e_kg, e_w, _tn, _ty = _ep_stage_kg(
+        {"m_outbound_prop": 1.0, "m_return_prop": 0.0}, sizing_consts[4],
+        eff_used, solar_w_per_kg, ppu_kg_per_kw, thruster_kg_per_n, config)
+    longest = (1.0 + _BURN_RTOL) * (1.0 + _BOUND_REL)
+    e_kg = e_kg / longest
+    e_w = e_w / longest
+    r_ret = float(pass1["r_ret"])
+    ks = float(pass1["k_ret"]) * (1.0 + tps_frac)
+    back = ks * (r_ret - 1.0)                  # return fuel per kg flown home
+    push = float(pass1["k_out"]) * (float(pass1["r_out"]) - 1.0)
+    w = ks * (1.0 if isru else r_ret)
+    grow = 1.0 + max(0.0, structure_frac)
+    rig, d0 = config.mining_hardware_kg, config.return_vehicle_dry_kg
+    two = bool(config.separate_ep_units)
+    home = bool(two or config.carry_ep_home)
+    left_one = 1.0 - e_kg * (push * w + back if home else push)
+    left_out = 1.0 - e_kg * push
+    left_ret = 1.0 - e_kg * back
+
+    def stage(m: float, plant_kg: float) -> Tuple[float, float]:
+        """The least `(launch mass, watts)` under payload m."""
+        dry = grow * m + d0
+        others = rig + plant_kg + w * dry - m
+        ret = back * dry
+        kg = fuel = math.inf
+        if left_one > 0.0:
+            fuel = (push * others + ret) / left_one
+            kg = (w if home else 1.0) * (e_kg * fuel)
+        if two and left_out > 0.0 and left_ret > 0.0:
+            ret = ret / left_ret
+            half = e_kg * math.sqrt(push * w * ret)
+            root = (half + math.sqrt(half * half + left_out
+                                     * (others + e_kg * w * ret))) / left_out
+            units_kg = root * root - others
+            units_fuel = push * (others + units_kg) + ret
+            if units_kg < kg:
+                kg = units_kg
+            if units_fuel < fuel:
+                fuel = units_fuel
+        return kg, e_w * fuel
+
+    return stage
 
 
 def _pass1_cascade(
@@ -2182,11 +2272,6 @@ def _closes_carrying_its_own_stage(
 
     if not (config.model_low_thrust_time and dv_penalty > 1.0):
         return True                    # no stage to carry; stage 1 said it all
-    # This test's stage is the smallest the cascade can size, and one sized on
-    # a capped mission's own fuel can be smaller than that.
-    if config.size_ep_on_flown_load:
-        return True
-
     # v1.41.0: pass 1 and its stage come from the two helpers the combo bound
     # reads too, moved out of here unchanged.
     first = _pass1_cascade(leo_capacity_kg, sizing_consts, structure_frac,
@@ -2206,10 +2291,19 @@ def _closes_carrying_its_own_stage(
     # the slack below.  Under ISRU the outbound load grows with the hardware,
     # so pass 1's stage is already the floor and the test is unchanged.
     floor_basis = bool(getattr(config, "damp_sizing_loop", False) and not isru)
-    ep_kg, _pw = _ep_stage_floor(pass1, sizing_consts, ops, solar_w_per_kg,
-                                 tps_frac, config, floor_basis)
-    if floor_basis:
-        ep_kg = max(0.0, ep_kg - 0.01 * max(ep_kg, 1.0))
+    if config.size_ep_on_flown_load:
+        # calc 1.52.0: a stage sized on the fuel flown can be smaller than any
+        # sized on a full vehicle, and has a floor of its own.
+        ep_kg, _pw = _flown_stage_floor(
+            pass1, sizing_consts, ops, solar_w_per_kg, structure_frac,
+            tps_frac, isru, config)(0.0, 0.0)
+        if ep_kg == math.inf:
+            return False
+    else:
+        ep_kg, _pw = _ep_stage_floor(pass1, sizing_consts, ops, solar_w_per_kg,
+                                     tps_frac, config, floor_basis)
+        if floor_basis:
+            ep_kg = max(0.0, ep_kg - 0.01 * max(ep_kg, 1.0))
     if ep_kg <= 0.0:
         return True
 
@@ -2244,6 +2338,8 @@ def _prefilter2_cfg(config: CalcConfig) -> Dict[str, Any]:
         model_tank_mass=bool(config.model_tank_mass),
         model_low_thrust_time=bool(config.model_low_thrust_time),
         size_ep_on_flown_load=bool(config.size_ep_on_flown_load),
+        separate_ep_units=bool(config.separate_ep_units),
+        carry_ep_home=bool(config.carry_ep_home),
         model_propellant_boiloff=bool(config.model_propellant_boiloff),
         damp_sizing_loop=bool(getattr(config, "damp_sizing_loop", False)),
         station_keeping_floor_yr=config.station_keeping_floor_yr,
@@ -5745,8 +5841,11 @@ def _evaluate_combo_at_ratio(
 
     if is_electric and config.size_ep_on_flown_load and ep_thrust_n > 0:
         # The stage's thrust is fixed; the fuel it has to burn is now known.
-        ep_thrust_yr = _ep_burn_yr(m_outbound_prop, m_return_prop, ep_thrust_n,
-                                   ep_ret_share, isp_s_val)
+        burn_yr = _ep_burn_yr(m_outbound_prop, m_return_prop, ep_thrust_n,
+                              ep_ret_share, isp_s_val)
+        if burn_yr > ep_thrust_yr * (1.0 + _BURN_RTOL):
+            return None                 # sized for another stack, not this one
+        ep_thrust_yr = burn_yr
 
     actual_cascade = {
         "max_payload_kg":  m_payload,
@@ -7086,7 +7185,14 @@ def _payload_bound(
     on.  Under ISRU the model sizes the stage on `max_return_payload_kg`'s
     placeholder load, whose return fuel is zero and whose outbound fuel is the
     rig's and the empty vehicle's: `a` is pass 1's, b is zero and w is 1.
-    Under `size_ep_on_flown_load` no stage is claimed.
+    Under `size_ep_on_flown_load` the stage is `_flown_stage_floor`'s instead, at
+    the payload and the plant flown.
+
+    A stage flown there may also be larger than its floor and burn for less than
+    its time t: T / t of the floor's mass, T the longest it may burn, against
+    the years saved.  The cost takes the t that is cheapest, one between where
+    the burn no longer sets the mission's length and T; a least over t of
+    functions concave in the stage is concave in it.
 
     PLANT.  `processing_power_w` at a stay of max(floor, F / rate): digging
     draws dig x min(F, F0) / floor, F0 the feed the floor stay digs, and
@@ -7142,8 +7248,13 @@ def _payload_bound(
     e_kg = e_w = a = sized = carried = root_a = 0.0
     units = 0                                  # 0 left behind, 1 one flown home, 2 either
     both = False                               # units 1, and two are searched beside it
-    staged = (config.model_low_thrust_time and dv_penalty > 1.0
-              and not config.size_ep_on_flown_load)
+    staged = bool(config.model_low_thrust_time and dv_penalty > 1.0)
+    flown = None
+    if staged and config.size_ep_on_flown_load:
+        staged = False
+        flown = _flown_stage_floor(
+            pass1, sizing_consts, ctx.ops, ctx.solar_w_per_kg,
+            ctx.structure_frac, tps_frac, isru, config)
     if staged:
         eff_used, thruster_kg_per_n, ppu_kg_per_kw = _ep_device_consts(
             True, thruster_eff_row, thruster_kg_per_n_row,
@@ -7170,8 +7281,10 @@ def _payload_bound(
                 carried = max(0.0, 0.99 * (e_kg * (a + beta * d0)) - 0.01)
                 both = bool(config.separate_ep_units and config.search_ep_layout)
 
-    def stage(m: float) -> Tuple[float, float]:
+    def stage(m: float, plant_kg: float) -> Tuple[float, float]:
         """`(launch mass, watts)` of the stage under payload m."""
+        if flown is not None:
+            return flown(m, plant_kg)
         fuel = a + sized * (grow * m + d0 + carried)
         if units == 0:
             return e_kg * fuel, e_w * fuel
@@ -7218,9 +7331,12 @@ def _payload_bound(
         """The largest payload whose stack fits, digging at least `feed`."""
         def stack(m):
             """What the payload adds to the launch, in kg at the body."""
-            kg = per_payload * m + stage(m)[0]
+            plant_kg = 0.0
             if plant_kg_w > 0:
-                kg += plant(m, feed, conc) / plant_kg_w
+                plant_kg = plant(m, feed, conc) / plant_kg_w
+            kg = per_payload * m + stage(m, plant_kg)[0]
+            if plant_kg_w > 0:
+                kg += plant_kg
             return kg
         if stack(payload_ub) <= budget:
             return payload_ub
@@ -7292,17 +7408,37 @@ def _payload_bound(
             return _NO_RESULT_KEY, lambda _m: math.inf, 0.0
     launch_per_kg = price_leo * (1.0 + esc * (1.0 + tank_frac)) + esc * prop_per_kg
     built_once = not config.model_learning_curve
+    # A stage flown as sized: what a kilogram and a watt of it cost, and the
+    # longest it may burn.
+    longest = config.ep_target_thrust_yr * (1.0 + _BURN_RTOL)
+    stay_least = stay_floor + ctx.window_wait_yr
+    stage_per_kg = launch_per_kg + (tank_frac * esc * tank_per_kg
+                                    if built_once else 0.0)
+    stage_per_w = (power_per_w * ep_rated + ep_drive_per_kw / 1000.0
+                   if built_once else 0.0)
 
     def cost(m: float, feed: float, conc: bool) -> float:
         """The least a mission flying m off `feed` can cost."""
-        stage_kg, stage_w = stage(m)
         plant_w = plant(m, feed, conc)
+        plant_kg = plant_w / plant_kg_w if plant_kg_w > 0 else 0.0
+        stage_kg, stage_w = stage(m, plant_kg)
+        years = duration_floor
+        if flown is not None and stage_kg > 0.0:
+            priced = stage_kg * stage_per_kg + stage_w * stage_per_w
+            burn = longest
+            if ops_per_year > 0.0:
+                burn = min(longest, max(
+                    duration_floor - stay_least,
+                    math.sqrt(priced * longest / ops_per_year)))
+            stage_kg *= longest / burn
+            stage_w *= longest / burn
+            years = max(duration_floor, burn + stay_least)
         at_body = rig_kg + stage_kg + base_home + per_payload * m
         if plant_kg_w > 0:
-            at_body += plant_w / plant_kg_w
+            at_body += plant_kg
         ret_prop = beta * (grow * m + d0)
         lines = (at_body * launch_per_kg + ret_prop * ret_per_kg + fixed
-                 + ops_per_year * duration_floor)
+                 + ops_per_year * years)
         if feed > feed_floor:
             lines += ops_per_year * ((feed - feed_floor) / rate)
         if built_once:
@@ -7480,7 +7616,13 @@ def _combo_key_bound(
     # The electric stage, as hardware under the payload and as a price.
     ep_kg = ep_w = 0.0
     if (config.model_low_thrust_time and dv_penalty > 1.0
-            and not config.size_ep_on_flown_load):
+            and config.size_ep_on_flown_load):
+        ep_kg, ep_w = _flown_stage_floor(
+            pass1, sizing_consts, ctx.ops, ctx.solar_w_per_kg,
+            ctx.structure_frac, tps_frac, isru, config)(0.0, 0.0)
+        if ep_kg == math.inf:
+            return (_NO_RESULT_KEY, 0.0, 0.0, math.inf)
+    elif config.model_low_thrust_time and dv_penalty > 1.0:
         ep_kg, ep_w = _ep_stage_floor(pass1, sizing_consts, ctx.ops,
                                       ctx.solar_w_per_kg, tps_frac, config,
                                       not isru)

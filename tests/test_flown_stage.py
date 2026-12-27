@@ -4,6 +4,9 @@ included, and its burn is timed on its own thrust.  No tables."""
 import dataclasses
 import functools
 import math
+import pathlib
+import random
+import re
 
 import pytest
 
@@ -134,6 +137,87 @@ def test_it_finds_what_three_thousand_plain_passes_find(layout, isru):
                 found += 1
                 assert got[0] == pytest.approx(kg, rel=1e-4)
     assert found > 40 and refused > 40
+
+
+# ── The least stage a mission can carry (`_flown_stage_floor`) ───────────────
+
+OPS = (0.0, 0.0, 0.0, 0.6, 0.0, 0.0, 5.0)
+SIZING = (1.4, 0.6, 40.0, 0.05, 3000.0, 0.0)
+
+
+def floor(cascade, isru=False, config=CONFIG, watts_per_kg=12.0):
+    """The floor under the stages `solve` finds."""
+    return calc._flown_stage_floor(cascade, SIZING, OPS, watts_per_kg,
+                                   STACK["structure_frac"], 0.0, isru, config)
+
+
+def drag(cascade, isru):
+    """Launch mass a kilogram flown home costs, as `_payload_bound` counts it."""
+    return cascade["k_ret"] * (1.0 if isru else cascade["r_ret"])
+
+
+@pytest.mark.parametrize("isru", [False, True])
+def test_the_floor_is_under_every_stage_and_close_to_the_least(isru):
+    """Under both layouts at every load, by no more than the 1% it allows for
+    and the return unit's own fuel."""
+    seen = 0
+    for out in (1.05, 1.2, 1.6, 1.9, 2.3):
+        for ret in (1.02, 1.15, 1.3, 1.7):
+            cascade = ratios(out, ret)
+            least = floor(cascade, isru)
+            for payload in (0.0, 40.0, 900.0, 30_000.0):
+                for plant in (0.0, 350.0):
+                    found = []
+                    for layout in ("one", "two"):
+                        got, _fuel = solve(units(cascade, isru), cascade, layout, payload,
+                                           CONFIG.mining_hardware_kg + plant, isru)
+                        if got is not None:
+                            launched = got[0] * (1.0 - got[4]) + drag(cascade, isru) * got[0] * got[4]
+                            found.append((launched, got[1]))
+                    kg, watts = least(payload, plant)
+                    if not found:
+                        continue
+                    seen += 1
+                    assert kg <= min(f[0] for f in found)
+                    assert watts <= min(f[1] for f in found)
+                    # no closer where the stage is most of what it pushes: a
+                    # hundredth of its time is then worth far more than that
+                    if kg < 1_500.0:
+                        assert kg >= 0.93 * min(f[0] for f in found)
+    assert seen > 100
+
+
+def test_the_floor_is_infinite_where_no_stage_is_enough():
+    cascade = ratios(3.5, 1.3)
+    assert solve(units(cascade), cascade, "one")[0] is None
+    assert solve(units(cascade), cascade, "two")[0] is None
+    assert floor(cascade)(0.0, 0.0)[0] == math.inf
+
+
+@pytest.mark.parametrize("two, carry", [(True, False), (False, True), (False, False)])
+def test_the_floor_rises_and_bends_over(two, carry):
+    """What `_payload_bound` needs to price the corners alone."""
+    config = dataclasses.replace(CONFIG, separate_ep_units=two, carry_ep_home=carry)
+    r = random.Random(1520)
+    for _ in range(400):
+        least = floor(ratios(r.uniform(1.02, 2.2), r.uniform(1.01, 1.6)), r.random() < 0.5, config)
+        (m, p), (n, q) = sorted((10 ** r.uniform(0, 4.5), 10 ** r.uniform(0, 3.5)) for _ in "ab")
+        for part in (0, 1):
+            low, high = least(m, p)[part], least(n, q)[part]
+            middle = least((m + n) / 2.0, (p + q) / 2.0)[part]
+            assert middle >= (low + high) / 2.0 * (1.0 - 1e-12)
+            assert least(n, max(p, q))[part] >= low * (1.0 - 1e-12)
+
+
+def test_the_engine_reads_the_same_constants():
+    """Typed in the Rust as well, where nothing hands them over."""
+    src = pathlib.Path(calc.__file__).parents[1] / "rust" / "es_core" / "src"
+    for name, file, value in (("BURN_RTOL", "prefilter.rs", calc._BURN_RTOL),
+                              ("STAGE_RTOL", "sizing.rs", calc._STAGE_RTOL),
+                              ("STAGE_SOLVES", "sizing.rs", calc._STAGE_SOLVES)):
+        typed = re.search(r"const %s: \w+ = ([0-9.e-]+);" % name,
+                          (src / file).read_text(encoding="utf-8"))
+        assert typed and float(typed.group(1)) == value
 
 
 def test_the_default_sizes_on_the_flown_load():
