@@ -77,7 +77,7 @@ CLAUDE.md means the files here.
 
 ## Releases and stamps
 
-Current: calc `1.51.0`, spacemission `0.6.0`, es_core `1.0.0` (checked by `check_docs.py`).
+Current: calc `1.52.0`, spacemission `0.7.0`, es_core `1.1.0` (checked by `check_docs.py`).
 
 - **Changing any number a run produces means bumping `pipeline_version`.**
   Bumping it does not mean a number moved. Comments, docstrings and console
@@ -138,6 +138,7 @@ are under `frozen/` in spacesheet).
 | calc 1.45.0 | sixteen General_Research method flags (versions.md master v1.73.0 lists them; `verify.RESET_FIELDS` holds them) | True | False |
 | calc 1.50.0 | `search_ep_layout`, `finish_settle_repairs` | True | False |
 | calc 1.51.0 | `concentration_narrowing_rounds` / `refine_every_fleet_size` | 4 / True | 0 / False |
+| calc 1.52.0 | `size_ep_on_flown_load`, `search_rig_size` | True | False |
 
 Traps in that table:
 - `apply_wacc_compounding` off makes `model_programme_calendar` (still True)
@@ -195,10 +196,12 @@ Traps in that table:
   sizing path calls it so); `caps` is keyed by market (`phase_market_key`) and
   consumed as spent.
 - **The mission architecture is searched per asteroid** (vehicle, propellant,
-  return mode, ISRU, rendezvous apsis, concentration ratio, power source).
+  return mode, ISRU, rendezvous apsis, concentration ratio, power source, rig size).
   Add a new choice to the search, never as a catalog-wide `CalcConfig` global,
   then check never-worse. The apsis is searched (a rule cost 18.5 km/s where
-  perihelion needs 12.1); the concentration ratio is searched and the search
+  perihelion needs 12.1); the rig's size is searched outside the combo loop, one
+  whole search a size from the best key in hand, so every bound is still proved
+  at one rig (`_search_rigs`); the concentration ratio is searched and the search
   always includes **not concentrating** (`beneficiate=False`, which is not
   ratio 1.0).
 - **Never-worse**: beneficiated <= raw and searched <= N = 1, row by row, max
@@ -229,9 +232,9 @@ Traps in that table:
   a 0.25-year stay, not a fifteen-year life), so the refinery helps
   concentrating missions and hurts raw ones. Not a defect.
 - **ISRU water is the water phase**, not the ice fraction
-  (`_row_water_fraction`); CO2 and ammonia are not hydrolox. calc sizes an ISRU
-  mission's electric stage on a placeholder load; the derivation mirrors it, and
-  changing that is a model release.
+  (`_row_water_fraction`); CO2 and ammonia are not hydrolox. An ISRU
+  mission's electric stage burns the return fuel too, and is sized on it since
+  calc 1.52.0 (`size_ep_on_flown_load`); before, on a placeholder load with none.
 - **A default run produces zero viable missions.** That is the answer, not a
   regression.
 
@@ -302,8 +305,8 @@ of past harness bugs first):
   them as `str`, not `object`).
 - When a release adds a column, hash the **shared** column set and name it
   (`samebytes.frames.shared_hash`; check 1 prints it when the columns differ).
-- Set `delivery_destination` explicitly; `mining_hardware_kg` is a config
-  constant, not a column; join never-worse pairs at a **matched** row cap.
+- Set `delivery_destination` explicitly; a row's rig is its `mining_rig_kg`, and
+  `mining_hardware_kg` where it has no such column; join never-worse pairs at a **matched** row cap.
 - A config field that cells can differ on joins `run_cell`'s explicit resets,
   or every later cell inherits the previous one's value.
 - `verify.py` builds cells into `.verify/scratch/` (`output_dir`);
@@ -460,7 +463,7 @@ there first. `rust.yml` runs the check on Linux.
 - TPS mass is inside the rocket-equation cascade; the return-capsule volume cap
   binds; propellant made on site is never billed at the propellant table's
   price (it pays processing energy and a plant on the rig since calc 1.32.0).
-- `hardware_total_kg == mining_hardware_kg (config) + power_system_kg +
+- `hardware_total_kg == mining_rig_kg + power_system_kg +
   ep_system_kg + refinery_kg + isru_plant_kg` (`verify.py` check 4). A mass
   with no price, or a price with no mass, is defect class 1: look there first.
 - A reference row must describe one physical article (argon once had a

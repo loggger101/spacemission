@@ -17,6 +17,13 @@ the releases with the measurement behind each, and the config fields and output
 columns every stamp added, which is what says whether an archived CSV can
 answer a question.
 
+## 0.7.0 - 2026-12-27
+
+**calc `1.52.0`: numbers move.** The electric stage is sized on the fuel it burns, and
+each asteroid gets the mining rig that makes its best mission.
+
+MEASURED
+
 ## 0.6.0 - 2026-12-26
 
 **calc `1.51.0`, unchanged: no number moves.** The Rust engine has a version and

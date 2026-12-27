@@ -9,6 +9,15 @@ An engine never moves a number on its own: it gives the bits calc.py's Python gi
 and `gate/` holds it to them. So an entry here says what the Rust does, and the
 measurement of a changed model is in the model's changelog.
 
+## 1.1.0 - 2026-12-27
+
+For spacemission 0.7.0.
+
+- `LoopGrid.run` takes `start_key`, the best key already in hand, and answers only
+  with a better mission. The rig-size search runs the loop once a size. Without it
+  the loop is as it was.
+- `planted_start_defect`, the gate's fault in it.
+
 ## 1.0.0 - 2026-12-26
 
 The first release of its own, for spacemission 0.6.0.

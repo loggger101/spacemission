@@ -285,6 +285,31 @@ there is nothing better to add. On an M-type at 50% metal / 45% silicate with
 | 2.2× | $7,567/kg | 100% metal, saturated |
 | 5.0× | $7,567/kg | no further gain |
 
+### The size of the rig is searched
+
+**On by default since calc v1.52.0** (`search_rig_size`). A rig digs a tenth of
+its own mass a day for at most three years, so its size caps the load, and no
+published mass budget says what it should be. One size for every asteroid was a
+scenario that decided a lot. Now each asteroid gets the size that makes its best
+mission, and `mining_rig_kg` is the one it flew.
+
+The search starts at `mining_hardware_kg`, then tries its doublings and halvings
+between `rig_size_min_kg` and `rig_size_max_kg`, then closes in on the best for
+`rig_size_narrowing_rounds` rounds. Each size is a whole search of its own, over
+every rocket, fuel, route, ratio and fleet, started with the best mission so far in
+hand. So no asteroid is worse than with the one size, because that size is one of
+those tried; and it does not walk uphill and stop, because some asteroids have two
+good sizes with a bad one between.
+
+It is also the answer to how many rigs a ship should carry: a rig's price and its
+digging are both in proportion to its mass, so two rigs are one of twice the size.
+Three things it does not see:
+
+- **500 kg is a judgement.** A rig's communications and structure do not shrink
+  with its digger, and no source here says where that stops paying.
+- **Developing a rig costs the same at any size.** A 16-tonne one surely costs more.
+- **The rig's own volume is not held to the fairing**, only the cargo and the fuel are.
+
 ### How hard to concentrate is an economic decision
 
 Grade saturates; costs do not. Every extra kilogram of feed still costs dig
@@ -436,8 +461,13 @@ never carried. A thruster's power fixes its thrust, so burning `m_prop` takes
 `m_prop·(Isp·g0)² / (2·η·P)`: **high specific impulse buys propellant mass at a
 quadratic cost in time-or-power.** The EP stage is sized to finish inside
 `ep_target_thrust_yr` (3.0), and the array plus thruster/PPU mass that demands
-goes into the same rocket equation as everything else. A typical electric
-winner hauls ~4,900 kg of power system against a 2,000 kg mining rig.
+goes into the same rocket equation as everything else.
+
+The fuel it has to burn is the fuel the mission flies (`size_ep_on_flown_load`,
+**default since calc v1.52.0**). Before that the stage was sized once a pass on a
+provisional load, which under ISRU has no return fuel in it at all: the row still
+said 3 years, and the engine it bought would have needed several times that to
+burn what was made at the asteroid. `False` gives that model back.
 
 ✅  Validated against **Dawn**, the only mission to have flown this regime: at
 its 2.2-3.0 AU operating distance the formula gives 5.0-9.3 years of thrusting
@@ -755,7 +785,7 @@ see [What the rock is made of](#what-the-rock-is-made-of).
 the cost cascade are written in different places, and nothing checks that every
 kilogram in one has a price in the other. The one-line assertion that catches
 the whole family is
-`hardware_total_kg == mining_hardware_kg + power_system_kg + ep_system_kg`, and
+`hardware_total_kg == mining_rig_kg + power_system_kg + ep_system_kg`, and
 one release introduced three fresh instances while fixing three older ones.
 
 **The electric propulsion stage.** The EP array and thruster were sized, pushed
@@ -1165,11 +1195,10 @@ Stated plainly so results aren't over-read:
   not declined, because the rule would have to guess its spin. F13 and F18 in
   [starred-repos' `FOURTH-PASS.md`](https://github.com/loggger101/starred-repos/blob/main/FOURTH-PASS.md)
   are the measurements.
-- **Three method questions are still flags, off by default.** A default run
+- **Two method questions are still flags, off by default.** A default run
   buys solar arrays at delivered rather than rated watts
   (`model_rated_array_cost`, the largest, near 1.7x on the cost per kg of a
-  sampled run), sizes the electric stage on a provisional load
-  (`size_ep_on_flown_load`), and leaves that stage behind for free on the way
+  sampled run), and leaves a single electric stage behind for free on the way
   home (`carry_ep_home`, which most sampled rows do not survive). Since calc
   1.47.0 the default flies two electric units instead, an outbound one left at
   the body and a smaller return one that flies home (`separate_ep_units`,

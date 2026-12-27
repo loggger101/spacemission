@@ -32,7 +32,7 @@ charge for and what it cannot capture is in [MODEL.md](MODEL.md).
 ## Installing it
 
 ```bash
-pip install git+https://github.com/loggger101/spacemission@v0.6.0
+pip install git+https://github.com/loggger101/spacemission@v0.7.0
 ```
 
 It needs Python 3.12 or later, numpy and pandas below 3.1, and nothing else.
@@ -98,6 +98,11 @@ its dashboard shows every one there is.
 | `concentration_search_steps` | `7` | Ratios in the coarse sweep of how hard to concentrate, before one refinement pass |
 | `concentration_narrowing_rounds` | `4` | Rounds that then close in on the best ratio, each pricing the middle between it and its nearest priced neighbours. **Since calc v1.51.0**; `0` is the search before it, to the bit |
 | `use_per_asteroid_dv` | `True` | Δv from each asteroid's own orbital elements. `False` gives every asteroid the same Δv |
+| `search_rig_size` | `True` | Give each asteroid the mining rig that makes its best mission, between `rig_size_min_kg` and `rig_size_max_kg`, instead of `mining_hardware_kg` for all. Several times the run time. **Default since calc v1.52.0**; `False` flies the one size. See [The size of the rig](MODEL.md#the-size-of-the-rig-is-searched) |
+| `mining_hardware_kg` | `2_000` | The rig's mass, and with the search on the size it tries first |
+| `rig_size_min_kg` | `500.0` | The smallest rig the search may pick. A judgement, and ordinary asteroids feel it |
+| `rig_size_max_kg` | `16_000.0` | The largest |
+| `size_ep_on_flown_load` | `True` | Size the electric stage on the fuel the mission burns. **Default since calc v1.52.0**; `False` is the earlier model, whose engine is far too small wherever the return fuel is made at the asteroid. See [Low-thrust trip time](MODEL.md#gaps-in-what-the-model-charged-for) |
 | `mining_rate_kg_per_day_per_kg_rig` | `0.10` | Extraction throughput per kg of rig; caps payload and sets time at the asteroid |
 | `max_mining_duration_yr` | `3.0` | Ceiling on time at the asteroid, binds how much you can return |
 | `nre_recurring_overlap_fraction` | `0.30` | Development share already inside the per-kg recurring rate; `0.0` books both in full |
@@ -239,12 +244,12 @@ Python 3.12 and later. Nothing has to be compiled:
 
 | computer | file |
 |---|---|
-| Windows, Intel or AMD | `es_core-1.0.0-cp312-abi3-win_amd64.whl` |
-| Linux, Intel or AMD | `es_core-1.0.0-cp312-abi3-manylinux_2_28_x86_64.whl` |
-| Linux, ARM | `es_core-1.0.0-cp312-abi3-manylinux_2_28_aarch64.whl` |
+| Windows, Intel or AMD | `es_core-1.1.0-cp312-abi3-win_amd64.whl` |
+| Linux, Intel or AMD | `es_core-1.1.0-cp312-abi3-manylinux_2_28_x86_64.whl` |
+| Linux, ARM | `es_core-1.1.0-cp312-abi3-manylinux_2_28_aarch64.whl` |
 
 ```bash
-pip install https://github.com/loggger101/spacemission/releases/download/engine-1.0.0/es_core-1.0.0-cp312-abi3-win_amd64.whl
+pip install https://github.com/loggger101/spacemission/releases/download/engine-1.1.0/es_core-1.1.0-cp312-abi3-win_amd64.whl
 ```
 
 `SHA256SUMS`, beside them, has each file's checksum; pip checks it if the
@@ -351,7 +356,7 @@ repository, so that stays a check you run before committing.
 
 - `spacemission.__version__` counts releases of this package, and is what an
   application pins. [CHANGELOG.md](CHANGELOG.md) has them.
-- `calc.CalcConfig.pipeline_version`, now `1.51.0`, is the model's own line. It
+- `calc.CalcConfig.pipeline_version`, now `1.52.0`, is the model's own line. It
   is stamped into every row, and moves when a release can move a number a run
   produces. It carried on from economicspace's, whose
   [versions.md](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#module-changelogs)
