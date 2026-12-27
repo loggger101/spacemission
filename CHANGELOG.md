@@ -19,8 +19,13 @@ answer a question.
 
 ## 0.7.0 - 2026-12-27
 
-**calc `1.52.0`: numbers move.** The electric stage is sized on the fuel it burns, and
-each asteroid gets the mining rig that makes its best mission.
+**calc `1.52.0`: numbers move.** The electric stage is sized on the fuel it burns. Each
+asteroid gets the mining rig, the burn time and the load that make its best mission. The
+price falls as a market fills up. A reactor can fly, and rockets nobody can book cannot.
+Cargo lands on the Moon and Mars on a rocket, and the two surfaces stop being the best
+places to sell.
+
+### The stage and the rig
 
 - **`size_ep_on_flown_load`** (True; False is calc 1.51.0's stage). Until now the stage
   was sized on a provisional load. With fuel made at the asteroid that load has no
@@ -78,8 +83,64 @@ of the last full run:
 - **Time:** 3.2 to 4.7 times the processor time of 0.6.0 on the same 20,000 (the stage
   alone is faster, 0.6 to 0.9). A sample predicts a full run to a factor of about 5.
 
-**With both off** every row is calc 1.51.0's to the bit: `verify.py`'s four cells and
-1,551 sampled rows at the eight destinations.
+### The burn time, the load, the price and what may fly
+
+- **`search_burn_time`** (True; False burns `ep_target_thrust_yr` for all). From
+  `burn_time_min_yr` (1.5) to `burn_time_max_yr` (5.87, the most any spacecraft has
+  burned: Dawn). Nearly every mission goes to the longest, because waiting is nearly free
+  here. It is searched with the rig: see MODEL.md for the order.
+- **`search_load`** (True; False flies the most the mission can carry). Smaller loads,
+  with how hard to concentrate them, over `load_search_rounds` (4) rounds from the best
+  mission. Leaders gain 1% at most, up to 4% at `mars_surface`.
+- **`surplus_price_curve`** (True; False is the flat `surplus_price_fraction`). Each
+  kilogram past a market's ceiling sells for less than the one before it.
+- **`allow_development_hardware`** (True; False flies only what has flown). A reactor for
+  the plant and the electric stage (`reactor_fixed_kg`, `reactor_kg_per_kw`,
+  `reactor_usd_per_w`), and four engines. It is no best mission at any destination.
+  It opens far, dark asteroids, whose missions are dear.
+- **`vehicle_access`** (`"on_sale"`; `"any"` is the search before). Leaves out NASA's SLS
+  and rockets whose last flights are sold.
+- **`land_on_rockets`** (True; False lands on the engine of the cruise). Every leading
+  mission to the Moon and Mars cruises on an ion engine, and that engine was setting down
+  30 to 90 tonnes with a few newtons. A landing stage does it now, carried from Earth
+  and back. On Mars `mars_landed_fraction` (0.30) of what enters the air is cargo on the
+  ground, as for the goods from Earth its price rests on, and the rest costs
+  `mars_entry_system_usd_per_kg`. 0 lands on the heat shield and 800 m/s of fuel.
+- **`spacemission.together`**, which no run calls: a list of programmes that sell into the
+  same markets, instead of each into markets of its own.
+
+**Everything on, against calc 1.51.0**, on the same catalog and prices, 4,000 asteroids a
+destination. The best case is of the 300 leaders of the last full run, and of the 1,183
+leaders of either surface for the two of them:
+
+| destination | close, before and after | median body | worse | best case |
+|---|---|---|---|---|
+| `mars_surface` | 2,249 to 3,939 | +73.9% | 1,551 | 1.6005x to 4.1324x |
+| `lunar_surface` | 1,624 to 3,650 | -51.7% | 495 | 2.7859x to 3.3447x |
+| `mars_orbit` | 2,445 to 3,937 | -39.3% | 0 | 4.6088x to 4.1678x |
+| `cislunar` | 2,044 to 3,783 | -52.1% | 1 | 4.9030x to 4.3260x |
+| `geo` | 2,087 to 3,936 | -61.7% | 168 | 6.9701x to 6.1265x |
+| `gto` | 2,288 to 3,972 | -51.0% | 6 | 9.4187x to 8.1400x |
+| `leo` | 2,286 to 3,972 | -47.5% | 60 | 17.5147x to 15.5312x |
+| `earth_surface` | 2,310 to 3,974 | -44.8% | 0 | 5887x to 5448x |
+
+- **At the two surfaces the landing is what makes a body worse.** With
+  `mars_landed_fraction = 0` the best case at `mars_surface` is 1.4885x. All of this is on
+  the published prices. On spacevalue 0.12.0's, which this release goes with,
+  `mars_surface` goes from 3.6039x to 7.8603x and `lunar_surface` from 4.2081x to 5.2185x,
+  and `mars_orbit` is the best place to sell.
+- **Everywhere else, every body that got worse had flown the stage that was too small.**
+  On the fuel it carried, each would have burned for longer than its 3 years. So had
+  every one at the surfaces before the landing was put right.
+- 11% to 26% of the bodies fly a reactor, and none of the leaders.
+- With `apply_wacc_compounding` on, the leaders want 3 to 4 years of burning, not 5.87,
+  and cost about twice as much over revenue.
+
+- **No ship on a rocket engine is held back by the landing stage.** One could land on the
+  engine it cruises on. Allowed to at the Moon, at 749 asteroids, the closest still cost 27%
+  more.
+
+**With everything off** every row is calc 1.51.0's to the bit: `verify.py`'s four cells.
 
 **An older limit stays:** a load that swings is repaired four times at most. In 1,920
 checks at a fixed rig, four had a smaller load that did better: two by 0.6% and 1.9%, and
@@ -97,8 +158,15 @@ stage before this release, because with this one a last repair almost never deci
 mission. spacesheet's worksheet derives the best mission at each destination to the bit.
 
 **Config fields added:** `search_rig_size`, `rig_size_min_kg`, `rig_size_max_kg`,
-`rig_size_narrowing_rounds`. **Output column added:** `mining_rig_kg`, the rig the mission
-flies. The engine is es_core 1.1.0.
+`rig_size_narrowing_rounds`, `search_burn_time`, `burn_time_min_yr`, `burn_time_max_yr`,
+`search_load`, `load_search_rounds`, `surplus_price_curve`, `allow_development_hardware`,
+`reactor_fixed_kg`, `reactor_kg_per_kw`, `reactor_usd_per_w`, `vehicle_access`, `land_on_rockets`, `mars_landed_fraction`,
+`mars_entry_system_usd_per_kg`.
+**Output columns added:** `mining_rig_kg`, the rig the mission flies; `ep_burn_limit_yr`,
+the burn time its stage is sized for; `load_limit_kg` and `load_limit_ratio`, the smaller
+load the search settled on, blank where there is none; `landing_stage_kg`, inside
+`m_dry_return_kg`. `power_source` can say `fission`.
+The engine is es_core 1.1.0.
 
 ## 0.6.0 - 2026-12-26
 

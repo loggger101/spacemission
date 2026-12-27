@@ -342,7 +342,9 @@ launch mass and fuel both ways, in proportion to what it sets down.
 `landing_stage_kg` is the stage's mass, inside `m_dry_return_kg`. Three things it does
 not see: its fuel is not held to the fairing's volume, the sealed hold for water and a
 reactor's fixed mass land without fuel of their own, and no lander comes up from a base
-to fetch the cargo, which might be cheaper on the Moon.
+to fetch the cargo, which might be cheaper on the Moon. A ship that cruises on a rocket
+engine could land on that one and need no stage. It is given one all the same, because on
+2026-12-27, at 749 asteroids, none came within 27% of the best ship with an ion engine.
 
 ### So are the burn time, the power supply and the load
 

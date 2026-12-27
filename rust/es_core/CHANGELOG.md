@@ -25,6 +25,10 @@ For spacemission 0.7.0.
   read the least stage that follows from it (`prefilter::flown_stage_floor`). Without
   the switch nothing differs.
 - `Prefilter` takes `separate_ep_units` and `carry_ep_home` with the settings it had.
+- A `surplus_price_fraction` below zero is minus a demand elasticity: the price then goes
+  on falling past a ceiling (`cargo::surplus_ceilings`). Above zero nothing differs.
+- `mission_cost_prologue` takes `landing` and `m_payload`: a landing stage inside the return
+  vehicle's mass, at a price of its own (`cost::landing_discount`). `None` is as before.
 
 ## 1.0.0 - 2026-12-26
 
