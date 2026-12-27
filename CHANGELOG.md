@@ -32,8 +32,8 @@ each asteroid gets the mining rig that makes its best mission.
   - a load held down by the rock, the rig, the hold or the market got a stage up to 13%
     too small, because the stage's own mass was left out of what it pushes;
   - the sizing loop slowed down when it swung and never sped up again, so it could stop
-    before it had settled. Where the extra passes were not
-    enough it now doubles its step and goes on, to 156 passes at most.
+    before it had settled. Where the extra passes were not enough it now doubles its
+    step and goes on, to 156 passes at most.
 - **A mission whose stage would burn more than 1% past `ep_target_thrust_yr` is refused.**
 - **`search_rig_size`** (True; False flies `mining_hardware_kg` for all, as calc 1.51.0).
   The 2,000 kg rig first, then 4,000, 1,000, 8,000, 500 and 16,000, then
@@ -42,7 +42,7 @@ each asteroid gets the mining rig that makes its best mission.
   how many rigs a ship carries. No body gets worse.
 - **The pre-filter and the combo bound know the lightest stage a mission can carry**, so
   neither has to give up on electric missions. Without that the run took 16 to 36 times as
-  long as 0.6.0; with it, 2.9 to 4.7.
+  long as 0.6.0; with it, 3.2 to 4.7.
 
 **Measured** on `data-2026-12-03b` and `prices-2026-12-02c` in Rust, 20,000 asteroids a
 destination, cost over revenue against calc 1.51.0. The last two columns are the best 300
@@ -67,11 +67,12 @@ of the last full run:
   every one of them closes again.
 - **`ep_target_thrust_yr` (3 years) is a judgement, and it decides a lot**, as it did
   before this release. The best 300 at each destination all do better at 4 and 5 years: by
-  a median 4% to 13% at 4. Their best cases stop gaining at 5 to 8. Waiting costs little
-  here, because no cost of capital is charged. It is not moved.
+  a median 4% to 13% at 4. Their best cases stop gaining at 5 to 8, but for
+  `mars_surface`'s, which still gains at 10. Waiting costs little here, because no cost
+  of capital is charged. It is not moved.
 - **Small rigs suit ordinary bodies, and the smallest is a judgement.** 28% to 51% of the
-  sampled bodies end at `rig_size_min_kg`, 500 kg. None of the best 300 does at any
-  destination, and none anywhere ends at 16,000. With 1,000 kg as the smallest,
+  sampled bodies end at `rig_size_min_kg`, 500 kg. One of the 2,400 leaders does.
+  Ten end at 16,000, all at `earth_surface`. With 1,000 kg as the smallest,
   `mars_surface`'s best case is 1.5190x and the other seven are the same.
 - No mission is viable.
 - **Time:** 3.2 to 4.7 times the processor time of 0.6.0 on the same 20,000 (the stage
@@ -84,7 +85,16 @@ of the last full run:
 checks at a fixed rig, four had a smaller load that did better: two by 0.6% and 1.9%, and
 one body by 32% at two destinations.
 
-CHECKED
+**Checked:** `verify.py check`: every pruner on and off and serial against parallel the
+same, no body worse with the rig searched than at one size.
+`checks/bound_destinations.py` holds at all eight destinations (at `earth_surface` no
+sale it sampled was capped, as in 0.5.0). Rust and Python agree, and skipping agrees with
+not skipping, on samples at all eight. The Rust gate's steps pass, four of them after a
+repair to the step itself, none to the engine: the pre-filter's planted fault did not reach
+the new stage's floor; no step searched rig sizes, so the planted starting key could not
+show, and two steps now do; and the two faults planted in the last repair are flown on the
+stage before this release, because with this one a last repair almost never decides a
+mission. spacesheet's worksheet derives the best mission at each destination to the bit.
 
 **Config fields added:** `search_rig_size`, `rig_size_min_kg`, `rig_size_max_kg`,
 `rig_size_narrowing_rounds`. **Output column added:** `mining_rig_kg`, the rig the mission
@@ -360,7 +370,6 @@ not `prices-2026-12-02b`'s: a row says by its stamp which of the two it read.
 **A new install reads its tables the way the recorded numbers were measured.**
 calc stays `1.50.0`: the package's Python is 0.1.0's but for two comments and
 the version, and the Rust is 0.1.0's, so no number, column or default moves.
-
 
 - `stage4.py` refuses an economicspace checkout's live folder in whatever case
   it is typed; on Windows another case opens the same folder. The package's
