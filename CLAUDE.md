@@ -13,6 +13,7 @@ else.
 | [`MODEL.md`](MODEL.md) | what the model does, charges for, declines and cannot capture |
 | [`CITATIONS.md`](CITATIONS.md) | the works behind the model's own constants and comments |
 | [`CHANGELOG.md`](CHANGELOG.md) | releases of this package |
+| [`rust/es_core/CHANGELOG.md`](rust/es_core/CHANGELOG.md) | releases of the Rust engine |
 | [`rust/es_core/README.md`](rust/es_core/README.md) | what the Rust ports, what it measured, and its gate |
 | economicspace's [`versions.md`](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md) | every calc release up to 1.50.0, every superseded number and every full run's figures |
 | economicspace's [`LESSONS.md`](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/LESSONS.md) | how most of these rules were learned (frozen 2026-10-17) |
@@ -76,7 +77,7 @@ CLAUDE.md means the files here.
 
 ## Releases and stamps
 
-Current: calc `1.51.0`, spacemission `0.5.0` (checked by `check_docs.py`).
+Current: calc `1.51.0`, spacemission `0.6.0`, es_core `1.0.0` (checked by `check_docs.py`).
 
 - **Changing any number a run produces means bumping `pipeline_version`.**
   Bumping it does not mean a number moved. Comments, docstrings and console
@@ -85,15 +86,24 @@ Current: calc `1.51.0`, spacemission `0.5.0` (checked by `check_docs.py`).
   has a `CHANGELOG.md` entry; the entry carries the measurement that argues the
   release, the config fields and output columns it adds, and the stamp. That
   schema half is what says whether an archived CSV can answer a question.
-- **A release is three steps**: merge here, push the tag, repin in economicspace
-  (its check 7 holds the places together). The tag makes `rust.yml` build
-  es_core for each system, test those files and publish them as the GitHub
-  release: repin once they are there, because economicspace names each file and
-  its checksum. A failed run publishes nothing; fix it and release the next
-  number, never move a tag. economicspace releases a master version of its own
-  for the repin.
-- **es_core's version is the package's** (`Cargo.toml`, `Cargo.lock`), and one of
-  another version or commit is not used (`_runtime.another_build`).
+- **A release is three steps**: merge here, push the tag `vX.Y.Z`, repin in
+  economicspace, which releases a master version of its own for it. Nothing is
+  built. `release.yml` makes the GitHub release once `tests.yml` and `rust.yml`
+  have passed on that commit and the engine it names is published.
+- **A change to the Rust is a release of the engine too, and it goes first.** In
+  the same pull request: raise `version` in `rust/es_core/Cargo.toml`, run
+  `py rust/es_core/source_id.py --write`, and write its
+  [CHANGELOG](rust/es_core/CHANGELOG.md) entry and README's file names. Once
+  merged, push the tag `engine-X.Y.Z`: `rust.yml` builds it for each system, tests
+  those files and publishes them. When they are there, push `vX.Y.Z`; the repin
+  then also names the new files and their checksums.
+- A failed run publishes nothing: fix it and release the next number. Never move a
+  tag.
+- **What says which Rust a build is from is its fingerprint** (`es_core.SOURCE`,
+  held to `ES_CORE_SOURCE` by `_runtime.another_build`), never its version or its
+  commit: a build by hand has whatever version the file said, and most commits
+  leave the Rust alone. A comment edited there counts, so it waits for the next
+  real change.
 - Measured runtimes are economicspace's (`run_times.py`, held to the log of the
   run that took them by its check 9). Nothing here prints one.
 
@@ -325,8 +335,9 @@ What counts as evidence:
 from the equations and holds it to the row this model wrote. **Before merging a
 model change**, run its `py verification_sheet.py --check` against an
 economicspace checkout with this branch installed, on a row the branch wrote.
-That checkout fetches the engine of the release it pins by itself: empty its
-`requirements-rust.txt` first, or the branch is run with the last release's.
+That checkout installs the engine it pins by itself: empty its
+`requirements-rust.txt` first, or a branch that changed the Rust loses its own
+build to the published one.
 If an equation changed, its change is ready first and merges just after; a
 clean run that exits 3 means only that its `DERIVES_CALC` is to be raised. The
 names it reads are in `tests/test_consumer_contract.py`: rename or drop one

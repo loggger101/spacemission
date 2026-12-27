@@ -9584,7 +9584,7 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
 
     writing.report_choices(df, config, _market_mode(config))
 
-    write_result_manifest(out_path, df, read)
+    write_result_manifest(out_path, df, read, _ES_CORE)
 
     n_viable = int(df["viable"].sum())
     elapsed  = (datetime.now() - t0).total_seconds()

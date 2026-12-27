@@ -127,3 +127,8 @@ def test_the_progress_line_is_the_one_the_dashboard_reads():
 
 def test_the_package_version_is_a_tag():
     assert re.fullmatch(r"\d+\.\d+\.\d+", spacemission.__version__)
+
+
+def test_the_engine_version_is_a_tag():
+    """economicspace's `verify_docs.py` holds its `requirements-rust.txt` to it."""
+    assert re.fullmatch(r"\d+\.\d+\.\d+", spacemission.ES_CORE_VERSION)

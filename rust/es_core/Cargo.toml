@@ -1,7 +1,8 @@
 [package]
 name = "es_core"
-# spacemission's own version: each release has its own es_core.
-version = "0.5.0"
+# Its own, not spacemission's: it is released under a tag `engine-X.Y.Z`, and only when
+# something here or in src/ changed.  Then raise it, and run  python source_id.py --write
+version = "1.0.0"
 edition = "2021"
 description = "spacemission's search, sizing, pricing and knapsack in Rust, bit-identical to the Python"
 license = "MIT"

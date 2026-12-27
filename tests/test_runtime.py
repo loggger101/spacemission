@@ -66,78 +66,49 @@ def test_the_model_needs_no_other_package_of_the_family():
     assert said.strip().endswith("[]"), said
 
 
-def _installed(runtime, monkeypatch, **commits):
-    """pip's records say each package was installed from this (tag, commit)."""
-    monkeypatch.setattr(runtime, "_checkout", lambda: None)
-    monkeypatch.setattr(runtime, "_pip_record", lambda name: (
-        {"vcs_info": dict(zip(("requested_revision", "commit_id"), commits[name]))}
-        if name in commits else {}))
+def _crate(**changed):
+    """An es_core as the model wants it, but for what is `changed`; None leaves it out."""
+    says = {"planted_defect": lambda: False, "built_from": lambda: "a" * 40,
+            "__version__": spacemission.ES_CORE_VERSION,
+            "SOURCE": spacemission.ES_CORE_SOURCE, **changed}
+    return types.SimpleNamespace(**{name: is_ for name, is_ in says.items() if is_ is not None})
 
 
-def _crate(commit=None, version=None):
-    """An es_core that says it is this release, built from this commit."""
-    return types.SimpleNamespace(planted_defect=lambda: False, built_from=lambda: commit,
-                                 __version__=version or spacemission.__version__)
+@pytest.mark.parametrize("at", [None, HERE], ids=["installed", "checkout"])
+@pytest.mark.parametrize("commit", ["a" * 40, "b" * 40, None])
+def test_a_build_of_this_rust_is_used_whatever_commit_it_is_from(
+        runtime, monkeypatch, at, commit):
+    """One engine serves every release of the model that did not change the Rust."""
+    monkeypatch.setattr(runtime, "_checkout", lambda: at)
+    assert runtime.another_build(_crate(built_from=lambda: commit)) is None
 
 
-@pytest.mark.parametrize("engine, crate, named", [
-    (("v0.2.0", "b" * 40), ("v0.1.0", "a" * 40), ["v0.1.0", "v0.2.0"]),
-    (("v0.1.0", "a" * 40), ("main", "b" * 40), ["main", "v0.1.0"]),
-    (("v0.1.0", "b" * 40), ("v0.1.0", "a" * 40), ["aaaaaaa", "bbbbbbb"]),
-    (("v0.2.0", "a" * 40), ("v0.1.0", "a" * 40), None),
-])
-def test_a_crate_from_another_commit_is_named(runtime, monkeypatch, engine, crate, named):
-    """Both built from git: pip wrote down which commit."""
-    _installed(runtime, monkeypatch, spacemission=engine, es_core=crate)
-    said = runtime.another_build(_crate())
-    assert (said is None) if named is None else all(tag in said for tag in named)
-
-
-def test_a_downloaded_crate_says_its_own_commit(runtime, monkeypatch):
-    """pip records a file's address and not what it was built from, so a
-    release's file carries its commit itself."""
-    _installed(runtime, monkeypatch, spacemission=("main", "b" * 40))
-    assert runtime.another_build(_crate("b" * 40)) is None
-    said = runtime.another_build(_crate("a" * 40))
-    assert "aaaaaaa" in said and "bbbbbbb" in said and "v" + spacemission.__version__ in said
-
-
-def test_a_crate_of_another_release_is_named_wherever_it_came_from(runtime, monkeypatch):
-    """A wheel built by hand has no commit; its release is still written in it."""
-    for checkout in (None, HERE):
-        _installed(runtime, monkeypatch)
-        monkeypatch.setattr(runtime, "_checkout", lambda at=checkout: at)
-        assert runtime.another_build(_crate(version="0.0.7")) == (
-            "the installed es_core is 0.0.7 and spacemission is " + spacemission.__version__)
-        old = _crate()
-        del old.__version__, old.built_from         # 0.1.2 and before had neither
-        assert "from before 0.2.0" in runtime.another_build(old)
-
-
-def test_a_crate_nobody_can_compare_is_left_alone(runtime, monkeypatch):
-    """A wheel built here, and a model run from its checkout."""
-    _installed(runtime, monkeypatch, spacemission=("v0.2.0", "b" * 40))
-    assert runtime.another_build(_crate()) is None
-    _installed(runtime, monkeypatch, es_core=("v0.1.0", "a" * 40))
-    assert runtime.another_build(_crate()) is None
-    _installed(runtime, monkeypatch, spacemission=("v0.2.0", "b" * 40),
-               es_core=("v0.1.0", "a" * 40))
-    monkeypatch.setattr(runtime, "_checkout", lambda: HERE)
-    assert runtime.another_build(_crate("c" * 40)) is None
+@pytest.mark.parametrize("changed, named", [
+    ({"SOURCE": "0123456789abcdef"}, "0123456789abcdef"),   # its version is right
+    ({"SOURCE": "0123456789abcdef", "__version__": "1.0.7"}, "1.0.7"),
+    ({"SOURCE": None, "__version__": "0.5.0"}, "0.5.0"),    # the last with no fingerprint
+    ({"SOURCE": None, "__version__": None, "built_from": None}, "before 0.2.0")])
+@pytest.mark.parametrize("at", [None, HERE], ids=["installed", "checkout"])
+def test_a_build_of_other_rust_is_named_with_the_one_wanted(
+        runtime, monkeypatch, at, changed, named):
+    monkeypatch.setattr(runtime, "_checkout", lambda: at)
+    said = runtime.another_build(_crate(**changed))
+    assert named in said and spacemission.ES_CORE_VERSION in said
+    assert spacemission.ES_CORE_SOURCE in said
+    # Only somebody with the checkout can have changed the Rust.
+    assert ("source_id.py --write" in said) == (at is not None)
 
 
 def test_a_stale_es_core_is_not_used(runtime, monkeypatch):
-    """Its interface can still match: only its commit says it is another model's."""
+    """Its interface can still match: only its source says it is another model's."""
     import spacemission.calc as calc
-    _installed(runtime, monkeypatch, spacemission=("v0.2.0", "b" * 40),
-               es_core=("v0.1.0", "a" * 40))
-    monkeypatch.setitem(sys.modules, "es_core", _crate())
+    monkeypatch.setitem(sys.modules, "es_core", _crate(SOURCE="0123456789abcdef"))
     monkeypatch.setenv("ECONOMICSPACE_RUST", "auto")
     crate, status = calc._load_rust()
     assert crate is None
-    assert "v0.1.0" in status and "v0.2.0" in status and "--force-reinstall" in status
+    assert "0123456789abcdef" in status and "--force-reinstall" in status
     monkeypatch.setenv("ECONOMICSPACE_RUST", "1")
-    with pytest.raises(RuntimeError, match="v0.1.0.*v0.2.0"):
+    with pytest.raises(RuntimeError, match="0123456789abcdef"):
         calc._load_rust()
 
 

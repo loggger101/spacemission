@@ -24,7 +24,7 @@ charge for and what it cannot capture is in [MODEL.md](MODEL.md).
 - [Reading `profitability_catalog.csv`](#reading-profitability_catalogcsv)
 - [The Rust engine](#the-rust-engine)
 - [Verifying a change](#verifying-a-change)
-- [Two version numbers](#two-version-numbers)
+- [Three version numbers](#three-version-numbers)
 - [Layout](#layout)
 - [Where it came from](#where-it-came-from)
 - [Citations and licence](#citations-and-licence)
@@ -32,7 +32,7 @@ charge for and what it cannot capture is in [MODEL.md](MODEL.md).
 ## Installing it
 
 ```bash
-pip install git+https://github.com/loggger101/spacemission@v0.5.0
+pip install git+https://github.com/loggger101/spacemission@v0.6.0
 ```
 
 It needs Python 3.12 or later, numpy and pandas below 3.1, and nothing else.
@@ -234,22 +234,26 @@ the same bits and is many times faster (economicspace's README has the measured
 wall clocks). Rust is used wherever it is installed; without it the Python runs
 and says so.
 
-Every release carries it ready-made, one file for each kind of computer, for
+It has releases of its own, ready-made, one file for each kind of computer, for
 Python 3.12 and later. Nothing has to be compiled:
 
 | computer | file |
 |---|---|
-| Windows, Intel or AMD | `es_core-0.5.0-cp312-abi3-win_amd64.whl` |
-| Linux, Intel or AMD | `es_core-0.5.0-cp312-abi3-manylinux_2_28_x86_64.whl` |
-| Linux, ARM | `es_core-0.5.0-cp312-abi3-manylinux_2_28_aarch64.whl` |
+| Windows, Intel or AMD | `es_core-1.0.0-cp312-abi3-win_amd64.whl` |
+| Linux, Intel or AMD | `es_core-1.0.0-cp312-abi3-manylinux_2_28_x86_64.whl` |
+| Linux, ARM | `es_core-1.0.0-cp312-abi3-manylinux_2_28_aarch64.whl` |
 
 ```bash
-pip install https://github.com/loggger101/spacemission/releases/download/v0.5.0/es_core-0.5.0-cp312-abi3-win_amd64.whl
+pip install https://github.com/loggger101/spacemission/releases/download/engine-1.0.0/es_core-1.0.0-cp312-abi3-win_amd64.whl
 ```
 
 `SHA256SUMS`, beside them, has each file's checksum; pip checks it if the
-address ends in `#sha256=` and that number. The file has to be the same release
-as the model: another one is not used, and the run says why.
+address ends in `#sha256=` and that number.
+
+Most releases of the model leave the Rust alone, so one engine serves several of
+them. `spacemission.ES_CORE_VERSION` is the one this model uses. Every build also
+has a fingerprint of the Rust it was made from, and one made from any other is not
+used, whatever its version says: the run says why, and the Python runs.
 
 On another kind of computer, or after changing the Rust, build it from a
 checkout. That needs a Rust toolchain (rustup, and on Windows the MSVC Build
@@ -259,6 +263,9 @@ Tools):
 pip install maturin==1.9.6
 pip install -r requirements-rust.txt
 ```
+
+After changing the Rust, also run `python rust/es_core/source_id.py --write`. It
+puts the new fingerprint where the model reads it.
 
 `ECONOMICSPACE_RUST=0` forces the Python and `=1` refuses to start without the
 Rust; the names of the environment variables stayed when the code moved.
@@ -340,7 +347,7 @@ the tables from economicspace's Stages 1 to 3. **It says
 nothing about whether a number moved**: the baselines are not in the
 repository, so that stays a check you run before committing.
 
-## Two version numbers
+## Three version numbers
 
 - `spacemission.__version__` counts releases of this package, and is what an
   application pins. [CHANGELOG.md](CHANGELOG.md) has them.
@@ -349,9 +356,12 @@ repository, so that stays a check you run before committing.
   produces. It carried on from economicspace's, whose
   [versions.md](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#module-changelogs)
   has every release up to the move, and the measurements behind them.
+- `spacemission.ES_CORE_VERSION` is the Rust engine's, and moves only when the
+  Rust does. [Its own CHANGELOG](rust/es_core/CHANGELOG.md) has its releases.
 
 A run also writes `profitability_catalog.manifest.json` beside its result: the
-commit of the engine and of the application that ran it, which tables it read
+commit of the engine and of the application that ran it, the version and
+fingerprint of the Rust that ran (null when the Python did), which tables it read
 (each one's stamp and size, its sha256 except for the bodies', and its release
 where a manifest beside it says so), and every warning the run printed, each
 with a `code` to test for.

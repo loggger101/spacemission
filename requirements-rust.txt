@@ -3,10 +3,10 @@
 # forces the Python path and =1 refuses to start without Rust.
 #
 # THIS BUILDS IT, so it needs a Rust toolchain (rustup stable, and on Windows
-# the MSVC Build Tools) and maturin.  A release has it already built for Windows
-# and Linux: README, "The Rust engine".
-# After pulling a calc.py change, reinstall with --force-reinstall: a build
-# whose sizing-loop state no longer matches calc.py is not used.
+# the MSVC Build Tools) and maturin.  It is released already built for Windows and
+# Linux: README, "The Rust engine".
+# After pulling a change to the Rust, reinstall with --force-reinstall: a build
+# of any other Rust is not used.
 #
 #   pip install maturin==1.9.6
 #   CARGO_TARGET_DIR=$HOME/.cargo-target/es_core pip install -r requirements-rust.txt

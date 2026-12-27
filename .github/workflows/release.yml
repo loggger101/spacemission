@@ -1,0 +1,62 @@
+# A PUSHED TAG `v*` IS A RELEASE OF THE MODEL.  It carries no file: pip installs
+# the package from the tag, and the Rust engine it uses is a release of its own
+# (rust.yml, the tags `engine-*`), which has to be there first.  So nothing is
+# built or measured here.  What rust.yml and tests.yml said of this very commit is
+# waited for, and a release is never overwritten: a mistake is the next version.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90      # the two it waits for may have only just begun
+    permissions:
+      contents: write
+      actions: read
+      checks: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag is the version
+        run: grep -qx "__version__ = \"${TAG#v}\"" spacemission/__init__.py
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+
+      # The names README gives and economicspace asks for, no more and no fewer,
+      # held to the checksums they were published with, and of this Rust.
+      - name: The engine it names is published
+        run: |
+          ENGINE="engine-$(python -c 'import spacemission; print(spacemission.ES_CORE_VERSION)')"
+          code=0; bash rust/es_core/published.sh "$ENGINE" dist || code=$?
+          if [ "$code" -eq 3 ]; then echo "::error::release $ENGINE first (CLAUDE.md, Versions), then run this job again"; fi
+          [ "$code" -eq 0 ]
+          grep -oE '`es_core-[^`]+\.whl`' README.md | tr -d '`' | sort > want.txt
+          (cd dist && ls es_core-*.whl) | sort > got.txt
+          diff want.txt got.txt
+          [ "$(wc -l < got.txt)" -eq 3 ]
+          python -m pip install --no-deps dist/es_core-*-manylinux_2_28_x86_64.whl
+          python rust/es_core/source_id.py --installed
+
+      - name: The checks passed on this commit
+        run: |
+          for name in tests rust; do
+            id=$(gh run list --workflow "$name.yml" --commit "$GITHUB_SHA" -L 1 --json databaseId -q '.[0].databaseId')
+            [ -n "$id" ] || { echo "::error::$name.yml has not run on $GITHUB_SHA"; exit 1; }
+            gh run watch "$id" --exit-status --interval 30 > /dev/null || { echo "::error::$name.yml did not pass on $GITHUB_SHA"; exit 1; }
+            echo "$name.yml passed: run $id"
+          done
+
+      - name: Publish
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "release $TAG exists; a release is never overwritten" >&2; exit 1
+          fi
+          awk -v v="${TAG#v}" '/^## /{on = ($2 == v); next} on' CHANGELOG.md > notes.md
+          [ -s notes.md ]
+          gh release create "$TAG" --verify-tag --title "spacemission ${TAG#v}" --notes-file notes.md

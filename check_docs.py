@@ -15,7 +15,7 @@ read), and `CHECKS` at the end is the list.
     ascii          every printed string is ASCII (a redirected Windows console)
     pairs          CLAUDE.md quotes no measurement README or MODEL.md quotes
     help           every setting has the comment economicspace's dashboard shows
-    stamps         the two versions, everywhere they are written
+    stamps         the three versions, everywhere they are written
     pins           samebytes at one tag, and nothing es_core links that can move
     counts         MODEL.md's counts of propellants and vehicles
     scope          which checks `verify.py` runs, wherever that is written
@@ -44,13 +44,13 @@ TRAJECTORY = "spacemission/trajectory.py"
 MODEL = [CALC, SETTINGS, TRAJECTORY, "spacemission/loading.py", "spacemission/checking.py",
          "spacemission/writing.py", "spacemission/dials.py", "spacemission/cargo.py"]
 CURRENT = ["README.md", "MODEL.md", "CLAUDE.md", "CITATIONS.md", "CHANGELOG.md"]
-RUST_DOCS = ["rust/es_core/README.md", "rust/es_core/HANDOFF.md",
+RUST_DOCS = ["rust/es_core/README.md", "rust/es_core/CHANGELOG.md", "rust/es_core/HANDOFF.md",
              "rust/es_core/RATIO_SEARCH.md", "rust/es_core/COMBO_LOOP.md"]
 SCRIPTS = ["stage4.py", "verify.py", "check_docs.py", "tree_check.py", "platform_check.py",
            "spacemission/__init__.py", "spacemission/_runtime.py",
            "checks/bound_destinations.py", "checks/cargo_codec.py", "checks/cargo_golden.py",
            "checks/catalog_cache_check.py", "checks/composition_range.py",
-           "checks/install_prices.py"]
+           "checks/install_prices.py", "rust/es_core/source_id.py"]
 PIN_FILES = ["pyproject.toml", "requirements-rust.txt", "requirements-verify.txt",
              "rust/es_core/Cargo.toml", "rust/es_core/Cargo.lock"]
 FILES = CURRENT + RUST_DOCS + SCRIPTS + PIN_FILES + MODEL + ["LICENSE"]
@@ -127,37 +127,48 @@ def _said(root, name, pattern, want, what, bad):
     return len(found)
 
 
+def _newest(root, name, version, bad):
+    """A changelog's newest release is `version`."""
+    newest = re.findall(r"^## ([\d.]+) - \d{4}-\d\d-\d\d$", _text(root, name), re.M)
+    if newest[:1] != [version]:
+        bad.append("%s's newest release is %s, and the version is %s"
+                   % (name, newest[0] if newest else "nothing this check reads", version))
+
+
 def stamps(root):
-    """The model's stamp and the package's version, wherever they are typed."""
+    """The model's stamp, the package's version and the engine's, wherever they are typed.
+
+    `ES_CORE_SOURCE`, which goes with the last, is held to the Rust itself by
+    tests/test_es_core_source.py.
+    """
     bad = _here(root, SETTINGS, "spacemission/__init__.py", "README.md", "CLAUDE.md",
                 "CHANGELOG.md", "pyproject.toml", "rust/es_core/Cargo.toml",
-                "rust/es_core/Cargo.lock")
-    stamp = re.findall(r'^    pipeline_version: str = "([\d.]+)"$', _text(root, SETTINGS), re.M)
-    package = re.findall(r'^__version__ = "([\d.]+)"$',
-                         _text(root, "spacemission/__init__.py"), re.M)
-    if len(stamp) != 1 or len(package) != 1:
-        return bad + ["no single pipeline_version and __version__ to read"], 1
-    stamp, package = stamp[0], package[0]
+                "rust/es_core/Cargo.lock", "rust/es_core/CHANGELOG.md")
+    init = _text(root, "spacemission/__init__.py")
+    found = [re.findall(r'^    pipeline_version: str = "([\d.]+)"$', _text(root, SETTINGS), re.M),
+             re.findall(r'^__version__ = "([\d.]+)"$', init, re.M),
+             re.findall(r'^ES_CORE_VERSION = "([\d.]+)"$', init, re.M)]
+    if [len(one) for one in found] != [1, 1, 1]:
+        return bad + ["no single pipeline_version, __version__ and ES_CORE_VERSION to read"], 1
+    stamp, package, engine = (one[0] for one in found)
     n = _said(root, "README.md", r"pipeline_version`, now `([\d.]+)`", stamp, "calc", bad)
     n += _said(root, "CLAUDE.md", r"^Current: calc `([\d.]+)`", stamp, "calc", bad)
     n += _said(root, "CLAUDE.md", r"^Current: calc `[\d.]+`, spacemission `([\d.]+)`",
                package, "spacemission", bad)
     n += _said(root, "README.md", r"loggger101/spacemission@v([\d.]+)", package,
                "spacemission", bad)
-    # es_core refuses to run beside another version, so its own is this one.
-    n += _said(root, "rust/es_core/Cargo.toml", r'^version = "([^"]+)"$', package,
+    n += _said(root, "CLAUDE.md", r"^Current: .*, es_core `([\d.]+)`", engine, "es_core", bad)
+    n += _said(root, "rust/es_core/Cargo.toml", r'^version = "([^"]+)"$', engine,
                "es_core", bad)
     n += _said(root, "rust/es_core/Cargo.lock", r'^name = "es_core"\nversion = "([^"]+)"$',
-               package, "es_core", bad)
-    n += _said(root, "README.md", r"/releases/download/v([\d.]+)/", package,
-               "the release es_core is taken from", bad)
-    n += _said(root, "README.md", r"\bes_core-([\d.]+)-cp312-abi3-", package, "es_core", bad)
-    newest = re.findall(r"^## ([\d.]+) - \d{4}-\d\d-\d\d$", _text(root, "CHANGELOG.md"), re.M)
-    if newest[:1] != [package]:
-        bad.append("CHANGELOG.md's newest release is %s, and the package is %s"
-                   % (newest[0] if newest else "nothing this check reads", package))
+               engine, "es_core", bad)
+    n += _said(root, "README.md", r"/spacemission/releases/download/([^/]+)/",
+               "engine-" + engine, "the release es_core is taken from", bad)
+    n += _said(root, "README.md", r"\bes_core-([\d.]+)-cp312-abi3-", engine, "es_core", bad)
+    _newest(root, "CHANGELOG.md", package, bad)
+    _newest(root, "rust/es_core/CHANGELOG.md", engine, bad)
     once, _ = source.version_written_once(root, "spacemission")
-    return bad + once, n + 2
+    return bad + once, n + 3
 
 
 def pins(root):
