@@ -204,7 +204,8 @@ Traps in that table:
   at one rig (`_search_rigs`); the concentration ratio is searched and the search
   always includes **not concentrating** (`beneficiate=False`, which is not
   ratio 1.0).
-- **Never-worse**: beneficiated <= raw and searched <= N = 1, row by row, max
+- **Never-worse**: beneficiated <= raw and searched <= N = 1 at one rig, and a
+  searched rig <= the one size, row by row, max
   exactly 1.0 where it declines. A widened search making the reported answer
   worse means it optimises something other than what it reports
   (`verify.py` check 5). `selection_key` is lexicographic: profit if any

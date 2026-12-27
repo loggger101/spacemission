@@ -339,7 +339,8 @@ the checks in `verify.py`: join the raw and beneficiated catalogs on
 row. On the full catalog it holds at every destination in both full
 campaigns (2026-09, and 2026-11/12 at calc 1.48.0) **with zero exceptions**, and the worst case is exactly 1.000000, which is beneficiation
 declining and falling back on the baseline. **That is the signature to expect:
-never worse, and equal wherever it declines.** A maximum above 1.0 means the
+never worse, and equal wherever it declines.** (The promise is at one rig: since
+calc v1.52.0 each side can end on another size.) A maximum above 1.0 means the
 search is optimising something other than what gets reported.
 
 Costs charged, all of which the search trades against:

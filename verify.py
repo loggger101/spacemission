@@ -9,7 +9,8 @@ once instead of rebuilt from memory each time:
     2. prune on/off    the pre-filter agrees with the unpruned search
     3. serial/parallel a worker sees what its parent sees
     4. mass ledger     hardware_total_kg == rig + plant + ep, exactly
-    5. never-worse     beneficiated <= raw, and searched <= N = 1
+    5. never-worse     beneficiated <= raw, searched <= N = 1, and a searched
+                       rig <= the one size
     6. stage 2 tables  economicspace's own, in the verify.py there
     7. market ceilings a capacity ceiling may only ever cost you, never pay
     8. bounds          the combo bound holds on every solve and rung, and the
@@ -287,8 +288,8 @@ RESET_FIELDS = (
     "search_ep_layout", "finish_settle_repairs",   # v1.50.0
     # v1.51.0: the two finer searches are A/B'd against the search before them
     "concentration_narrowing_rounds", "refine_every_fleet_size",
-    # v1.52.0: the searched rig is A/B'd against the one size, and check 8 runs
-    # at the two ends of what the search may pick
+    # v1.52.0: the searched rig is A/B'd against the one size.  Checks 1, 2, 3 and
+    # 8 run with the search on, so check 8 audits the bounds at every size it tries
     "search_rig_size", "rig_size_min_kg", "rig_size_max_kg",
     "rig_size_narrowing_rounds", "mining_hardware_kg",
 )
@@ -451,8 +452,11 @@ def shared_line(df, old, sha16: str):
 # THE FIVE CHECKS
 # -----------------------------------------------------------------------------
 def check_mass_ledger(m, frames: Dict[str, Any]) -> bool:
-    """hardware_total_kg == mining_hardware_kg + power_system_kg + ep_system_kg
+    """hardware_total_kg == mining_rig_kg + power_system_kg + ep_system_kg
     + refinery_kg + isru_plant_kg.
+
+    calc v1.52.0 searches the rig's size and writes the one flown; a frame with
+    no `mining_rig_kg` flew the config's.
 
     calc v1.32.0 adds the ISRU plant, on the rig beside the refinery; a frame
     older than that has no `isru_plant_kg` column and contributes nothing.
@@ -463,11 +467,9 @@ def check_mass_ledger(m, frames: Dict[str, Any]) -> bool:
     and not reported -- is exactly the defect this check exists to catch, and
     it fails the identity either way.
 
-    The rig is a CONFIG CONSTANT, not an output column.  The identity as
-    CLAUDE.md states it raises KeyError if run verbatim against the CSV, which
-    is what happened on v1.17.5's first attempt.
+    Until then the rig was a CONFIG CONSTANT and not a column, and the identity
+    run verbatim against the CSV raised KeyError on v1.17.5's first attempt.
     """
-    rig = m.CONFIG.mining_hardware_kg
     ok = True
     for name, df in frames.items():
         if df.empty:
@@ -477,6 +479,8 @@ def check_mass_ledger(m, frames: Dict[str, Any]) -> bool:
             print(f"  {name:13s} NO ROWS -- the cell produced nothing  FAIL")
             ok = False
             continue
+        rig = (df["mining_rig_kg"] if "mining_rig_kg" in df.columns
+               else m.CONFIG.mining_hardware_kg)
         refinery = (df["refinery_kg"] if "refinery_kg" in df.columns
                     else 0.0)
         # calc v1.32.0: the ISRU plant flies with the rig the same way.
@@ -510,7 +514,13 @@ NEVER_WORSE_CAP = 400
 
 
 def check_never_worse(m) -> bool:
-    """Both invariants: beneficiated <= raw, and searched <= N = 1.
+    """The invariants: beneficiated <= raw, searched <= N = 1, and a searched
+    rig <= the one size.
+
+    The first two are promises AT ONE RIG, so their cells fly one: a size that
+    only one side's rounds happened to price can put that side ahead (calc
+    v1.52.0).  The third has no such exception, because the one size is the
+    first the search prices, and it may lose no body either.
 
     "median improvement" is median(1 - searched/unsearched) -- the fractional
     REDUCTION in the ratio.  median(1/r - 1) is a different number for the same
@@ -518,13 +528,17 @@ def check_never_worse(m) -> bool:
     figures use.
     """
     cap = dict(eval_row_cap=NEVER_WORSE_CAP)
-    side = {name: run_cell(m, name, **cap)
+    side = {name: run_cell(m, name, search_rig_size=False, **cap)
             for name in ("raw", "benef", "raw+search", "benef+search")}
+    for name in ("raw+search", "benef+search"):
+        side[name + "+rig"] = run_cell(m, name, search_rig_size=True, **cap)
 
     ok = True
-    pairs = (("benef",        "raw",   "benef <= raw"),
-             ("raw+search",   "raw",   "search <= N=1"),
-             ("benef+search", "benef", "search <= N=1 (benef)"))
+    pairs = (("benef",            "raw",          "benef <= raw"),
+             ("raw+search",       "raw",          "search <= N=1"),
+             ("benef+search",     "benef",        "search <= N=1 (benef)"),
+             ("raw+search+rig",   "raw+search",   "rig <= one size"),
+             ("benef+search+rig", "benef+search", "rig <= one size (benef)"))
     for lo, hi, label in pairs:
         a, b = side[hi], side[lo]
         if a.empty or b.empty:
@@ -539,6 +553,10 @@ def check_never_worse(m) -> bool:
                   f"designation  FAIL")
             ok = False
             continue
+        if lo.endswith("+rig") and len(j) != len(a):
+            print(f"  {label:22s} {len(a) - len(j)} bodies the one size flies "
+                  f"are LOST  FAIL")
+            ok = False
         r = j["r_lo"] / j["r_hi"]
         worse = int((r > 1 + 1e-12).sum())
         ok &= worse == 0
@@ -580,8 +598,11 @@ def check_market_cap(m) -> bool:
     ok = True
 
     for name in ("raw+search", "benef+search"):
-        capped = run_cell(m, name, market_model="capacity_cap", **cap)
-        free   = run_cell(m, name, market_model="unbounded", **cap)
+        # at one rig, as check 5's first two pairs and for their reason
+        capped = run_cell(m, name, market_model="capacity_cap",
+                          search_rig_size=False, **cap)
+        free   = run_cell(m, name, market_model="unbounded",
+                          search_rig_size=False, **cap)
         if capped.empty or free.empty:
             print(f"  {name:14s} SKIPPED -- a cell came back empty  FAIL")
             ok = False
