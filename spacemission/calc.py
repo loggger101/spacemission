@@ -6899,8 +6899,6 @@ def _evaluate_combo_at_ratio(
         "fairing_volume_m3":    fairing_m3,
         "volume_fits":          volume_fits,
         "m_dry_return_kg":      m_dry_return,
-        "landing_stage_kg":     (0.0 if getattr(config, "_landing", None) is None
-                                 else config._landing.kg(m_payload)),
         "m_launch_kg":          m_launch,
         "m_outbound_prop_kg":   m_outbound_prop,
         "m_return_prop_kg":     m_return_prop,
@@ -9888,7 +9886,12 @@ def evaluate_asteroid(
     # unchanged.  None where the body has no density.
     if config.model_spin_limit:
         best["spin_lift_period_h"] = lift_period_h
-    # calc 1.52.0: written only by a search, as the config says it otherwise
+    # calc 1.52.0: written only where the switch is on, the searches' because the
+    # config says it otherwise.
+    if config.land_on_rockets:
+        landing = getattr(config, "_landing", None)
+        best["landing_stage_kg"] = (0.0 if landing is None
+                                    else landing.kg(float(best["max_payload_kg"])))
     if config.search_rig_size:
         best["mining_rig_kg"] = float(config.mining_hardware_kg)
     if config.search_burn_time:
