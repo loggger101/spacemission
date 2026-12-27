@@ -8462,6 +8462,17 @@ VEHICLE_ACCESS: Dict[str, Optional[Tuple[str, ...]]] = {
 }
 
 
+# Engine types whose own mass and price are on no Stage 3 row.
+_UNWEIGHED_ENGINES = ("nuclear_thermal", "solar_thermal")
+
+
+class _Combos(list):
+    """The (vehicle, propellant) pairs of a run, and in `on_reactor` those a mission
+    with a reactor may fly.  A plain list flies the same pairs on either."""
+
+    on_reactor: List[Any]
+
+
 def candidate_combos(
     catalogs: Dict[str, pd.DataFrame],
     config:   CalcConfig,
@@ -8533,8 +8544,16 @@ def candidate_combos(
     #                  ~0.1 mm/s² and fall as 1/r²; sizing one needs a
     #                  thrust-limited trajectory solver this module does not
     #                  have.  Excluded rather than allowed to report infinity.
+    #
+    # calc 1.52.0: `allow_development_hardware` admits the rows in development
+    # whose engine the table weighs and prices.  A nuclear-thermal engine and a
+    # solar-thermal one have neither, so they would fly free.
     if config.operational_propellants_only and "status" in pdf.columns:
-        pdf = pdf[pdf["status"] == "operational"]
+        flown = pdf["status"] == "operational"
+        if config.allow_development_hardware and "type" in pdf.columns:
+            flown |= ((pdf["status"] == "development")
+                      & ~pdf["type"].isin(_UNWEIGHED_ENGINES))
+        pdf = pdf[flown]
     elif "status" in pdf.columns:
         pdf = pdf[pdf["status"] != "retired"]
     if "restartable" in pdf.columns:
@@ -8565,11 +8584,12 @@ def candidate_combos(
     vehicle_rows = [_row_to_dict(v) for _, v in vdf.iterrows()]
     for vehicle in vehicle_rows:
         vehicle[_VEHICLE_CONSTS_KEY] = _vehicle_consts(vehicle)
-    return [
-        (vehicle, propellant)
-        for vehicle in vehicle_rows
-        for propellant in propellant_rows
-    ]
+    # calc 1.52.0: a nuclear-electric row flies a reactor and nothing else.  Until
+    # then it was given a solar array, a flattering one: the array is lighter.
+    out = _Combos((v, p) for v in vehicle_rows for p in propellant_rows
+                  if p.get("type") != "nuclear_electric")
+    out.on_reactor = [(v, p) for v in vehicle_rows for p in propellant_rows]
+    return out
 
 
 # ── The ladder is a function of `trips` and the config  (v1.17.6) ──────────
@@ -9172,102 +9192,243 @@ def _search_combos(asteroid_row, combos, config, dv_resolved, power_modes, ctx,
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# THE RIG'S SIZE AND THE LOAD  (calc 1.52.0)
+# THE RIG, THE BURN TIME, THE POWER SUPPLY AND THE LOAD  (calc 1.52.0)
 # ─────────────────────────────────────────────────────────────────────────────
-# The rig is a config constant everywhere below `evaluate_asteroid`, so another
-# size is the same search under a copy of the config.  What the copies share
-# across a run's bodies is kept per size here: the config, the Rust grid and
-# the run's parsed handle, each of which the module holds one of.
-_RIG_RUN: Dict[str, Any] = {}
+# What the search below holds constant and a mission need not (calc 1.52.0): the
+# rig's size, the time its engine may burn, and what powers it.  Each is a config
+# value or a table row everywhere below `evaluate_asteroid`, so another choice is
+# the same search under a copy.  What the copies share across a run's bodies is
+# kept here: the config, the Rust grid and the run's parsed handle, each of which
+# the module holds one of, and a reactor's own table with what was read off it.
+_SETTINGS_RUN: Dict[str, Any] = {}
+
+
+class _Supply(NamedTuple):
+    """What powers a mission, and the tables and body figures that go with it."""
+    name:   str                 # "solar" (which may add an RTG) or "fission"
+    ops_df: Any
+    combos: Any
+    modes:  List[str]
+    ctx:    Any
+
+
+class _Flown(NamedTuple):
+    """One mission the search kept, with all it was priced under."""
+    key:    Tuple[float, float]
+    best:   Dict[str, Any]
+    won:    Any
+    config: Any
+    supply: _Supply
+
+
+def _rungs(first: float, low: float, high: float, step: int,
+           digits: int) -> Dict[int, float]:
+    """`{rung: value}`: `step` rungs an octave from `first` (rung 0) to the limits.
+
+    Rounded, so a value is the same number on every host and none is reported to a
+    precision the search does not have.
+    """
+    out = {0: first}
+    for way, inside in ((1, lambda v: v <= high), (-1, lambda v: v >= low)):
+        k = way
+        while True:
+            v = round(first * 2.0 ** (k / step), digits)
+            if not inside(v) or not v > 0.0:
+                break
+            out[k] = v
+            k += way
+    return out
 
 
 def _rig_sizes(config: CalcConfig) -> Dict[int, float]:
-    """`{rung: kg}`: the sizes a search may price, `2 ** rounds` rungs an octave
-    from `mining_hardware_kg` (rung 0) out to the two limits.
-
-    Whole kilograms, so a size is the same number on every host and no size is
-    reported to a precision the search does not have.
-    """
+    """The rigs a search may price, in whole kilograms."""
     first = float(config.mining_hardware_kg)
-    step = 2 ** max(0, int(config.rig_size_narrowing_rounds))
-    sizes = {0: first}
-    for way, inside in ((1, lambda m: m <= float(config.rig_size_max_kg)),
-                        (-1, lambda m: m >= float(config.rig_size_min_kg))):
-        k = way
-        while True:
-            m = first * 2.0 ** (k / step)
-            if not inside(m) or m < 1.0:
-                break
-            sizes[k] = float(round(m))
-            k += way
-    return sizes
+    if not (config.search_rig_size and first > 0.0):
+        return {0: first}
+    return _rungs(first, float(config.rig_size_min_kg), float(config.rig_size_max_kg),
+                  2 ** max(0, int(config.rig_size_narrowing_rounds)), 0)
 
 
-def _rig_run(config: CalcConfig) -> Dict[str, Any]:
-    """This run's `_RIG_RUN`, rebuilt whenever a config value changed."""
-    run = _RIG_RUN
+def _burn_times(config: CalcConfig) -> Dict[int, float]:
+    """The burn times a search may price: half an octave apart, and the limits."""
+    first = float(config.ep_target_thrust_yr)
+    if not (config.search_burn_time and config.model_low_thrust_time and first > 0.0):
+        return {0: first}
+    low, high = float(config.burn_time_min_yr), float(config.burn_time_max_yr)
+    out = _rungs(first, low, high, 2, 2)
+    if high > out[max(out)]:
+        out[max(out) + 1] = high
+    if 0.0 < low < out[min(out)]:
+        out[min(out) - 1] = low
+    return out
+
+
+def _settings_run(config: CalcConfig) -> Dict[str, Any]:
+    """This run's `_SETTINGS_RUN`, rebuilt whenever a config value changed."""
+    run = _SETTINGS_RUN
     if run.get("config") != vars(config):
         run.clear()
-        run.update(config=dict(vars(config)), sizes=_rig_sizes(config), at={})
+        run.update(config=dict(vars(config)), rigs=_rig_sizes(config),
+                   times=_burn_times(config), at={}, reactor=None,
+                   read=((None, {}), (None, None), (None, None), (None, None)))
     return run
 
 
-def _search_rigs(search, config, ctx):
-    """The best rig for one body: `[(key, best, won, config, ctx), ...]`, best
-    first, one entry per size that beat every size before it.
+def reactor_w_per_kg(config: CalcConfig) -> float:
+    """Watts a kilogram of reactor, past the part of its mass that does not scale."""
+    return 1000.0 / float(config.reactor_kg_per_kw)
 
-    `search(config, ctx, start_key)` is `_search_combos` for this body.  The
-    configured size goes first and starts from nothing, so it answers exactly
-    what a run without this search answers; every other size starts from the
-    best key so far and can only improve on it.  Then the doublings and
-    halvings inside the limits, nearest first, then `rig_size_narrowing_rounds`
-    rounds that each price the middle (geometric) between the best size and its
-    nearest priced neighbour on either side.
 
-    Not a walk uphill from the first size: some bodies have two good sizes with
-    a worse one between them.
+def reactor_config(config: CalcConfig) -> CalcConfig:
+    """`config` for a mission on a reactor: the fixed part of the reactor's mass
+    flies with the return vehicle, whose price a kilogram is within a tenth of
+    what the reactor's own price makes it."""
+    out = copy.copy(config)
+    out.return_vehicle_dry_kg = config.return_vehicle_dry_kg + float(config.reactor_fixed_kg)
+    return out
+
+
+def reactor_ops(ops_df: pd.DataFrame, config: CalcConfig) -> pd.DataFrame:
+    """The Stage 3 table with the array's three rows made a reactor's: its specific
+    mass, its price a watt, and no night."""
+    out = ops_df.copy()
+    for category, value in (
+            ("Power system specific mass", reactor_w_per_kg(config)),
+            ("Power system (solar + battery)", float(config.reactor_usd_per_w)),
+            ("Eclipse / night-side dark fraction", 0.0)):
+        row = out["category"] == category
+        if not row.any():
+            raise KeyError("Stage 3 has no %r row for a reactor to stand in for" % category)
+        out.loc[row, "value"] = value
+    return out
+
+
+def reactor_context(ctx: "AsteroidContext", ops_df: pd.DataFrame,
+                    config: CalcConfig) -> "AsteroidContext":
+    """A body's constants where the power does not come from the Sun."""
+    w = reactor_w_per_kg(config)
+    return ctx._replace(ops=_ops_sizing_constants(ops_df), dark_frac=0.0, dark_h=0.0,
+                        dark_clamped=False, solar_w_per_kg=w, plant_w_per_kg_solar=w,
+                        array_oversize_factor=1.0)
+
+
+@contextlib.contextmanager
+def _tables_of(supply: _Supply, run: Dict[str, Any]):
+    """What the module has read off the Stage 3 table, for the table `supply` flies."""
+    global _OPS_CACHE, _OPS_SIZING_CACHE, _OPS_COST_CACHE, _OPS_RELIABILITY_CACHE
+    if supply.name != "fission":
+        yield
+        return
+    solar = _OPS_CACHE, _OPS_SIZING_CACHE, _OPS_COST_CACHE, _OPS_RELIABILITY_CACHE
+    _OPS_CACHE, _OPS_SIZING_CACHE, _OPS_COST_CACHE, _OPS_RELIABILITY_CACHE = run["read"]
+    try:
+        yield
+    finally:
+        run["read"] = (_OPS_CACHE, _OPS_SIZING_CACHE, _OPS_COST_CACHE,
+                       _OPS_RELIABILITY_CACHE)
+        _OPS_CACHE, _OPS_SIZING_CACHE, _OPS_COST_CACHE, _OPS_RELIABILITY_CACHE = solar
+
+
+def _supplies(ctx, ops_df, combos, modes, config) -> List[_Supply]:
+    """What this body's missions may be powered by, solar first.
+
+    A reactor costs some twenty times an array a watt, so it is priced only where
+    it would be the lighter of the two, night included, as an RTG is.
+    """
+    out = [_Supply("solar", ops_df, combos, modes, ctx)]
+    if (config.allow_development_hardware and config.reactor_kg_per_kw > 0.0
+            and reactor_w_per_kg(config) > ctx.plant_w_per_kg_solar):
+        run = _settings_run(config)
+        held = run["reactor"]
+        if held is None or held[0] is not ops_df:
+            held = run["reactor"] = (ops_df, reactor_ops(ops_df, config))
+        nuclear = _Supply("fission", held[1], getattr(combos, "on_reactor", combos),
+                          ["solar"], ctx)
+        with _tables_of(nuclear, run):
+            out.append(nuclear._replace(ctx=reactor_context(ctx, held[1], config)))
+    return out
+
+
+def _search_settings(search, config, supplies: List[_Supply]) -> List[_Flown]:
+    """The best rig, burn time and power supply for one body: every mission that
+    beat all before it, best first.
+
+    `search(config, supply, start_key)` is `_search_combos` for this body.  The
+    configured rig and time on solar power go first and start from nothing, so they
+    answer exactly what a run without this search answers; everything after starts
+    from the best key so far and can only improve on it.  No body gets worse.
+
+    For each supply: every doubling and halving of the rig inside its limits,
+    nearest first, at the best burn time so far; then every burn time at the best
+    rig; then `rig_size_narrowing_rounds` rounds that each price the middle
+    (geometric) between the best rig and its nearest priced neighbour on either
+    side; then the burn times beside the best again.  Where no rig flies at the
+    configured time, all are tried at the longest.
+
+    Not a walk uphill from the first rig: some bodies have two good sizes with a
+    worse one between them.
     """
     global _LOOP_GRID, _NATIVE_RUN
-    run = _rig_run(config)
-    sizes, at = run["sizes"], run["at"]
-    step = 2 ** max(0, int(config.rig_size_narrowing_rounds))
-    found = []
-    tried: List[int] = []
+    run = _settings_run(config)
+    rigs, times, at = run["rigs"], run["times"], run["at"]
+    coarse = 2 ** max(0, int(config.rig_size_narrowing_rounds))
+    near_first = lambda rungs: sorted(rungs, key=lambda k: (abs(k), -k))
+    found: List[_Flown] = []
+    tried = set()
     best_key = (-np.inf, -np.inf)
-    best_k = None
+    best = None                                     # (supply, rig, time) rungs
     grid, native = _LOOP_GRID, _NATIVE_RUN
 
-    def fly(k):
-        """Price one size, starting from the best key so far."""
-        nonlocal best_key, best_k
+    def fly(p, k, j):
+        """Price one rig and burn time on one supply, from the best key so far."""
+        nonlocal best_key, best
         global _LOOP_GRID, _NATIVE_RUN
-        tried.append(k)
-        if k == 0:
+        if k not in rigs or j not in times or (p, k, j) in tried:
+            return
+        tried.add((p, k, j))
+        if (p, k, j) == (0, 0, 0):
             cfg, _LOOP_GRID, _NATIVE_RUN = config, grid, native
         else:
-            held = at.get(k)
+            held = at.get((p, k, j))
             if held is None:
-                cfg = copy.copy(config)
-                cfg.mining_hardware_kg = sizes[k]
-                held = at[k] = (cfg, {}, {})
+                cfg = reactor_config(config) if p else copy.copy(config)
+                cfg.mining_hardware_kg = rigs[k]
+                cfg.ep_target_thrust_yr = times[j]
+                held = at[p, k, j] = (cfg, {}, {})
             cfg, _LOOP_GRID, _NATIVE_RUN = held
-        here = ctx._replace(throughput_cap_kg=max_payload_by_throughput_kg(cfg))
-        key, best, won = search(cfg, here, best_key)
-        if best is not None:
-            best_key, best_k = key, k
-            found.insert(0, (key, best, won, cfg, here))
+        supply = supplies[p]
+        supply = supply._replace(ctx=supply.ctx._replace(
+            throughput_cap_kg=max_payload_by_throughput_kg(cfg)))
+        key, mission, won = search(cfg, supply, best_key)
+        if mission is not None:
+            best_key, best = key, (p, k, j)
+            found.insert(0, _Flown(key, mission, won, cfg, supply))
+
+    def every_rig(p, j):
+        """The coarse sizes at one burn time, nearest the configured one first."""
+        for k in near_first(k for k in rigs if k % coarse == 0):
+            fly(p, k, j)
 
     try:
-        fly(0)
-        for k in sorted((k for k in sizes if k and k % step == 0),
-                        key=lambda k: (abs(k), -k)):
-            fly(k)
-        while step > 1 and best_k is not None:
-            step //= 2
-            centre = best_k                 # both middles are of the round's own
-            for k in (centre - step, centre + step):
-                if k in sizes and k not in tried:
-                    fly(k)
+        for p, supply in enumerate(supplies):
+            with _tables_of(supply, run):
+                every_rig(p, best[2] if best else 0)
+                if best is None:
+                    every_rig(p, max(times))
+                if best is None or best[0] != p:
+                    continue                        # the supply before stays better
+                k = best[1]
+                for j in near_first(times):
+                    fly(p, k, j)
+                step = coarse
+                while step > 1:
+                    step //= 2
+                    _p, k, j = best                 # both middles are of the round's own
+                    fly(p, k - step, j)
+                    fly(p, k + step, j)
+                _p, k, j = best
+                fly(p, k, j - 1)
+                fly(p, k, j + 1)
     finally:
         _LOOP_GRID, _NATIVE_RUN = grid, native
     return found
@@ -9487,37 +9648,43 @@ def evaluate_asteroid(
         dv_resolved = _resolve_dv_options(
             asteroid_dv_options(asteroid_row, config), config)
 
-    def search(cfg, here, start_key=(-np.inf, -np.inf)):
-        """This body's combos under one config, from the best key in hand."""
+    supplies = _supplies(ctx, ops_df, combos, power_modes, config)
+
+    def search(cfg, supply, start_key=(-np.inf, -np.inf)):
+        """This body's combos under one config and supply, from the best key in hand."""
         return _search_combos(
-            asteroid_row, combos, cfg, dv_resolved, power_modes, here,
-            isru_allowed, bulk_value, ops_df, phases, markets, market_mode,
+            asteroid_row, supply.combos, cfg, dv_resolved, supply.modes, supply.ctx,
+            isru_allowed, bulk_value, supply.ops_df, phases, markets, market_mode,
             refinery, best_phase_value, start_key)
 
     key_only = _KEY_ONLY_SEARCH
-    # calc 1.52.0: the rig's size is searched like everything else, and the
-    # config and context of the size that won are the ones the row is written
-    # from below.  Off, this is the one search it always was.
-    if config.search_rig_size and float(config.mining_hardware_kg) > 0.0:
-        found = _search_rigs(search, config, ctx)
+    # calc 1.52.0: the rig, the burn time and the supply are searched like
+    # everything else, and the row is written from what the winner flew.  With
+    # nothing to choose this is the one search it always was.
+    run = _settings_run(config)
+    if len(run["rigs"]) > 1 or len(run["times"]) > 1 or len(supplies) > 1:
+        found = _search_settings(search, config, supplies)
     else:
-        key, best, won = search(config, ctx)
-        found = [(key, best, won, config, ctx)] if best is not None else []
+        key, best, won = search(config, supplies[0])
+        found = [_Flown(key, best, won, config, supplies[0])] if best is not None else []
     if not found:
         return None
     if config.search_load:
         if not key_only:
             raise RuntimeError("search_load needs the key-only search")
         polished = []
-        for key, best, won, cfg, here in found:
-            key, best = _search_load(
-                _candidate_solver(asteroid_row, won, cfg, here, bulk_value,
-                                  ops_df, phases, markets, market_mode, refinery,
-                                  best_phase_value), best, cfg)
-            polished.append((key, best, won, cfg, here))
+        for f in found:
+            with _tables_of(f.supply, run):
+                key, best = _search_load(
+                    _candidate_solver(asteroid_row, f.won, f.config, f.supply.ctx,
+                                      bulk_value, f.supply.ops_df, phases, markets,
+                                      market_mode, refinery, best_phase_value),
+                    f.best, f.config)
+            polished.append(f._replace(key=key, best=best))
         found = polished
-    # the first of equals, which is the order the sizes were found in
-    _key, best, won, config, ctx = max(found, key=lambda f: f[0])
+    # the first of equals, which is the order they were found in
+    _key, best, won, config, supply = max(found, key=lambda f: f.key)
+    ctx, ops_df = supply.ctx, supply.ops_df
 
     if key_only:
         # The winner, evaluated in full with the arguments `evaluate_combo`'s
@@ -9594,6 +9761,10 @@ def evaluate_asteroid(
     # calc 1.52.0: written only by a search, as the config says it otherwise
     if config.search_rig_size:
         best["mining_rig_kg"] = float(config.mining_hardware_kg)
+    if config.search_burn_time:
+        best["ep_burn_limit_yr"] = float(config.ep_target_thrust_yr)
+    if supply.name == "fission":
+        best["power_source"] = "fission"
 
     return best
 

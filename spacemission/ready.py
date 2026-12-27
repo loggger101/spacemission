@@ -39,7 +39,7 @@ READS = {
         availability catalog_date pipeline_version
         """.split(),
     "propellants_file": """
-        name status restartable propellantless storage_class tank_kg_per_L
+        name type status restartable propellantless storage_class tank_kg_per_L
         isru_feed_kg_per_kg isru_feed_material dv_penalty_factor
         boiloff_pct_per_day isp_vac_s density_kg_per_L thruster_kg_per_n
         thruster_efficiency thrust_scaling isru_processing_wh_per_kg

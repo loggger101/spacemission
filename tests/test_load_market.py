@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
-"""calc 1.52.0's switches, all off by default: the rig's size, the load, a surplus
-that sells down a demand curve, who can book the rocket, and programmes that share
-their markets.  No tables: the searches run on made-up costs."""
+"""More of calc 1.52.0's switches: the load, a surplus that sells down a demand
+curve, who can book the rocket, and programmes that share their markets.  No tables: the searches run on made-up costs."""
 import dataclasses
 import math
 
@@ -11,74 +10,6 @@ import pytest
 from spacemission import calc, cargo, together
 
 CONFIG = calc.CONFIG
-
-
-class Ctx:
-    """The one thing the rig search changes about a body."""
-
-    def _replace(self, throughput_cap_kg):
-        """The cap for the size being priced."""
-        out = Ctx()
-        out.cap = throughput_cap_kg
-        return out
-
-
-def rigs(cost, **settings):
-    """(the best size, every size in the order priced) for a cost curve of the size."""
-    config = dataclasses.replace(CONFIG, search_rig_size=True, **settings)
-    asked = []
-
-    def search(cfg, here, start_key):
-        """One size: a mission only where it beats the key in hand."""
-        kg = cfg.mining_hardware_kg
-        asked.append(kg)
-        assert here.cap == calc.max_payload_by_throughput_kg(cfg)
-        c = cost(kg)
-        key = (-math.inf, -math.inf) if c is None else (0.0, -c)
-        return (key, {"kg": kg}, "won") if key > start_key else (start_key, None, None)
-
-    found = calc._search_rigs(search, config, Ctx())
-    return (found[0][1]["kg"] if found else None), asked, found
-
-
-@pytest.mark.parametrize("at", [500, 760, 2000, 2500, 5100, 9000, 16000])
-def test_the_rig_search_ends_near_the_best_size_and_tries_each_once(at):
-    best, asked, found = rigs(lambda kg: 2.0 + math.log(kg / at) ** 2)
-    assert asked[:6] == [2000, 4000, 1000, 8000, 500, 16000]
-    assert len(asked) == len(set(asked)) <= 10
-    assert abs(math.log2(best / at)) <= 0.13
-    # best first, and every entry beat the ones found before it
-    keys = [f[0] for f in found]
-    assert keys == sorted(keys, reverse=True)
-
-
-def test_two_good_sizes_are_both_looked_at():
-    """A walk uphill from 2,000 kg would stop there."""
-    best, _asked, _found = rigs(lambda kg: min(3.0 + math.log(kg / 2000) ** 2,
-                                               2.0 + 9 * math.log(kg / 8000) ** 2))
-    assert best == 8000
-
-
-def test_a_body_only_another_size_can_fly_is_found():
-    best, _asked, _found = rigs(lambda kg: 3.0 if kg <= 1000 else None)
-    assert best <= 1000
-    assert rigs(lambda kg: None)[0] is None
-
-
-def test_the_limits_and_the_configured_size_hold():
-    _best, asked, _found = rigs(lambda kg: 2.0, rig_size_min_kg=900.0, rig_size_max_kg=3000.0,
-                                rig_size_narrowing_rounds=0)
-    assert asked == [2000, 1000]
-    # a first size outside the limits is still the first
-    _best, asked, _found = rigs(lambda kg: 2.0, mining_hardware_kg=300.0,
-                                rig_size_narrowing_rounds=0)
-    assert asked[0] == 300 and all(500 <= kg <= 16000 for kg in asked[1:])
-
-
-def test_the_run_wide_grid_is_put_back():
-    before = calc._LOOP_GRID, calc._NATIVE_RUN
-    rigs(lambda kg: 2.0)
-    assert calc._LOOP_GRID is before[0] and calc._NATIVE_RUN is before[1]
 
 
 def load(cost, start, conc=True):
@@ -140,7 +71,7 @@ def test_a_market_that_buys_nothing_leaves_the_cargo_unsold():
 
 def test_what_the_sale_is_told():
     told = lambda **kw: calc.surplus_terms(dataclasses.replace(CONFIG, **kw))
-    assert told() == 0.5
+    assert told() == -0.5 and told(surplus_price_curve=False) == 0.5
     assert told(sell_surplus_at_discount=False, surplus_price_curve=True) == 0.0
     assert told(surplus_price_curve=True, demand_elasticity=0.7) == -0.7
     for bad in (dict(demand_elasticity=0.0), dict(price_engineered_hold=False)):

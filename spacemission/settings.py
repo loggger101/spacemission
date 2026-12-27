@@ -380,7 +380,20 @@ class CalcConfig:
     # 975 days (2.7 yr) in its representative case, from C3 = +2 km2/s2, with
     # trip times swept over 600-1,200 days (Sjauw, McGuire & Freeh 2016, NTRS
     # 20160010261).
+    # With `search_burn_time` on it is the time tried first.
     ep_target_thrust_yr:       float = 3.0
+    # Give each asteroid the burn time that makes its best mission, instead of the
+    # one above for all of them: a longer burn needs a smaller engine and panels,
+    # and costs years.  No asteroid gets worse.  Off burns the one time above.
+    search_burn_time:          bool  = True
+    # The shortest burn that search may pick.
+    burn_time_min_yr:          float = 1.5
+    # The longest, and it decides a lot: waiting is nearly free here unless
+    # `apply_wacc_compounding` is on, so many missions go to this limit.  5.87 years
+    # is the most any spacecraft has done: NASA's Dawn, by its last ion engine
+    # firing in June 2018 (JPL, "Dawn's Engines Complete Firing, Science
+    # Continues").  Dawn shared it among three engines; no spare is charged here.
+    burn_time_max_yr:          float = 5.87
     # Reject any mission whose total duration exceeds this.  A 40-year
     # round trip is not a mission, it is a bequest.  25 years is a model
     # eligibility cap, not a physical limit; no source sets it (NASA's
@@ -607,6 +620,27 @@ class CalcConfig:
     # planned; an MMRTG holds 4.8 kg (NASA OIG IG-23-010, p13 and p27).  So a
     # mission wanting more than this goes back to solar and pays the mass.
     rtg_max_power_w:           float = 5_000.0
+
+    # HARDWARE IN DEVELOPMENT (calc 1.52.0).  Lets missions use what is being built
+    # but has not flown: a nuclear reactor for the engine and the plant, and the
+    # engines Stage 3 lists as in development, except nuclear-thermal and solar-
+    # thermal ones, whose own mass and price no table has.  Off flies only what
+    # has flown.
+    allow_development_hardware: bool = True
+    # The part of a reactor's mass that does not grow with its power.  This and the
+    # next are the line through two NASA designs, shield, radiator and converters
+    # included: 1,162 kg for 8 kW (a Kuiper Belt orbiter; Gibson et al. 2017, NTRS
+    # 20170002010, section 6) and 4,928 kg for 40 kW with its 20% margin (a Moon
+    # base's; Mason, Poston & Qualls 2008, NASA/TM-2008-215166, Table II).
+    reactor_fixed_kg:          float = 220.0
+    # And the part that does, a kilowatt.  At 100 kW the two make 12 t; NASA asks
+    # for under 15 t (its 2025 fission surface power directive).
+    reactor_kg_per_kw:         float = 118.0
+    # What a reactor costs a watt.  A SCENARIO: the 2007 NASA and DOE study of that
+    # 40 kW Moon reactor is quoted at $423M for each unit after the first, in 2007
+    # dollars, about $680M now; the report itself was not read.  Its development,
+    # $1.4 billion to the first flight, is not charged.
+    reactor_usd_per_w:         float = 17_000.0
 
     # ─── MODELLING COMPLETENESS, PART 4  (v1.14.0) ───────────────────────────
     # ECLIPSE / NIGHT-SIDE POWER.  `processing_power_w()` computes a CONTINUOUS
@@ -1238,8 +1272,9 @@ class CalcConfig:
     # thermal, VASIMR, fusion, an Orion pulse drive.  Left ungated, a search
     # that maximises profit flies every asteroid on the Orion drive.  This
     # mirrors `operational_vehicles_only` exactly: True keeps the search to
-    # propellants that have actually moved a spacecraft.  Retired rows
-    # (mercury ion) are excluded either way.
+    # propellants that have actually moved a spacecraft, and those that
+    # `allow_development_hardware` adds.  Retired rows (mercury ion) are excluded
+    # either way.
     operational_propellants_only: bool = True
 
     # ─── DISPLAY ─────────────────────────────────────────────────────────────

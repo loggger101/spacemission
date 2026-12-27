@@ -67,6 +67,11 @@ BOUNDS = {
     "concentration_narrowing_rounds":    (0, 12, 1),
 
     "ep_target_thrust_yr":               (0.1, 30.0, 0.25),
+    "burn_time_min_yr":                  (0.1, 30.0, 0.25),
+    "burn_time_max_yr":                  (0.1, 30.0, 0.25),
+    "reactor_fixed_kg":                  (0.0, 10_000.0, 10.0),
+    "reactor_kg_per_kw":                 (0.0, 1_000.0, 1.0),
+    "reactor_usd_per_w":                 (0.0, 1_000_000.0, 500.0),
     "max_mission_duration_yr":           (1.0, 100.0, 1.0),
     "learning_curve_rate":               (0.5, 1.0, 0.01),
     "demand_elasticity":                 (0.05, 5.0, 0.05),
@@ -129,6 +134,7 @@ GROUPS = [
             "selection_objective",
             "optimise_architecture_per_asteroid",
             "search_rig_size",
+            "search_burn_time",
             "search_load",
         ],
     ),
@@ -209,8 +215,9 @@ GROUPS = [
         "Since v1.10.0 these mean *available*, not *mandatory*. The "
         "per-asteroid search decides whether to use them. "
         "`operational_propellants_only` is the gate on Stage 3's "
-        "propellant table: leave it ON unless you specifically want the run to "
-        "consider hardware that has never flown.",
+        "propellant table: leave it ON. `allow_development_hardware` adds what "
+        "is being built and has not flown; turning the first off adds pure "
+        "concepts too.",
         [
             "use_aerocapture_return",
             "use_isru_return_propellant",
@@ -219,6 +226,7 @@ GROUPS = [
             "operational_vehicles_only",
             "operational_propellants_only",
             "allow_rtg_power",
+            "allow_development_hardware",
         ],
     ),
     (
