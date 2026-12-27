@@ -124,7 +124,7 @@ def test_rig_and_burn_time_are_found_together(kg, yr):
     best, asked = search(lambda k, y, _s: 2.0 + math.log(k / kg) ** 2 + math.log(y / yr) ** 2
                          + 0.5 * math.log(k / kg) * math.log(y / yr))
     assert abs(math.log2(best[0] / kg)) <= 0.26 and best[1] == yr
-    assert len(asked) <= 17
+    assert len(asked) <= 24
 
 
 def test_a_body_only_a_longer_burn_can_reach_is_found():
@@ -141,6 +141,17 @@ def test_a_reactor_is_kept_only_where_it_is_better():
     assert best == (2000, 3.0, "solar")
     # one round of sizes says so; nothing closes in on a loser
     assert sum(s == "fission" for _k, _y, s in asked) == 6
+
+
+def test_the_rig_is_chosen_at_the_burn_that_wins():
+    """The best rig at the configured 3 years is the smallest here, and the best
+    of all is three times that at the longest burn."""
+    def cost(k, y, _s):
+        at = 500 if y <= 3 else 3364
+        return (4.0 if y <= 3 else 2.0) + 3 * math.log(k / at) ** 2 - y / 100
+    best, asked = search(cost)
+    assert best[1] == 5.87 and abs(math.log2(best[0] / 3364)) <= 0.13
+    assert len(asked) <= 17
 
 
 def test_the_run_wide_grid_and_tables_are_put_back():

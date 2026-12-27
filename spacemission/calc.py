@@ -9359,14 +9359,15 @@ def _search_settings(search, config, supplies: List[_Supply]) -> List[_Flown]:
     from the best key so far and can only improve on it.  No body gets worse.
 
     For each supply: every doubling and halving of the rig inside its limits,
-    nearest first, at the best burn time so far; then every burn time at the best
-    rig; then `rig_size_narrowing_rounds` rounds that each price the middle
-    (geometric) between the best rig and its nearest priced neighbour on either
-    side; then the burn times beside the best again.  Where no rig flies at the
-    configured time, all are tried at the longest.
+    nearest first, at the longest burn; then steps from the best, one rig size or
+    one burn time either way, for as long as one helps, and again with the rig's
+    step halved, `rig_size_narrowing_rounds` times.
 
-    Not a walk uphill from the first rig: some bodies have two good sizes with a
-    worse one between them.
+    The longest burn and not the configured one, because most bodies end there and
+    the best rig is another one there: choosing the rig at 3 years left three
+    ordinary bodies in ten more than 1% short of the best of every rig at every
+    time, one of them by 42%; this leaves none.  Not a walk uphill from the first
+    rig: some bodies have two good sizes with a worse one between them.
     """
     global _LOOP_GRID, _NATIVE_RUN
     run = _settings_run(config)
@@ -9412,23 +9413,21 @@ def _search_settings(search, config, supplies: List[_Supply]) -> List[_Flown]:
     try:
         for p, supply in enumerate(supplies):
             with _tables_of(supply, run):
-                every_rig(p, best[2] if best else 0)
+                if p == 0:
+                    fly(0, 0, 0)
+                every_rig(p, max(times))
                 if best is None:
-                    every_rig(p, max(times))
+                    every_rig(p, 0)
                 if best is None or best[0] != p:
                     continue                        # the supply before stays better
-                k = best[1]
-                for j in near_first(times):
-                    fly(p, k, j)
                 step = coarse
-                while step > 1:
-                    step //= 2
-                    _p, k, j = best                 # both middles are of the round's own
-                    fly(p, k - step, j)
-                    fly(p, k + step, j)
-                _p, k, j = best
-                fly(p, k, j - 1)
-                fly(p, k, j + 1)
+                while step:
+                    at_ = best                      # all four are of the round's own
+                    _p, k, j = at_
+                    for a, b in ((0, -1), (0, 1), (-step, 0), (step, 0)):
+                        fly(p, k + a, j + b)
+                    if best == at_:
+                        step //= 2
     finally:
         _LOOP_GRID, _NATIVE_RUN = grid, native
     return found
