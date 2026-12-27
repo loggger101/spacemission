@@ -9366,8 +9366,9 @@ def _search_settings(search, config, supplies: List[_Supply]) -> List[_Flown]:
     The longest burn and not the configured one, because most bodies end there and
     the best rig is another one there: choosing the rig at 3 years left three
     ordinary bodies in ten more than 1% short of the best of every rig at every
-    time, one of them by 42%; this leaves none.  Not a walk uphill from the first
-    rig: some bodies have two good sizes with a worse one between them.
+    time, one of them by 42%; this leaves one of 554, by 1.1%.  Not a walk uphill
+    from the first rig: some bodies have two good sizes with a worse one between
+    them.
     """
     global _LOOP_GRID, _NATIVE_RUN
     run = _settings_run(config)
