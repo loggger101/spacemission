@@ -129,11 +129,18 @@ pub fn fleet_search_ladder(f_min: i64, f_max: i64, steps: i64) -> Option<Vec<i64
     Some(out)
 }
 
-/// `fleet_refinement(f_best, ladder, f_min, f_max)`.
-pub fn fleet_refinement(f_best: i64, ladder: &[i64], f_min: i64, f_max: i64) -> Option<Vec<i64>> {
-    let mut out: Vec<i64> = vec![f_best - 1, f_best + 1];
+/// `fleet_refinement(f_best, ladder, f_min, f_max, every)`.
+pub fn fleet_refinement(f_best: i64, ladder: &[i64], f_min: i64, f_max: i64, every: bool) -> Option<Vec<i64>> {
     let prev = ladder.iter().copied().filter(|&f| f < f_best).max();
     let nxt = ladder.iter().copied().filter(|&f| f > f_best).min();
+    if every {
+        let lo = prev.map_or(f_min, |p| p + 1).max(f_min);
+        let hi = nxt.map_or(f_max, |q| q - 1).min(f_max);
+        #[cfg(feature = "planted_fleet_defect")]
+        let hi = hi - 1;
+        return Some((lo..=hi).filter(|f| !ladder.contains(f)).collect());
+    }
+    let mut out: Vec<i64> = vec![f_best - 1, f_best + 1];
     if let Some(p) = prev {
         out.push(py_round((p.checked_mul(f_best)? as f64).sqrt())?);
     }
@@ -146,7 +153,7 @@ pub fn fleet_refinement(f_best: i64, ladder: &[i64], f_min: i64, f_max: i64) -> 
     Some(out)
 }
 
-/// The config dials `programme_options` reads.
+/// The config dials `programme_options` reads, and the refinement's own.
 #[derive(Clone, Copy, Debug)]
 pub struct ProgrammeDials {
     pub nre_amortization_missions: i64,
@@ -154,6 +161,8 @@ pub struct ProgrammeDials {
     pub optimise_programme_scale: bool,
     pub max_fleet_ships: i64,
     pub programme_search_steps: i64,
+    /// `refine_every_fleet_size` (calc 1.51.0): `fleet_refinement`'s `every`
+    pub every_fleet: bool,
     pub single_mission: bool,
 }
 

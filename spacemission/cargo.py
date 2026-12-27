@@ -9,7 +9,7 @@ Every line below the imports was calc's (`modules/calc.py` in economicspace,
 calc 1.32.0), comments included, so "this module", "Module 1/3" and version
 numbers such as v1.21.0 are calc's words and calc's stamps (economicspace
 `versions.md` at its tag `notes-v1.105.0`).  It was kept in spacevalue from
-calc 1.33.0 to 1.50.1; calc imports these names and flies the payload they
+calc 1.33.0 to 1.51.0; calc imports these names and flies the payload they
 choose.
 
 - **A change here that moves one float is a calc release.**

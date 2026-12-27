@@ -39,8 +39,11 @@ RAW="--destination $DEST --raw --search"
 # 1.49.16), which a stride almost never meets; the planted link needs them
 UNFIT="2016 HQ19,2014 GF1,2013 UJ9,162695,280244,523667,2005 DD,279744,2021 UG3,25330,2025 NK497,2025 MU396,2025 MC403,2015 FQ561,2025 NG550,2016 GH370,2025 MD399,2012 DR32,7753,162913"
 # cislunar bodies whose flown mission a repair it can do without would change,
-# were that repair given the last one too (calc 1.50.0, `_may_finish`)
-OPTIONAL="829154,2023 TZ112,2015 AR89,2023 TZ199,2008 RK189,461460,2025 NL519,461082"
+# were that repair given the last one too (calc 1.50.0, `_may_finish`).  They
+# depend on the search: calc 1.51.0's moved all eight of the first list off such
+# a mission.  These eight, on three launchers, change with its two searches on
+# and with them off; about 3% of a cislunar sample does.
+OPTIONAL="109548,148964,209287,456267,877853,335690,38668,2025 PK3"
 
 date; hostname
 for f in "$OUT/asteroid_catalog.csv" "$W/cap_ben.pkl" "$W/cap_raw.pkl" "$W/cap_pro_cis.pkl" "$W/cap_pro_dials.pkl" "$W/cap_pro_mars.pkl"; do
@@ -54,7 +57,7 @@ rm -rf "$B"; mkdir -p "$B"
 cd "$REPO/rust/es_core"
 export CARGO_TARGET_DIR="$HOME/.cargo-target/es_core"
 python -m maturin build --release -o "$B/good" < /dev/null 2>&1 | tail -1
-ES_PLANTS="planted_defect planted_loop_defect planted_ladder_defect planted_memo_defect planted_knapsack_defect planted_cargo_defect planted_hook_defect planted_capped_defect planted_prologue_defect planted_sec_m3a planted_sec_m3b planted_sec_m3c1 planted_sec_m3c2a planted_sec_m3c2b planted_sec_m3d planted_helper_defect planted_sec_m3e planted_sec_m3f planted_search_defect planted_prefilter_defect planted_bound_defect planted_loop_skip planted_csv_defect planted_records_defect planted_prep_defect planted_link_defect planted_layout_defect planted_aim_defect planted_optional_defect planted_body_defect planted_dv_defect"
+ES_PLANTS="planted_defect planted_loop_defect planted_ladder_defect planted_memo_defect planted_knapsack_defect planted_cargo_defect planted_hook_defect planted_capped_defect planted_prologue_defect planted_sec_m3a planted_sec_m3b planted_sec_m3c1 planted_sec_m3c2a planted_sec_m3c2b planted_sec_m3d planted_helper_defect planted_sec_m3e planted_sec_m3f planted_search_defect planted_narrow_defect planted_fleet_defect planted_prefilter_defect planted_bound_defect planted_loop_skip planted_csv_defect planted_records_defect planted_prep_defect planted_link_defect planted_layout_defect planted_aim_defect planted_optional_defect planted_body_defect planted_dv_defect"
 for f in $ES_PLANTS; do
   python -m maturin build --release --features $f -o "$B/$f" < /dev/null 2>&1 | tail -1
 done
@@ -233,6 +236,13 @@ $PY $VS --m3f "$OUT" 3 --expect-defect $BEN < /dev/null 2>&1 | grep -E "^M3F|^PL
 echo "== STEP plant: planted_search_defect (one bit of the ratio refinement's half step)"
 inst_es planted_search_defect
 $PY rust/es_core/frame_ab.py --m4 --expect-defect "$OUT" 12 $BEN < /dev/null 2>&1 | grep -E "^M4_AB|^PLANT"; rec plant_m4 0 ${PIPESTATUS[0]}
+echo "== STEP plant: planted_narrow_defect (one bit of each narrowing ratio, calc 1.51.0)"
+inst_es planted_narrow_defect
+$PY rust/es_core/frame_ab.py --m4 --expect-defect "$OUT" 12 $BEN < /dev/null 2>&1 | grep -E "^M4_AB|^PLANT"; rec plant_narrow 0 ${PIPESTATUS[0]}
+echo "== STEP plant: planted_fleet_defect (the top fleet size of each bracket never priced, calc 1.51.0)"
+inst_es planted_fleet_defect
+$PY rust/es_core/verify_helpers.py --grid --expect-defect=refine < /dev/null 2>&1 | grep -E "^PLANT"; rec plant_fleet_grid 0 ${PIPESTATUS[0]}
+$PY $SH --expect-defect "$OUT" 40 $BEN < /dev/null 2>&1 | grep -E "^SHADOW|^OUTSIDE|^PLANT"; rec plant_fleet_shadow 0 ${PIPESTATUS[0]}
 echo "== STEP plant: planted_prefilter_defect (the stage the pre-filter sizes halved)"
 inst_es planted_prefilter_defect
 $PY rust/es_core/prefilter_ab.py --expect-defect "$OUT" 12 $BEN < /dev/null 2>&1 | grep -E "^PREFILTER_AB|^PLANT"; rec plant_prefilter 0 ${PIPESTATUS[0]}

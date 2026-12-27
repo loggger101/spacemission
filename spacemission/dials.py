@@ -59,6 +59,7 @@ BOUNDS = {
     "beneficiation_recovery":            (0.0, 1.0, 0.01),
     "max_concentration_ratio":           (1.0, 1_000.0, 1.0),
     "concentration_search_steps":        (2, 40, 1),
+    "concentration_narrowing_rounds":    (0, 12, 1),
 
     "ep_target_thrust_yr":               (0.1, 30.0, 0.25),
     "max_mission_duration_yr":           (1.0, 100.0, 1.0),
@@ -96,6 +97,7 @@ GROUPS = [
             "eval_row_cap",
             "eval_row_sampling",
             "concentration_search_steps",
+            "concentration_narrowing_rounds",
             "parallel_workers",
         ],
     ),
@@ -146,6 +148,7 @@ GROUPS = [
         [
             "max_fleet_ships",
             "programme_search_steps",
+            "refine_every_fleet_size",
             "model_rig_trip_limit",
             "model_programme_calendar",
         ],

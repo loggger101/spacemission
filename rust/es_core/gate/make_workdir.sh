@@ -9,8 +9,8 @@
 # $ECONOMICSPACE_DIR names, else from the one beside this repository.
 #
 # Idempotent: an existing copy or capture is kept.  The captures take about
-# 40 minutes together; they need es_core NOT required (capture.py runs the
-# Python solver).  Run nothing else that reads the catalog meanwhile: two
+# 40 minutes together.  The first two run the Python solver; the prologue's
+# import es_core, so install a build of it first.  Run nothing else that reads the catalog meanwhile: two
 # Stage 4 processes over the full catalog ran a 32 GB host out of memory.
 set -u
 W="${1:?usage: make_workdir.sh WORKDIR (outside OneDrive)}"

@@ -2475,7 +2475,8 @@ _ES_STATE_NAMES = (
 _ES_LADDER_ANSWER = ("best_n", "best_f", "best_w", "priced_count",
                      "total_cost", "g", "native_sale")
 # Every keyword `es_core.ProgrammeLadder.run` accepts, in its slot order: the
-# required, then the optional (calc 1.49.3 added `fleet_ladder`).  An es_core
+# required, then the optional (calc 1.49.3 added `fleet_ladder`, 1.51.0
+# `every_fleet`).  An es_core
 # whose `INPUT_NAMES` differ was built from another calc.py and is not used.
 _ES_LADDER_INPUTS = (
     "prologue", "programmes", "gross_base", "rung_gross_ub", "max_n",
@@ -2484,7 +2485,7 @@ _ES_LADDER_INPUTS = (
     "capacity_applies", "model_market_wave_clock", "rung_bound", "on_profit",
     "n_floor", "market_pool", "calendar", "learning", "mining_rel", "price",
     "refine", "rel_alpha", "p_mature", "rung_hook", "sale_terms",
-    "surplus_frac", "engineered", "sale_hook", "fleet_ladder",
+    "surplus_frac", "engineered", "sale_hook", "fleet_ladder", "every_fleet",
 )
 
 
@@ -2992,20 +2993,31 @@ def fleet_search_ladder(f_min: int, f_max: int, steps: int) -> List[int]:
 
 
 def fleet_refinement(
-    f_best: int, ladder: List[int], f_min: int, f_max: int,
+    f_best: int, ladder: List[int], f_min: int, f_max: int, every: bool = True,
 ) -> List[int]:
     """The one refinement pass around the coarse winner.
 
-    Two geometric midpoints; the interval between the bracketing rungs is
-    exactly what the coarse sweep left unexamined, plus both immediate integer
-    neighbours.  The neighbours are not decoration: the answer is a COUNT OF
-    SHIPS, and reporting a fleet of 23 when the optimum is 22 is reporting an
-    artefact of the ladder's spacing as if it were a result.
+    `every` (calc 1.51.0, `refine_every_fleet_size`): each fleet size strictly
+    between the rungs on either side of the winner, which is all the coarse
+    sweep left unexamined there.  An end rung has the ladder's own end for its
+    missing side.
+
+    Without it, the pass before calc 1.51.0: two geometric midpoints plus both
+    immediate integer neighbours, a subset of those.  The neighbours were not
+    decoration: the answer is a COUNT OF SHIPS, and reporting a fleet of 23 when
+    the optimum is 22 is reporting an artefact of the ladder's spacing as if it
+    were a result.  Four sizes still left that artefact wherever a bracket is
+    wide: no best rung of the default ladder ever had 9 ships priced.
     """
     seen = set(ladder)
-    out  = {f_best - 1, f_best + 1}
     prev = max((f for f in ladder if f < f_best), default=None)
     nxt  = min((f for f in ladder if f > f_best), default=None)
+    if every:
+        lo = f_min if prev is None else prev + 1
+        hi = f_max if nxt is None else nxt - 1
+        return [f for f in range(max(lo, f_min), min(hi, f_max) + 1)
+                if f not in seen]
+    out  = {f_best - 1, f_best + 1}
     if prev is not None:
         out.add(int(round(math.sqrt(prev * f_best))))
     if nxt is not None:
@@ -3036,7 +3048,8 @@ def programme_options(
     So the search is two-dimensional, over (F, W), with N = F × W:
 
       • **F is a ladder**: geometric, refined, capped by `max_fleet_ships`,
-        exactly as v1.15.0 built it.  It runs to 64 and cannot be enumerated.
+        as v1.15.0 built it.  It runs to 64, so only the bracket around its
+        best rung is enumerated (calc 1.51.0, `fleet_refinement`).
       • **W is ENUMERATED EXHAUSTIVELY**, 1 … trips.  No ladder, no refinement
         pass, no unimodality assumption, because `trips` is
         `min(life / stay, max_trips)` and `max_trips` is 5; the whole
@@ -3120,11 +3133,11 @@ def programme_options(
     on ratio 3.216 exactly, which is what identifies the grid rather than this
     argument as the cause.
 
-    It is documented rather than patched.  Refining around the best two ratios
-    would be a heuristic stacked on a heuristic, for a sub-1% effect that the
-    existing dial already closes, and `concentration_search_steps` is the dial
-    this project already points at for exactly this trade.  It bites only where
-    beneficiation is on AND the optimum stay sits near a `life / stay` step.
+    It was documented rather than patched until calc 1.51.0, which narrows in on
+    the best ratio (`concentration_narrowing_rounds`): measured over whole
+    destinations, the grid's spacing cost more bodies than this one case
+    suggested.  A ratio that wins only at a programme size its neighbours do
+    not fly can still lie outside the narrowed bracket.
 
     With `optimise_programme_scale` off this returns the single configured
     programme, which is the pre-v1.15.0 behaviour exactly.
@@ -6148,6 +6161,7 @@ def _evaluate_combo_at_ratio(
     # v1.17.6: the ranking objective is a config field, so it is resolved once
     # here rather than re-read on every rung below.  See `_objective_key`.
     on_profit    = _selects_on_profit(config.selection_objective)
+    every_fleet  = bool(config.refine_every_fleet_size)
     # ── Opt-in Rust programme ladder (PROTOTYPE; see `_ES_LADDER`) ──────────
     # Rust walks the same rungs and returns the same CHOICE (best_n, best_f,
     # best_w, priced_count); the winner is then re-priced in full below by
@@ -6180,8 +6194,8 @@ def _evaluate_combo_at_ratio(
             # across ladders (pure function of these; see ladder.rs)
             rel_alpha=rel_alpha, p_mature=p_mature,
             price=lambda n, f, w: _price_programme(n, f, w, full=False),
-            refine=lambda f: _fleet_refinement_cached(f, fleet_ladder),
-            fleet_ladder=fleet_ladder,
+            refine=lambda f: _fleet_refinement_cached(f, fleet_ladder, every_fleet),
+            fleet_ladder=fleet_ladder, every_fleet=every_fleet,
             rung_hook=_ES_LADDER_HOOK,
             # calc 1.49.2: what a capped rung's sale reads, so a hold that is
             # not engineered (`price_engineered_hold`, the default) is sold in
@@ -6235,8 +6249,8 @@ def _evaluate_combo_at_ratio(
                 best_pkey, best_priced = key, cand
                 best_n, best_f, best_w = n_missions, fleet, per_ship
 
-        # One refinement pass around the coarse winner, on the same geometric
-        # spacing plus both integer neighbours; see `fleet_refinement`.  Skipped
+        # One refinement pass around the coarse winner, over every fleet size
+        # between the rungs beside it; see `fleet_refinement`.  Skipped
         # entirely when the programme is not being searched, which is the default
         # and the path every committed figure was measured on.
         #
@@ -6246,7 +6260,7 @@ def _evaluate_combo_at_ratio(
         # other W would price a programme the search never proposed.
         if len(programmes) > 1:
             n_floor = max(1, int(config.nre_amortization_missions))
-            for fleet in _fleet_refinement_cached(best_f, fleet_ladder):
+            for fleet in _fleet_refinement_cached(best_f, fleet_ladder, every_fleet):
                 n_missions = fleet * best_w
                 if n_missions < n_floor or n_missions > max_n:
                     continue
@@ -7619,6 +7633,7 @@ def _m3f_body_dicts(asteroid_row: Row, bulk_value_per_kg: float,
         optimise_programme_scale=bool(config.optimise_programme_scale),
         max_fleet_ships=int(config.max_fleet_ships),
         programme_search_steps=int(config.programme_search_steps),
+        refine_every_fleet_size=bool(config.refine_every_fleet_size),
         model_body_resource_budget=bool(config.model_body_resource_budget),
         body_kg=body_kg,
         price_engineered_hold=bool(config.price_engineered_hold),
@@ -7630,6 +7645,7 @@ def _m3f_body_dicts(asteroid_row: Row, bulk_value_per_kg: float,
         beneficiation_recovery=float(config.beneficiation_recovery),
         max_concentration_ratio=float(config.max_concentration_ratio),
         concentration_search_steps=int(config.concentration_search_steps),
+        concentration_narrowing_rounds=int(config.concentration_narrowing_rounds),
         search_concentration_past_purity=bool(config.search_concentration_past_purity),
         config_market_mode=_market_mode(config),
         # calc 1.49.6: the combo bound's regime test
@@ -7838,9 +7854,9 @@ def evaluate_combo(
     ~12% worse than not concentrating at all.  This searches instead.
 
     The search is a coarse sweep from 1.0 to the saturation ratio, refined
-    once around the winner.  Both endpoints are always evaluated, so the
-    answer can never be worse than either "don't concentrate" or
-    "concentrate fully".
+    once around the winner, and then narrowed in on (`_narrow`, calc 1.51.0).
+    Both endpoints are always evaluated, so the answer can never be worse than
+    either "don't concentrate" or "concentrate fully".
 
     `key_only` (calc 1.49.1) returns the winning candidate's key rather than
     its result; see `_cand_key`.  The search itself is unchanged.  Since calc
@@ -7932,6 +7948,22 @@ def evaluate_combo(
     und_key = best_key if und_found else (-np.inf, -np.inf)
     und_r = 1.0
 
+    # calc 1.51.0: every concentrated ratio priced so far, closed or refused,
+    # and the best of the ones that closed.  What `_narrow` works from.
+    tried: List[float] = []
+    near_r: Optional[float] = None
+    near_key = (-np.inf, -np.inf)
+
+    def priced(r):
+        """One concentrated candidate and its key, remembered for `_narrow`."""
+        nonlocal near_r, near_key
+        res = solve(r)
+        key = selection_key(res, config)
+        tried.append(r)
+        if res is not None and key > near_key:
+            near_r, near_key = r, key
+        return res, key
+
     r_max = saturation_ratio(
         phases or [], config.beneficiation_recovery, config.max_concentration_ratio,
     )
@@ -7955,8 +7987,7 @@ def evaluate_combo(
         best_past, past_key = None, (-np.inf, -np.inf)
         ex_past, ex_past_key = None, (-np.inf, -np.inf)
         for r in [lo * step ** i for i in range(1, n)]:
-            res = solve(r)
-            key = selection_key(res, config)
+            res, key = priced(r)
             if res is not None and key > past_key:
                 best_past, past_key = r, key
             if res is not None and _exact(res) and key > ex_past_key:
@@ -7967,14 +7998,43 @@ def evaluate_combo(
                 [best_past] if best_past != ex_past else []):
             for r in (centre / (step ** 0.5), centre * (step ** 0.5)):
                 if lo <= r <= top:
-                    res = solve(r)
-                    key = selection_key(res, config)
+                    res, key = priced(r)
                     if res is not None and key > best_key:
                         best_key, best = key, res
         return best
 
+    def _narrow(best):
+        """calc 1.51.0: `concentration_narrowing_rounds` rounds toward the best.
+
+        A round prices the geometric middle between the best concentrated ratio
+        and the nearest ratio already priced on either side of it, closed or
+        refused, below purity or past it.  Four rounds after the seven-step
+        sweep and its half step find more than twenty-five steps do, for about
+        a tenth of the extra candidates.
+
+        After the whole search and apart from it, as `_past_purity` is, so every
+        ratio priced before 1.51.0 still is and a combo's answer only improves.
+        Every tried ratio is a neighbour and only a closed one is a centre, so a
+        round never steps outside what the search has bracketed.
+        """
+        best_key = selection_key(best, config)
+        for _ in range(int(config.concentration_narrowing_rounds)):
+            if near_r is None:
+                break
+            seen = sorted(set(tried))
+            at = seen.index(near_r)
+            # both middles are of the round's own centre, even if the first wins
+            for r in [math.sqrt(other * near_r)
+                      for other in seen[max(0, at - 1):at] + seen[at + 1:at + 2]]:
+                if r in seen:
+                    continue
+                res, key = priced(r)
+                if res is not None and key > best_key:
+                    best_key, best = key, res
+        return best
+
     if r_max <= 1.0:
-        return _past_purity(best, best_key)
+        return _narrow(_past_purity(best, best_key))
 
     # Coarse sweep, geometric so the cheap end is sampled as finely as the
     # expensive end.  Endpoints included explicitly.
@@ -7982,8 +8042,7 @@ def evaluate_combo(
     candidates = [r_max ** (i / (n - 1)) for i in range(n)]
 
     for r in candidates:
-        res = solve(r)
-        key = selection_key(res, config)
+        res, key = priced(r)
         if res is not None and key > best_key:
             best_key, best, best_r = key, res, r
         if (res is not None and not res.get("settle_repairs", 0)
@@ -8014,11 +8073,10 @@ def evaluate_combo(
             for r in (centre / (step ** 0.5), centre * (step ** 0.5)):
                 if not (1.0 <= r <= r_max):
                     continue
-                res = solve(r)
-                key = selection_key(res, config)
+                res, key = priced(r)
                 if res is not None and key > best_key:
                     best_key, best = key, res
-    return _past_purity(best, best_key)
+    return _narrow(_past_purity(best, best_key))
 
 
 _PHASE_DENSITIES: Tuple[Optional[pd.DataFrame], Dict[str, float]] = (None, {})
@@ -8219,7 +8277,7 @@ def candidate_combos(
 # is answered correctly (the same argument `_selects_on_profit` makes).
 _PROGRAMME_LADDER_CACHE: Dict[Tuple[Any, ...],
                               Tuple[List[Tuple[int, int, int]], List[int]]] = {}
-_FLEET_REFINEMENT_CACHE: Dict[Tuple[int, Tuple[int, ...]], List[int]] = {}
+_FLEET_REFINEMENT_CACHE: Dict[Tuple[int, Tuple[int, ...], bool], List[int]] = {}
 
 
 def _programme_ladder_cached(
@@ -8252,13 +8310,14 @@ def _programme_ladder_cached(
     return hit
 
 
-def _fleet_refinement_cached(f_best: int, ladder: List[int]) -> List[int]:
-    """`fleet_refinement(f_best, ladder, ladder[0], ladder[-1])`, memoised."""
-    key = (f_best, tuple(ladder))
+def _fleet_refinement_cached(f_best: int, ladder: List[int],
+                             every: bool = True) -> List[int]:
+    """`fleet_refinement(f_best, ladder, ladder[0], ladder[-1], every)`, memoised."""
+    key = (f_best, tuple(ladder), every)
     hit = _FLEET_REFINEMENT_CACHE.get(key)
     if hit is None:
         hit = _FLEET_REFINEMENT_CACHE[key] = fleet_refinement(
-            f_best, ladder, ladder[0], ladder[-1])
+            f_best, ladder, ladder[0], ladder[-1], every)
     return hit
 
 

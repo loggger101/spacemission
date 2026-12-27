@@ -76,7 +76,7 @@ CLAUDE.md means the files here.
 
 ## Releases and stamps
 
-Current: calc `1.50.1`, spacemission `0.4.1` (checked by `check_docs.py`).
+Current: calc `1.51.0`, spacemission `0.5.0` (checked by `check_docs.py`).
 
 - **Changing any number a run produces means bumping `pipeline_version`.**
   Bumping it does not mean a number moved. Comments, docstrings and console
@@ -127,6 +127,7 @@ are under `frozen/` in spacesheet).
 | calc 1.32.0 | `model_isru_processing` / `isru_processing_usd_per_kg` | True / 0.0 | False / 50.0 |
 | calc 1.45.0 | sixteen General_Research method flags (versions.md master v1.73.0 lists them; `verify.RESET_FIELDS` holds them) | True | False |
 | calc 1.50.0 | `search_ep_layout`, `finish_settle_repairs` | True | False |
+| calc 1.51.0 | `concentration_narrowing_rounds` / `refine_every_fleet_size` | 4 / True | 0 / False |
 
 Traps in that table:
 - `apply_wacc_compounding` off makes `model_programme_calendar` (still True)
@@ -254,9 +255,13 @@ Traps in that table:
 - **Survivor-property columns undercount a constraint**: a ceiling can change
   the winner while no winning row is bound.
 - **Tightening a constraint can improve a searched row** because the fleet
-  ladder is coarse-then-refine, not exhaustive. Settle it with a
+  ladder is coarse-then-refine, not exhaustive: since calc 1.51.0 it prices
+  every size in the best rung's bracket and none outside it. Settle it with a
   fixed-programme comparison (revenue is monotone there) before calling a
-  defect; do not make the ladder exhaustive on a few rows' evidence.
+  defect.
+- **A finer inner search can worsen a row**: a better fleet at one ratio moves
+  the centre the next search closes in on. Count the worse rows of a search
+  change, and trace them, before calling it an improvement.
 - **`earth_surface` searched cells sit at `max_fleet_ships` on every row**: they
   are the ladder's top rung, not optima.
 - **A count is not a test of a gate.** "Zero survive" is a population fact;
@@ -493,7 +498,8 @@ cheap items; the ranking changes. Each of these looks like a win and is closed:
 | `nickel-iron`'s missing market ceiling | declined until `earth_surface` is re-run |
 | ISRU methalox (Sabatier, carbon route) | declined: bound by the rig cap; carbon gasification has no source |
 | a GPU port | the RTX 2080 Ti is 7.6x slower than the CPU at fp64 `exp`; fp32 breaks bit-identity |
-| an exhaustive fleet ladder | declined; the combo bound below prunes instead |
+| an exhaustive fleet ladder | declined; calc 1.51.0 prices the best rung's whole bracket, which was the best of all 64 sizes on 99.5% of 6,881 bodies or more, for about a fifth of the rungs |
+| a finer first sweep (`concentration_search_steps` 25) | gains less than calc 1.51.0's four rounds of narrowing, for five times the extra time or more |
 | memoising `_hold_refining` | bit-identical, and no wall-clock gain: its repeated calls are the cheap early returns |
 | sorting combos by their bound | makes ties depend on the order; the highest bound alone goes first instead (calc 1.49.12) and gets most of what an order could |
 | remembering candidates already evaluated | 47 of 1.8 million repeat one |

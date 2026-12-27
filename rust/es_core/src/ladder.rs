@@ -348,6 +348,9 @@ struct Cbs<'a, 'py> {
     cal_args: Option<(f64, f64)>,
     pm_args: Option<(f64, f64, f64)>,
     fleet_ladder: Option<Vec<i64>>,
+    /// calc 1.51.0: whether the refinement prices its whole bracket; None
+    /// (absent or not a bool) asks Python for the sizes instead
+    every_fleet: Option<bool>,
     audit: bool,
     /// [answered natively, answered by Python, native/Python mismatches,
     ///  native answers held to Python's and found equal (audit)]
@@ -865,9 +868,9 @@ const RUN_REQUIRED: [&str; 24] = [
     "n_floor", "market_pool", "calendar", "learning", "mining_rel", "price",
     "refine",
 ];
-const RUN_OPTIONAL: [&str; 8] = ["rel_alpha", "p_mature", "rung_hook",
+const RUN_OPTIONAL: [&str; 9] = ["rel_alpha", "p_mature", "rung_hook",
                                  "sale_terms", "surplus_frac", "engineered", "sale_hook",
-                                 "fleet_ladder"];
+                                 "fleet_ladder", "every_fleet"];
 
 /// A keyword's slot in `Got` (generated from the two tables above, which stay
 /// the authority; `run_input_matches_tables` holds them together).
@@ -905,6 +908,7 @@ fn run_input(name: &str) -> Option<usize> {
         "engineered" => 29,
         "sale_hook" => 30,
         "fleet_ladder" => 31,
+        "every_fleet" => 32,
         _ => return None,
     })
 }
@@ -912,7 +916,7 @@ fn run_input(name: &str) -> Option<usize> {
 /// `run`'s keywords by slot, read once per call; indexed by name like the
 /// map it replaces (a missing required name has already been refused).
 struct Got<'py> {
-    v: [Option<Bound<'py, PyAny>>; 32],
+    v: [Option<Bound<'py, PyAny>>; 33],
 }
 
 impl<'py> std::ops::Index<&str> for Got<'py> {
@@ -979,8 +983,8 @@ fn run_ladder_in(
     // `if len(programmes) > 1:` -- always, here: calc.py only calls with >1.
     // M3e: `_fleet_refinement_cached(best_f, fleet_ladder)` natively when the
     // ladder was given (it is the UNFILTERED one, so it is passed, not derived)
-    let nat = cb.fleet_ladder.as_ref().filter(|l| !l.is_empty())
-        .and_then(|l| helpers::fleet_refinement(best_f, l, l[0], l[l.len() - 1]));
+    let nat = cb.fleet_ladder.as_ref().filter(|l| !l.is_empty()).zip(cb.every_fleet)
+        .and_then(|(l, every)| helpers::fleet_refinement(best_f, l, l[0], l[l.len() - 1], every));
     let fleets = match nat {
         Some(v) if !x.audit => {
             cb.helper_stats[0] += 1;
@@ -1063,7 +1067,7 @@ impl ProgrammeLadder {
     #[pyo3(signature = (**kwargs))]
     fn run<'py>(&self, py: Python<'py>, kwargs: Option<&Bound<'py, PyDict>>) -> PyResult<Bound<'py, PyTuple>> {
         let kw = kwargs.ok_or_else(|| PyTypeError::new_err("ProgrammeLadder.run takes keywords"))?;
-        let mut got = Got { v: Default::default() };
+        let mut got = Got { v: std::array::from_fn(|_| None) };
         for (k, v) in kw.iter() {
             let name = k.downcast_exact::<PyString>()?.to_cow()?;
             let Some(i) = run_input(&name) else {
@@ -1214,6 +1218,7 @@ impl ProgrammeLadder {
             cal_args,
             pm_args,
             fleet_ladder,
+            every_fleet: got.get("every_fleet").and_then(|v| exact_b(v)),
             audit: self.audit,
             helper_stats: [0; 4],
             rungs: hook.as_ref().map(|_| Vec::new()),
@@ -1476,7 +1481,8 @@ pub(crate) fn key_native(x: &ProgIn, pro: &Pro, tr: Option<&mut LadderTrace>) ->
         shared: None, lc_key: None, cal_key: None, pm_key: None,
         lc_rate: pro.lc_rate, cal_args: pro.wacc.map(|w| (pro.cadence, w)),
         pm_args: Some((x.p_first, x.rel_alpha, x.p_mature)),
-        fleet_ladder: Some(fleet_ladder), audit: false, helper_stats: [0; 4],
+        fleet_ladder: Some(fleet_ladder), every_fleet: Some(x.dials.every_fleet),
+        audit: false, helper_stats: [0; 4],
         rungs: tr.as_ref().map(|_| Vec::new()), sales: tr.as_ref().map(|_| Vec::new()),
     };
     let mut stats = [0u64; 7];
