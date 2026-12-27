@@ -292,6 +292,7 @@ RESET_FIELDS = (
     # 8 run with the search on, so check 8 audits the bounds at every size it tries
     "search_rig_size", "rig_size_min_kg", "rig_size_max_kg",
     "rig_size_narrowing_rounds", "mining_hardware_kg",
+    "search_load", "load_search_rounds", "surplus_price_curve", "vehicle_access",
 )
 
 

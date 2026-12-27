@@ -22,6 +22,7 @@ choose.
 """
 import functools
 import json
+import math
 from typing import (Any, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple,
                     Union)
 
@@ -1114,6 +1115,23 @@ def _delivery_window_yr(
     return (first + (n - 1) * steady) / n
 
 
+def _surplus_ceilings(start: float, end: float, elasticity: float) -> float:
+    """What cargo fetches between two amounts past a ceiling, both in ceilings
+    and `1 <= start <= end`, in ceilings sold at the full price.
+
+    Demand of constant elasticity that takes one ceiling at the full price
+    takes `x` of them at `x ** (-1 / elasticity)` of it.  Each kilogram sells at
+    the price that clears it and those before it keep theirs, so this is the
+    area under that curve.  Below an elasticity of 1 it is finite however much
+    is sold: at 0.5 all the cargo past a ceiling is never worth more than the
+    ceiling was.
+    """
+    e = 1.0 - 1.0 / elasticity
+    if e == 0.0:
+        return math.log(end / start)
+    return (end ** e - start ** e) / e
+
+
 def _capped_sale_value(
     sale_terms: List[Tuple[float, float, float, str]], window_yr: float,
     surplus_price_frac: float = 0.0,
@@ -1169,6 +1187,11 @@ def _capped_sale_value(
     sells   = surplus_price_frac > 0.0
     remaining: Dict[str, float] = {}
     grants: Dict[int, float] = {}
+    # The curve's: ceilings sold so far in a market that is full, and what each
+    # phase's surplus fetches as a multiple of its price.  Dearest first, as the
+    # ceiling itself is granted.
+    past: Dict[str, float] = {}
+    fetched: Dict[int, float] = {}
     for i in sorted(range(len(sale_terms)), key=lambda t: -sale_terms[t][1]):
         kg, _price, mkt, key = sale_terms[i]
         allowance = remaining.get(key)
@@ -1176,6 +1199,13 @@ def _capped_sale_value(
             allowance = mkt * window_yr
         grants[i] = allowance if kg > allowance else kg
         remaining[key] = 0.0 if kg > allowance else allowance - kg
+        if surplus_price_frac < 0.0 and kg > allowance:
+            ceiling = mkt * window_yr
+            if ceiling > 0.0:
+                start = past.get(key, 1.0)
+                end = start + (kg - allowance) / ceiling
+                fetched[i] = ceiling * _surplus_ceilings(start, end, -surplus_price_frac)
+                past[key] = end
     for i, (kg, price, _mkt, _key) in enumerate(sale_terms):
         granted = grants[i]
         if kg > granted:
@@ -1188,6 +1218,9 @@ def _capped_sale_value(
                 # off: at `sells` False not one float below differs from
                 # v1.21.2, which is what lets the campaign's cells reproduce.
                 value   += over * price * surplus_price_frac
+                surplus += over
+            elif i in fetched:
+                value   += fetched[i] * price
                 surplus += over
             else:
                 unsold  += over

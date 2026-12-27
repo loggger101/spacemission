@@ -72,6 +72,12 @@ class CalcConfig:
     # Rounds that close in on the best size after the doublings and halvings.
     # Each halves the spacing, so two leave the sizes a fifth apart.
     rig_size_narrowing_rounds: int   = 2
+    # Try loads smaller than the most the mission could carry home, together with
+    # how hard to concentrate them.  It works from the best mission found, so it
+    # is quick, and no asteroid gets worse.  Off flies the most it can carry.
+    search_load:               bool  = True
+    # How many times that search halves its steps; four end under 1%.
+    load_search_rounds:        int   = 4
 
     # A FLOOR, not the whole return dry mass: `return_structure_frac_of_payload`
     # adds 15% of the haul on top of it.  Flat 500 kg gave 250:1
@@ -467,8 +473,9 @@ class CalcConfig:
     # 2024/077).  Nothing here measures PGM demand, so 0.5 is a judgement, and
     # on the generous side.  Raising it makes the market absorb more before
     # the price moves.
-    # Read ONLY when `market_model` is "elasticity"; the other three modes hold
-    # price flat and bound quantity instead.
+    # Read when `market_model` is "elasticity", where the whole load takes the
+    # lower price, and by `surplus_price_curve`, where only the cargo past a
+    # ceiling does; everything else holds price flat and bounds quantity instead.
     demand_elasticity:         float = 0.5
 
     # ─── SURPLUS OVER THE CEILING SELLS, AT A DISCOUNT  (v1.22.0) ────────────
@@ -508,6 +515,15 @@ class CalcConfig:
     # A SCENARIO DIAL: no price-response or market-clearing evidence for any
     # commodity or destination backs 0.5 (GR rc-465); 0.0 and 1.0 bound it.
     surplus_price_fraction:    float = 0.5
+    # Let the price keep falling the further past the ceiling the cargo goes,
+    # instead of the flat fraction above.  Each extra kilogram sells at the price
+    # that clears it, on a demand curve of `demand_elasticity`; what sold within
+    # the ceiling keeps the full price.  At 0.5 the second ceiling's worth of
+    # cargo fetches half and everything past it together the other half, so
+    # flooding a market stops paying.  A scenario dial like the fraction: nothing
+    # measures the elasticity of a market that does not exist yet.  Needs
+    # `sell_surplus_at_discount`.  Off is the flat fraction, as calc 1.51.0.
+    surplus_price_curve:       bool  = True
 
     # ─── MODELLING COMPLETENESS, PART 2  (v1.8.0) ────────────────────────────
     # RIG SERVICE LIFE AND TERMINAL VALUE.  The rig was amortised across
@@ -1212,6 +1228,11 @@ class CalcConfig:
     # 10,000 g launchers live, and max_payload_accel_g is what keeps them out
     # once they are admitted.
     operational_vehicles_only: bool = True
+    # Who has to be able to book the rocket.  "any" flies every one that flies,
+    # including NASA's SLS and rockets whose last flights are sold.  "on_sale"
+    # drops those two kinds.  "open" also drops the ones a buyer needs the right
+    # nationality for, which is most of China's and Russia's.
+    vehicle_access:            str   = "on_sale"
     # v1.11.0.  Module 3 v1.9.0 grew the propellant table from 7 rows to 40,
     # and 17 of the additions are development or concept hardware: nuclear
     # thermal, VASIMR, fusion, an Orion pulse drive.  Left ungated, a search

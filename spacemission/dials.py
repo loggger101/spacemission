@@ -25,6 +25,7 @@ PATHS = ("input_dir", "output_dir", "transportation_subdir", "asteroid_catalog_f
 # list, and the comment says who has them.
 CHOICES = {
     "delivery_destination": None,          # the keys of calc.DELIVERY_ARCHITECTURES
+    "vehicle_access": ["any", "on_sale", "open"],
     "market_model": None,                  # calc.MARKET_MODELS
     "selection_objective": ["cost_revenue_ratio", "profit"],
     # Only consulted when eval_row_cap > 0.  "stride" samples the whole
@@ -52,6 +53,7 @@ BOUNDS = {
     "rig_size_min_kg":                   (1.0, 100_000.0, 100.0),
     "rig_size_max_kg":                   (1.0, 100_000.0, 100.0),
     "rig_size_narrowing_rounds":         (0, 5, 1),
+    "load_search_rounds":                (0, 8, 1),
     "return_vehicle_dry_kg":             (0.0, 50_000.0, 50.0),
     "return_structure_frac_of_payload":  (0.0, 3.0, 0.01),
     "max_mining_fraction":               (0.0, 1.0, 0.01),
@@ -127,6 +129,7 @@ GROUPS = [
             "selection_objective",
             "optimise_architecture_per_asteroid",
             "search_rig_size",
+            "search_load",
         ],
     ),
     (
@@ -198,6 +201,7 @@ GROUPS = [
             "demand_elasticity",
             "sell_surplus_at_discount",
             "surplus_price_fraction",
+            "surplus_price_curve",
         ],
     ),
     (
@@ -211,6 +215,7 @@ GROUPS = [
             "use_aerocapture_return",
             "use_isru_return_propellant",
             "use_per_asteroid_dv",
+            "vehicle_access",
             "operational_vehicles_only",
             "operational_propellants_only",
             "allow_rtg_power",

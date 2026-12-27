@@ -243,8 +243,8 @@ with them:
   the water ion thruster 46%. Iodine flew 3%, and 11 of the best 20.
 - **Launch vehicles.** Of the 76 rows the default search flies all 48
   operational ones, though only 20 of them are open to any buyer: the table
-  says who can book each (`availability`), and this model does not read it. It
-  leaves out anything over `max_payload_accel_g`, because it cannot send the
+  says who can book each (`availability`), and `vehicle_access` can keep the
+  search to those (off by default: `"any"`). It leaves out anything over `max_payload_accel_g`, because it cannot send the
   fragile half of a mission on another launcher, and anything that does not
   start from Earth.
 - **Storage systems.** This model does not load the table. A tank's mass comes
@@ -309,6 +309,10 @@ Three things it does not see:
   with its digger, and no source here says where that stops paying.
 - **Developing a rig costs the same at any size.** A 16-tonne one surely costs more.
 - **The rig's own volume is not held to the fairing**, only the cargo and the fuel are.
+
+**`search_load`** (on by default) lets the winner fly less than a full hold, and concentrate
+to suit, over `load_search_rounds` rounds. It starts at the full hold and
+keeps a smaller one only when it is better.
 
 ### How hard to concentrate is an economic decision
 
@@ -606,6 +610,15 @@ at every fleet size. So `max_fleet_ships` is a numerical bound, and the
 fleet-bound hit rate and a cap-sensitivity check decide whether a reported
 optimum is interior. A wall is the `surplus_price_fraction = 0` end of the same
 model, and `1.0` removes the ceiling altogether.
+
+**`surplus_price_curve` closes that hole, and is off by default.** With it each
+kilogram past the ceiling sells for less than the one before, down a demand
+curve of elasticity `demand_elasticity` that passes through the full price at
+the ceiling. Only the cargo past the ceiling is cheaper; the load up to it keeps
+its price. At the default elasticity of 0.5 no quantity ever earns more than
+twice what the ceiling does, where the flat fraction pays for any quantity.
+Just past the ceiling the curve pays MORE than half price, so a single mission
+can come out better with it.
 
 **In a concentrated load the discount changes what the ship carries, not just
 what it is paid.** Each phase now appears in the knapsack twice, at full price

@@ -974,7 +974,9 @@ pub fn shape(x: &mut Shape<'_>) -> Next3 {
     let market_ready = mission_duration_yr > 0.0 && x.has_phases && x.has_markets;
     let saturation_applies = market_ready && x.market_mode == "elasticity";
     let capacity_applies = market_ready && x.market_mode == "capacity_cap";
-    let surplus_frac = if x.sell_surplus_at_discount {
+    let surplus_frac = if x.sell_surplus_at_discount && x.surplus_price_fraction < 0.0 {
+        x.surplus_price_fraction // the curve's: `surplus_terms`
+    } else if x.sell_surplus_at_discount {
         py_min(1.0, py_max(0.0, x.surplus_price_fraction))
     } else {
         0.0

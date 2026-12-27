@@ -25,6 +25,12 @@ extern "C" {
     /// The C runtime's `pow`, which is what CPython's float `**` calls.
     /// Declared rather than `f64::powf`, which LLVM may fold or rewrite.
     fn pow(x: f64, y: f64) -> f64;
+    fn log(x: f64) -> f64;
+}
+
+/// `math.log(x)` of a positive finite float, else None.
+pub(crate) fn py_log(x: f64) -> Option<f64> {
+    (x.is_finite() && x > 0.0).then(|| unsafe { log(x) })
 }
 
 /// CPython's `float.__pow__` for the cases this module can reach, else None

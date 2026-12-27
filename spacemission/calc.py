@@ -4661,6 +4661,22 @@ def _damp_blend(base: Tuple[float, ...], target: Tuple[float, ...],
     return tuple(b + step * (t - b) for b, t in zip(base, target))
 
 
+def surplus_terms(config: CalcConfig) -> float:
+    """What the sale is told about cargo past a ceiling, as one number.
+
+    0.0 is a wall, above it the flat fraction of full price it fetches, and
+    below it (calc 1.52.0, `surplus_price_curve`) minus the elasticity of the
+    demand it is sold into.  One number because it is what every caller, the
+    Rust ladder's included, already carries.
+    """
+    if not config.sell_surplus_at_discount:
+        return 0.0
+    if config.surplus_price_curve:
+        return -float(config.demand_elasticity)
+    # Clamped as well as refused at the start of a run: see `price_programme`.
+    return min(1.0, max(0.0, float(config.surplus_price_fraction)))
+
+
 def _evaluate_combo_at_ratio(
     asteroid_row:      Row,
     vehicle:           Row,
@@ -6020,8 +6036,7 @@ def _evaluate_combo_at_ratio(
     # in a normal run this clamp never fires; it is here because a harness can
     # reach this function without going through that check, and a silently
     # inverted invariant is the worst failure this module has.
-    surplus_frac = (min(1.0, max(0.0, float(config.surplus_price_fraction)))
-                    if config.sell_surplus_at_discount else 0.0)
+    surplus_frac = surplus_terms(config)
     # v1.21.2: (kg, price, ceiling_kg_per_yr, market_key).  The key is what
     # lets every consumer below pool phases that sell into ONE market; see
     # `phase_market_key`.
@@ -7873,7 +7888,8 @@ def _m3f_body_dicts(asteroid_row: Row, bulk_value_per_kg: float,
         market_mode=market_mode or _market_mode(config),
         has_markets=markets is not None,
         sell_surplus_at_discount=bool(config.sell_surplus_at_discount),
-        surplus_price_fraction=float(config.surplus_price_fraction),
+        surplus_price_fraction=(surplus_terms(config) if config.surplus_price_curve
+                                else float(config.surplus_price_fraction)),
         phases=[(n, float(f), float(pr), float(phase_market_kg(markets, n)),
                  str(phase_market_key(markets, n))) for n, f, pr in (phases or [])],
         model_reliability=bool(config.model_reliability),
@@ -8082,11 +8098,11 @@ def _bound_key(asteroid_row, vehicle, propellant, bulk_value_per_kg,
         tps_frac=tps_frac, power_mode=power_mode)[0]
 
 
-def _m3f_solve(h, cand: Dict[str, Any]):
+def _m3f_solve(h, cand: Dict[str, Any], cap_kg: Optional[float] = None):
     """One candidate through an `es_core.M3fHandle`: its key, None, or
     `_HANDED_BACK` for the Python to evaluate (calc 1.49.4)."""
     hook = _ES_FRAME_HOOK
-    res = h.key(cand, trace=hook is not None)
+    res = h.key(cand, cap=cap_kg, trace=hook is not None)
     kind = res[0]
     if kind == "handback":
         _FRAME_COUNTS[1] += 1
@@ -8437,6 +8453,15 @@ def _truthy(series: pd.Series, default: bool) -> pd.Series:
     return parsed.fillna(default).astype(bool)
 
 
+# `vehicle_access`: the Stage 3 `availability` values each choice flies, None
+# for all of them.
+VEHICLE_ACCESS: Dict[str, Optional[Tuple[str, ...]]] = {
+    "any": None,
+    "on_sale": ("open", "restricted"),
+    "open": ("open",),
+}
+
+
 def candidate_combos(
     catalogs: Dict[str, pd.DataFrame],
     config:   CalcConfig,
@@ -8486,6 +8511,11 @@ def candidate_combos(
         # rocket by omission, not a railgun.  Same defensive default as the
         # rest of the Module 3 reads.
         vdf = vdf[~(accel > config.max_payload_accel_g)]
+    # Who can book it (calc 1.52.0).  A table without the column cannot say, and
+    # a filter that then passed everything would answer another question.
+    sold = VEHICLE_ACCESS[config.vehicle_access]
+    if sold is not None:
+        vdf = vdf[vdf["availability"].isin(sold)]
     if config.candidate_vehicles is not None:
         vdf = vdf[vdf["name"].isin(config.candidate_vehicles)]
 
@@ -9142,7 +9172,7 @@ def _search_combos(asteroid_row, combos, config, dv_resolved, power_modes, ctx,
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# THE RIG'S SIZE  (calc 1.52.0)
+# THE RIG'S SIZE AND THE LOAD  (calc 1.52.0)
 # ─────────────────────────────────────────────────────────────────────────────
 # The rig is a config constant everywhere below `evaluate_asteroid`, so another
 # size is the same search under a copy of the config.  What the copies share
@@ -9183,8 +9213,8 @@ def _rig_run(config: CalcConfig) -> Dict[str, Any]:
 
 
 def _search_rigs(search, config, ctx):
-    """The best rig for one body: `(best, won, config, ctx)` of the size that
-    won, `best` None where no size flies.
+    """The best rig for one body: `[(key, best, won, config, ctx), ...]`, best
+    first, one entry per size that beat every size before it.
 
     `search(config, ctx, start_key)` is `_search_combos` for this body.  The
     configured size goes first and starts from nothing, so it answers exactly
@@ -9201,7 +9231,7 @@ def _search_rigs(search, config, ctx):
     run = _rig_run(config)
     sizes, at = run["sizes"], run["at"]
     step = 2 ** max(0, int(config.rig_size_narrowing_rounds))
-    answer = (None, None, config, ctx)
+    found = []
     tried: List[int] = []
     best_key = (-np.inf, -np.inf)
     best_k = None
@@ -9209,7 +9239,7 @@ def _search_rigs(search, config, ctx):
 
     def fly(k):
         """Price one size, starting from the best key so far."""
-        nonlocal answer, best_key, best_k
+        nonlocal best_key, best_k
         global _LOOP_GRID, _NATIVE_RUN
         tried.append(k)
         if k == 0:
@@ -9224,7 +9254,8 @@ def _search_rigs(search, config, ctx):
         here = ctx._replace(throughput_cap_kg=max_payload_by_throughput_kg(cfg))
         key, best, won = search(cfg, here, best_key)
         if best is not None:
-            answer, best_key, best_k = (best, won, cfg, here), key, k
+            best_key, best_k = key, k
+            found.insert(0, (key, best, won, cfg, here))
 
     try:
         fly(0)
@@ -9239,7 +9270,97 @@ def _search_rigs(search, config, ctx):
                     fly(k)
     finally:
         _LOOP_GRID, _NATIVE_RUN = grid, native
-    return answer
+    return found
+
+
+def _search_load(solve, best, config: CalcConfig):
+    """The load worth flying, from the winning mission's: `(key, best)`.
+
+    Everywhere else the load is whatever the binding limit allows (the rocket,
+    the dig, the hold), and a smaller one is tried only where a fleet overfills
+    a market (`_LOAD_RESIZE_TRIES`).  This tries smaller loads on their merits.
+    Two moves matter and they are different: fly less and dig for less time, or
+    fly less and concentrate it harder from the same dig.  So it searches the
+    load and the concentration ratio together: four smaller loads each way
+    first, then steps in every direction from the best, halved until they are
+    under 1%.  A raw load has no ratio and only the load moves.
+
+    `solve(ratio, beneficiate, cap_kg)` is one candidate's key under a ceiling on
+    its load.  The mission it starts from stays unless something beats it, so no
+    body gets worse.
+    """
+    best_key = selection_key(best, config)
+    conc = bool(best["_beneficiate"])
+    top = float(config.max_concentration_ratio)
+    load, ratio = float(best["max_payload_kg"]), float(best["_target_ratio"])
+    seen = {(load, ratio)}
+    at = (load, ratio)
+
+    def attempt(m, r):
+        """Price one load at one ratio; True where it is the best so far."""
+        nonlocal best, best_key, at
+        if conc:
+            r = min(top, max(1.0, r))
+        if (m, r) in seen or not m > 0.0:
+            return False
+        seen.add((m, r))
+        res = solve(r, conc, m)
+        key = selection_key(res, config)
+        if res is None or not key > best_key:
+            return False
+        best, best_key, at = dict(res), key, (m, r)
+        # evaluated again from the top under this ceiling, repairs and all
+        best["_link"] = (m, 0, 0, None, True, False, None)
+        return True
+
+    for j in range(1, 5):
+        f = 2.0 ** (-j / 4.0)
+        attempt(load * f, ratio)
+        if conc:
+            attempt(load * f, ratio / f)
+    ways = ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, 1), (1, -1)) if conc else ((-1, 0), (1, 0))
+    octave = 1.0 / 8.0
+    for _ in range(max(0, int(config.load_search_rounds))):
+        for _move in range(8):
+            m, r = at
+            hit = [attempt(m * 2.0 ** (a * octave), r * 2.0 ** (b * octave)) for a, b in ways]
+            if not any(hit):
+                break
+        octave /= 2.0
+    return best_key, best
+
+
+def _candidate_solver(asteroid_row, won, config, ctx, bulk_value, ops_df,
+                      phases, markets, market_mode, refinery, best_phase_value):
+    """`solve(ratio, beneficiate, cap_kg)`: the winning combo's key at another
+    ratio and under a ceiling on its load, from Rust where it answers."""
+    (vehicle, propellant, dv_out, dv_ret, aero, isru, apsis, power_mode,
+     dv_capture, tps_frac) = won
+    native = None
+    if _NATIVE_FRAME and _ES_CORE is not None and not _KEY_ONLY_AUDIT:
+        native = _m3f_handle(asteroid_row, vehicle, propellant, bulk_value, ops_df,
+                             config, phases, markets, isru, ctx, market_mode,
+                             refinery)
+
+    def solve(ratio, beneficiate, cap_kg):
+        """One candidate under one ceiling."""
+        if native is not None:
+            res = _m3f_solve(native, dict(
+                dv_out_m_s=dv_out, dv_ret_m_s=dv_ret, aero=aero,
+                tps_frac=tps_frac, isru=bool(isru), power_rtg=power_mode == "rtg",
+                target_ratio=ratio, beneficiate=beneficiate,
+                dv_capture_m_s=dv_capture, relax=False), cap_kg)
+            if res is not _HANDED_BACK:
+                return res
+        return _evaluate_combo_at_ratio(
+            asteroid_row, vehicle, propellant, bulk_value, dv_out, dv_ret,
+            ops_df, config, best_phase_value_per_kg=best_phase_value,
+            phases=phases, target_ratio=ratio, beneficiate=beneficiate,
+            markets=markets, market_mode=market_mode, aero=aero, isru=isru,
+            rendezvous_apsis=apsis, power_mode=power_mode, ctx=ctx,
+            refinery=refinery, payload_cap_kg=cap_kg, dv_capture_m_s=dv_capture,
+            tps_frac=tps_frac, key_only=True)
+    return solve
 
 
 def evaluate_asteroid(
@@ -9378,11 +9499,25 @@ def evaluate_asteroid(
     # config and context of the size that won are the ones the row is written
     # from below.  Off, this is the one search it always was.
     if config.search_rig_size and float(config.mining_hardware_kg) > 0.0:
-        best, won, config, ctx = _search_rigs(search, config, ctx)
+        found = _search_rigs(search, config, ctx)
     else:
-        _key, best, won = search(config, ctx)
-    if best is None:
+        key, best, won = search(config, ctx)
+        found = [(key, best, won, config, ctx)] if best is not None else []
+    if not found:
         return None
+    if config.search_load:
+        if not key_only:
+            raise RuntimeError("search_load needs the key-only search")
+        polished = []
+        for key, best, won, cfg, here in found:
+            key, best = _search_load(
+                _candidate_solver(asteroid_row, won, cfg, here, bulk_value,
+                                  ops_df, phases, markets, market_mode, refinery,
+                                  best_phase_value), best, cfg)
+            polished.append((key, best, won, cfg, here))
+        found = polished
+    # the first of equals, which is the order the sizes were found in
+    _key, best, won, config, ctx = max(found, key=lambda f: f[0])
 
     if key_only:
         # The winner, evaluated in full with the arguments `evaluate_combo`'s
