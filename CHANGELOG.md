@@ -17,6 +17,26 @@ the releases with the measurement behind each, and the config fields and output
 columns every stamp added, which is what says whether an archived CSV can
 answer a question.
 
+## Unreleased
+
+**First versions, all off by default: with every one off no number moves**
+(`verify.py check` against calc 1.51.0, and samples of all eight destinations).
+The stamp has not been raised; it has to be before a release.
+
+- `search_rig_size`, with `rig_size_min_kg`, `rig_size_max_kg` and
+  `rig_size_narrowing_rounds`: the mining rig's mass is searched. Adds the
+  column `mining_rig_kg`, on these runs only.
+- `search_load`, with `load_search_rounds`: the winner may fly less than a full
+  hold.
+- `surplus_price_curve`: cargo past a ceiling sells down a demand curve
+  (`demand_elasticity`) in place of a flat fraction. Python and Rust, so the
+  engine needs a release of its own first.
+- `vehicle_access`: `"any"`, `"on_sale"` or `"open"`, by the vehicle table's
+  `availability`.
+- `spacemission.together`: programmes picked one after another over several
+  destinations, each using up its share of the markets it sells into. Nothing
+  calls it.
+
 ## 0.6.0 - 2026-12-26
 
 **calc `1.51.0`, unchanged: no number moves.** The Rust engine has a version and
