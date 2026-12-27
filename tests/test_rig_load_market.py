@@ -186,11 +186,26 @@ def test_a_programme_takes_what_it_sells_and_no_more_than_there_is():
     # 2 missions, 1 ship: deliveries over 5 + 3 = 8 years, so one every 4
     row = dict(programme_missions=2, missions_per_ship=2, mission_duration_yr=5.0,
                campaign_cadence_yr=3.0, payload_mix="water 6,000kg; platinum 40kg")
-    sold = together.sold_kg_per_yr(row, prices("shipped to Earth"), "lunar_surface")
+    sold = together.sold_kg_per_yr(row, prices("shipped to Earth"), "lunar_surface", {})
     assert sold == {("lunar_surface", "in-space propellant"): 1000.0, ("earth", "platinum"): 10.0}
     left = together._left(prices("shipped to Earth"),
                           together.market_pools(prices("shipped to Earth"), "mars_surface"), sold)
     assert list(left["annual_market_kg"]) == [1000.0, 40.0]
+
+
+def test_unsorted_rock_uses_its_markets_too(monkeypatch):
+    """A raw load has no payload mix, and once took nothing from anyone."""
+    monkeypatch.setattr(calc, "asteroid_phase_table",
+                        lambda target, minerals: [("water", 0.1, 1.0), ("platinum", 0.4, 1.0)])
+    for blank in ("", None, float("nan")):
+        row = dict(programme_missions=1, missions_per_ship=1, mission_duration_yr=1.0,
+                   campaign_cadence_yr=0.0, payload_mix=blank, max_payload_kg=50.0)
+        sold = together.sold_kg_per_yr(row, prices("shipped to Earth"), "lunar_surface", {})
+        assert sold == {("lunar_surface", "in-space propellant"): pytest.approx(10.0),
+                        ("earth", "platinum"): pytest.approx(40.0)}
+    monkeypatch.setattr(calc, "asteroid_phase_table", lambda target, minerals: [])
+    with pytest.raises(ValueError):
+        together.sold_kg_per_yr(row, prices("shipped to Earth"), "lunar_surface", {})
 
 
 def test_the_second_programme_goes_where_there_is_still_a_market(monkeypatch):

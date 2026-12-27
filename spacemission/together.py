@@ -67,8 +67,30 @@ def market_pools(minerals: pd.DataFrame, destination: str) -> List[Pool]:
             for h, i in zip(home, ids)]
 
 
-def sold_kg_per_yr(row: Dict[str, Any], minerals: pd.DataFrame,
-                   destination: str) -> Dict[Pool, float]:
+def _cargo_kg(row: Dict[str, Any], minerals: pd.DataFrame,
+              target: Dict[str, Any]) -> Dict[str, float]:
+    """What a mission carries, by phase.
+
+    A concentrated load is written out in the row.  A raw one is not: it is the
+    body's own rock, in the body's own proportions, as Stage 4 sells it.
+    """
+    mix = str(row.get("payload_mix") or "")
+    parts = [p.rpartition(" ") for p in mix.split("; ") if p.endswith("kg")]
+    if parts:
+        return {phase: float(kg[:-2].replace(",", "")) for phase, _, kg in parts}
+    phases = calc.asteroid_phase_table(target, minerals)
+    whole = sum(frac for _name, frac, _usd in phases)
+    if not whole > 0.0:
+        raise ValueError("%s: neither a payload mix nor a composition"
+                         % target.get("designation"))
+    out: Dict[str, float] = {}
+    for name, frac, _usd in phases:
+        out[name] = out.get(name, 0.0) + float(row["max_payload_kg"]) * frac / whole
+    return out
+
+
+def sold_kg_per_yr(row: Dict[str, Any], minerals: pd.DataFrame, destination: str,
+                   target: Dict[str, Any]) -> Dict[Pool, float]:
     """What a programme sells a year in each market, up to that market's ceiling.
 
     The ceiling binds a delivery over the time since the last one, so a load over
@@ -83,14 +105,11 @@ def sold_kg_per_yr(row: Dict[str, Any], minerals: pd.DataFrame,
     window = (float(row["mission_duration_yr"])
               + (waves - 1.0) * float(row["campaign_cadence_yr"])) / n
     out: Dict[Pool, float] = {}
-    for part in str(row["payload_mix"]).split("; "):
-        phase, _, kg = part.rpartition(" ")
-        if not kg.endswith("kg"):
-            continue
+    for phase, kg in _cargo_kg(row, minerals, target).items():
         key, ceiling = calc.phase_market_key(markets, phase), calc.phase_market_kg(markets, phase)
         if ceiling == float("inf") or key not in where:
             continue
-        rate = float(kg[:-2].replace(",", "")) / window
+        rate = kg / window
         out[where[key]] = min(ceiling, out.get(where[key], 0.0) + rate)
     return out
 
@@ -147,7 +166,7 @@ def fly_together(worlds: Dict[str, World], programmes: int,
             heapq.heappush(heap, (ratio, d, name, len(picked)))
             continue
         row, ratio = price(d, name)
-        for pool, kg in sold_kg_per_yr(row, tables[d], d).items():
+        for pool, kg in sold_kg_per_yr(row, tables[d], d, worlds[d].targets[name]).items():
             taken[pool] = taken.get(pool, 0.0) + kg
         for other, w in worlds.items():
             tables[other] = _left(w.catalogs["minerals"], pools[other], taken)
