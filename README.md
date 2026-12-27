@@ -103,6 +103,12 @@ its dashboard shows every one there is.
 | `rig_size_min_kg` | `500.0` | The smallest rig the search may pick. A judgement, and ordinary asteroids feel it |
 | `rig_size_max_kg` | `16_000.0` | The largest |
 | `size_ep_on_flown_load` | `True` | Size the electric stage on the fuel the mission burns. **Default since calc v1.52.0**; `False` is the earlier model, whose engine is far too small wherever the return fuel is made at the asteroid. See [Low-thrust trip time](MODEL.md#gaps-in-what-the-model-charged-for) |
+| `search_burn_time` | `True` | Give each asteroid the burn time that makes its best mission, between `burn_time_min_yr` and `burn_time_max_yr`, instead of `ep_target_thrust_yr` for all. **Default since calc v1.52.0**; `False` burns the one time. See [the searches](MODEL.md#so-are-the-burn-time-the-power-supply-and-the-load) |
+| `ep_target_thrust_yr` | `3.0` | How long an electric stage may burn, and with the search on the time it tries first |
+| `burn_time_max_yr` | `5.87` | The longest burn the search may pick, the most any spacecraft has done. Most missions go to it, because waiting is nearly free here |
+| `allow_development_hardware` | `True` | Let missions fly what is being built and has not flown: a reactor, and four engines. **Default since calc v1.52.0** |
+| `search_load` | `True` | Try smaller loads than the mission could carry. **Default since calc v1.52.0** |
+| `vehicle_access` | `"on_sale"` | Who has to be able to book the rocket. `"any"` adds NASA's SLS and the sold-out ones, as before calc v1.52.0; `"open"` keeps those any buyer can book |
 | `mining_rate_kg_per_day_per_kg_rig` | `0.10` | Extraction throughput per kg of rig; caps payload and sets time at the asteroid |
 | `max_mining_duration_yr` | `3.0` | Ceiling on time at the asteroid, binds how much you can return |
 | `nre_recurring_overlap_fraction` | `0.30` | Development share already inside the per-kg recurring rate; `0.0` books both in full |
@@ -114,7 +120,7 @@ its dashboard shows every one there is.
 | `use_isru_return_propellant` | `True` | Makes ISRU *available* at bodies whose composition supplies the propellant, with the extra rock dug, timed and charged |
 | `model_isru_processing` | `True` | Charge the energy and the plant that turn the feed into propellant: Stage 3's `isru_processing_wh_per_kg` (hydrolox 15,200 Wh/kg, electrolysis and liquefaction) goes through the array, and the plant (Stage 3's "ISRU propellant plant throughput") rides with the rig at the rig's rate. **Default since calc v1.32.0**; `False` is the earlier model to the bit. See [What the model charges for](MODEL.md#what-the-model-charges-for) |
 | `isru_processing_usd_per_kg` | `0.0` | A flat $/kg on propellant made on site. **Retired at calc v1.32.0**: it was an unsourced `50.0` that `model_isru_processing` now charges as energy and plant, and it was billed on water ISRU, which processes nothing. `50.0` with `model_isru_processing = False` reproduces v1.31.0 |
-| `operational_propellants_only` | `True` | Restrict the search to propellants that have flown. `False` admits Stage 3's development and concept rows: nuclear thermal, VASIMR, fusion, Orion pulse |
+| `operational_propellants_only` | `True` | Restrict the search to propellants that have flown, and those `allow_development_hardware` adds. `False` admits every development and concept row of Stage 3: nuclear thermal, VASIMR, fusion, Orion pulse |
 | `model_tank_mass` | `True` | Put propellant tankage in the rocket equation. Tank mass scales with volume, so this is what stops low-density propellants flying their tanks for free |
 | `allow_rtg_power` | `True` | Let the processing plant use radioisotope power where it is lighter than solar (past 3.46 AU), capped by `rtg_max_power_w` |
 | `charge_tanker_flights` | `True` | Charge the orbital-refuelling flights a vehicle's escape payload assumes |
@@ -128,9 +134,10 @@ its dashboard shows every one there is.
 | `nre_amortization_missions` | `1` | Programme size N. With the search on it is the FLOOR rather than the answer |
 | `optimise_programme_scale` | `True` | Search programme size and fleet size per asteroid instead of setting N. **Default since calc v1.17.0.** It changes the question the run answers, so most historical tables are `False`, at N = 1. See [Programme scale](MODEL.md#programme-scale) |
 | `market_model` | `"capacity_cap"` | What a delivered kilogram sells for and how much of it clears. `"capacity_cap"` holds price constant and clips quantity at Stage 2's `annual_market_kg`; `"single_mission"` pins N = 1; `"elasticity"` is the v1.14.0 demand curve; `"unbounded"` is a diagnostic. **Default since calc v1.21.0**, replacing the `model_market_saturation` flag. See [The market model](MODEL.md#what-the-model-charges-for) |
-| `demand_elasticity` | `0.5` | The e in `(1 + Q/Q_market)^(-1/e)`. Read ONLY when `market_model` is `"elasticity"` |
+| `demand_elasticity` | `0.5` | How fast a price falls as more is sold. Read by `surplus_price_curve`, for the cargo past a ceiling, and by the `"elasticity"` market model, for all of it |
 | `sell_surplus_at_discount` | `True` | Sell what is past a market ceiling at a discount instead of abandoning it. **Default since calc v1.22.0**; `False` is v1.21.0's hard wall, which is what the 2026-09 campaign measured. Ceilings still bound the programme, because the marginal kilogram past one is worth strictly less than the one before it. See [The market model](MODEL.md#what-the-model-charges-for) |
 | `surplus_price_fraction` | `0.5` | What a kilogram past a ceiling fetches, as a fraction of the full price. Read ONLY when `sell_surplus_at_discount` is `True`; `0.0` reproduces the wall |
+| `surplus_price_curve` | `True` | Let the price go on falling the further past the ceiling the cargo goes, down a curve of `demand_elasticity`, instead of the flat fraction above. **Default since calc v1.52.0** |
 | `max_fleet_ships` | `64` | Where the fleet ladder stops. Rows piling up against it mean their payloads have no finite market, not that bigger is better; the run says so |
 | `programme_search_steps` | `8` | Rungs in the coarse fleet sweep, before one refinement pass. Same idiom as `concentration_search_steps` |
 | `refine_every_fleet_size` | `True` | What that pass prices: every fleet size between the rungs on either side of the best one. **Since calc v1.51.0**; `False` is the four sizes it priced before, to the bit |

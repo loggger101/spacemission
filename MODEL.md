@@ -231,21 +231,28 @@ rockets among them, is in
 `check_docs.py` holds every count below to the tables. What this model does
 with them:
 
-- **Propellants.** Of the 41 rows only the 23 operational ones are in the
-  default search, and only 21 of those can fly this mission. Solid APCP cannot
+- **Propellants.** Of the 41 rows 23 are operational, and only 21 of those can
+  fly this mission. Solid APCP cannot
   be relit for a return burn years later. The solar sail is propellantless, and
   the rocket equation would report that it moves any payload for free.
+- **Engines in development are in the default search** (`allow_development_hardware`,
+  since calc v1.52.0), where the table has their mass and price: VASIMR, lithium
+  MPD, cryogenic argon and ALICE. Nuclear and solar thermal are left out, because
+  their row has no reactor or mirror in it. None of the four has flown the best
+  mission of any destination.
 - **`operational_propellants_only = False` admits the rest, and then one
   concept takes everything**: nuclear pulse flew all 300 bodies of a cislunar
   sample on 2026-12-25. That is why the gate exists.
 - **The most common propellant is not the best one's.** In a 2,000-row sample of
   the default cislunar cell on the same day, xenon flew 50% of the bodies and
   the water ion thruster 46%. Iodine flew 3%, and 11 of the best 20.
-- **Launch vehicles.** Of the 76 rows the default search flies all 48
-  operational ones, though only 20 of them are open to any buyer: the table
-  says who can book each (`availability`), and `vehicle_access` can keep the
-  search to those (off by default: `"any"`). It leaves out anything over `max_payload_accel_g`, because it cannot send the
-  fragile half of a mission on another launcher, and anything that does not
+- **Launch vehicles.** Of the 76 rows 48 are operational, and the default search
+  flies the 42 of them that somebody outside a government can book
+  (`vehicle_access`, `"on_sale"` since calc v1.52.0). NASA's SLS and rockets whose
+  last flights are sold are out. `"open"` keeps only the 20 that any buyer can book,
+  whatever their nationality, and `"any"` is the search before. Anything over
+  `max_payload_accel_g` is left out, because the model cannot send the
+  fragile half of a mission on another launcher, and so is anything that does not
   start from Earth.
 - **Storage systems.** This model does not load the table. A tank's mass comes
   with its propellant's row, tanker flights with the vehicle's, and the
@@ -310,9 +317,46 @@ Three things it does not see:
 - **Developing a rig costs the same at any size.** A 16-tonne one surely costs more.
 - **The rig's own volume is not held to the fairing**, only the cargo and the fuel are.
 
-**`search_load`** (on by default) lets the winner fly less than a full hold, and concentrate
-to suit, over `load_search_rounds` rounds. It starts at the full hold and
-keeps a smaller one only when it is better.
+### So are the burn time, the power supply and the load
+
+**The burn time** (`search_burn_time`, on since calc v1.52.0). An electric stage that
+may burn for twice as long needs half the engine and half the panels. One time for
+every asteroid, 3 years, was a judgement that decided a lot. Now each asteroid gets
+its own, between `burn_time_min_yr` and `burn_time_max_yr`, and `ep_burn_limit_yr` is
+the one its stage is sized for.
+
+The upper limit is **5.87 years, the most any spacecraft has burned**: Dawn's total
+when its ion engines fired for the last time. Most missions go to it, because waiting
+is nearly free here: no cost of capital is charged. With `apply_wacc_compounding` on
+the best missions want 3 to 4 years. Two things it does not see: Dawn shared its hours
+among three engines, and no spare is charged here; and nothing gets likelier to break
+with the years.
+
+**The power supply** (`allow_development_hardware`). A reactor can run the rig's plant
+and the engine in place of panels. Its mass is the line through two NASA designs,
+`reactor_fixed_kg` and `reactor_kg_per_kw` a kilowatt, and it neither cares how far the
+Sun is nor needs a battery for the night. The fixed part flies with the return
+vehicle. It costs `reactor_usd_per_w`, a scenario some twenty times what panels cost,
+and its development is not charged. So it is tried only where it is lighter than
+panels, and it is no best mission at any destination: it opens far and dark asteroids
+that nothing else could reach, and those are dear ones. `power_source` says `fission`
+where one flies.
+
+**How the three are searched together.** The 2,000 kg rig at 3 years on panels goes
+first. Then every doubling and halving of the rig at the longest burn, since that is
+where most missions end; then steps from the best, one rig size or one burn time
+either way, for as long as one helps, and again with the rig's step halved. The same
+follows for a reactor. Each try is a whole search of its own, so no asteroid is worse
+than with the first. Held against every rig at every time, on 714 asteroids at the
+eight destinations, the search missed the best by more than 1% once, by 1.1%.
+
+**The load** (`search_load`, on since calc v1.52.0). A mission used to carry all its
+rocket, its rig or its hold allowed. The search now also tries smaller loads from
+the best mission, with how hard to concentrate them, and steps on from the best over
+`load_search_rounds` rounds. A smaller load digs for less time, and it sells more of
+itself at the full price. It is a small gain: under 1% nearly everywhere, and up to
+4% on the surface of Mars. `load_limit_kg` and `load_limit_ratio` say what it settled
+on, and are blank where the full load stood.
 
 ### How hard to concentrate is an economic decision
 
@@ -611,14 +655,14 @@ fleet-bound hit rate and a cap-sensitivity check decide whether a reported
 optimum is interior. A wall is the `surplus_price_fraction = 0` end of the same
 model, and `1.0` removes the ceiling altogether.
 
-**`surplus_price_curve` closes that hole, and is off by default.** With it each
-kilogram past the ceiling sells for less than the one before, down a demand
+**`surplus_price_curve` closes that hole, on by default since calc v1.52.0.** With it
+the flat fraction is not read, and each kilogram past the ceiling sells for less than the one before, down a demand
 curve of elasticity `demand_elasticity` that passes through the full price at
 the ceiling. Only the cargo past the ceiling is cheaper; the load up to it keeps
 its price. At the default elasticity of 0.5 no quantity ever earns more than
 twice what the ceiling does, where the flat fraction pays for any quantity.
 Just past the ceiling the curve pays MORE than half price, so a single mission
-can come out better with it.
+can come out better with it. `False` is the flat fraction above.
 
 **In a concentrated load the discount changes what the ship carries, not just
 what it is paid.** Each phase now appears in the knapsack twice, at full price
