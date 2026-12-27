@@ -287,6 +287,10 @@ RESET_FIELDS = (
     "search_ep_layout", "finish_settle_repairs",   # v1.50.0
     # v1.51.0: the two finer searches are A/B'd against the search before them
     "concentration_narrowing_rounds", "refine_every_fleet_size",
+    # v1.52.0: the searched rig is A/B'd against the one size, and check 8 runs
+    # at the two ends of what the search may pick
+    "search_rig_size", "rig_size_min_kg", "rig_size_max_kg",
+    "rig_size_narrowing_rounds", "mining_hardware_kg",
 )
 
 

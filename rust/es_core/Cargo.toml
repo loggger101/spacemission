@@ -2,7 +2,7 @@
 name = "es_core"
 # Its own, not spacemission's: it is released under a tag `engine-X.Y.Z`, and only when
 # something here or in src/ changed.  Then raise it, and run  python source_id.py --write
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "spacemission's search, sizing, pricing and knapsack in Rust, bit-identical to the Python"
 license = "MIT"
@@ -96,6 +96,9 @@ planted_bound_defect = []
 # ...and in the native combo loop (L2): each body's first Delta-v option is
 # never flown, so `loop_ab.py` must see winners move.
 planted_loop_skip = []
+# ...and in the key a rig size starts from (calc 1.52.0): 2% better than it is,
+# so a size that beats the last by less is passed over.
+planted_start_defect = []
 
 [profile.release]
 # No fast-math, no FMA contraction: rustc never fuses a*b+c unless asked, and

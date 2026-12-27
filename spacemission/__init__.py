@@ -16,7 +16,7 @@ Importing the package imports no model: a worker, or an application that only
 wants the version, should not pay for one.
 """
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
-ES_CORE_VERSION = "1.0.0"
-ES_CORE_SOURCE = "e057a3fb2ee353dc"
+ES_CORE_VERSION = "1.1.0"
+ES_CORE_SOURCE = "b6a22efb67d121a0"

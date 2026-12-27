@@ -553,6 +553,7 @@ fn planted_defect() -> bool {
         || cfg!(feature = "planted_prefilter_defect")
         || cfg!(feature = "planted_bound_defect")
         || cfg!(feature = "planted_loop_skip")
+        || cfg!(feature = "planted_start_defect")
         || cfg!(feature = "planted_records_defect")
         || cfg!(feature = "planted_prep_defect")
         || cfg!(feature = "planted_link_defect")

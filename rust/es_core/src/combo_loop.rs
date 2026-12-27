@@ -167,6 +167,10 @@ impl LoopGrid {
     #[classattr]
     const TAKES_BODY: bool = true;
 
+    /// calc 1.52.0: `run` takes the best key already in hand.
+    #[classattr]
+    const TAKES_START_KEY: bool = true;
+
     /// Whether the dicts still hold the very objects this grid was built from:
     /// `props`: (propellant, pre-filter constants, sizing constants);
     /// `vehicles`: (vehicle, its constants); the names they are stored under.
@@ -282,14 +286,14 @@ impl LoopGrid {
     /// searches in Rust) for calc's banner.
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (isru_modes, dvs, power_rtg, bound_on, window_wait_yr, prefilter2, ops, solar,
-                        structure, handle, stage1, stage2, bound, combo, isru_ratios, body_base))]
+                        structure, handle, stage1, stage2, bound, combo, isru_ratios, body_base, start_key=None))]
     fn run<'py>(
         &self, py: Python<'py>, isru_modes: Vec<Vec<bool>>, dvs: Bound<'py, PyList>, power_rtg: Vec<bool>,
         bound_on: bool, window_wait_yr: Bound<'py, PyAny>, prefilter2: Bound<'py, PyAny>,
         ops: Bound<'py, PyAny>, solar: Bound<'py, PyAny>, structure: Bound<'py, PyAny>,
         handle: Bound<'py, PyAny>, stage1: Bound<'py, PyAny>, stage2: Bound<'py, PyAny>,
         bound: Bound<'py, PyAny>, combo: Bound<'py, PyAny>, isru_ratios: Vec<Option<f64>>,
-        body_base: Option<Bound<'py, M3fHandle>>,
+        body_base: Option<Bound<'py, M3fHandle>>, start_key: Option<(f64, f64)>,
     ) -> PyResult<Bound<'py, PyAny>> {
         use pyo3::exceptions::PyTypeError;
         if isru_modes.len() != self.props.len() || isru_ratios.len() != self.props.len() {
@@ -366,7 +370,12 @@ impl LoopGrid {
                 handles[slot].as_ref().unwrap().get()
             }};
         }
-        let mut best_key = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        // calc 1.52.0: a key already in hand (another rig size's), which only a
+        // better mission replaces; None is a search that starts with nothing
+        let start = start_key.unwrap_or((f64::NEG_INFINITY, f64::NEG_INFINITY));
+        #[cfg(feature = "planted_start_defect")]
+        let start = (start.0, start.1 + 0.02 * start.1.abs());
+        let mut best_key = start;
         let mut best: Option<Bound<'py, PyAny>> = None;
         let mut won: Option<(usize, usize, bool, usize)> = None;
         let mut counts = [0u64; 4];
@@ -508,6 +517,8 @@ impl LoopGrid {
             }};
         }
         let seeded = match seed {
+            // no bound beats the key in hand: every slot is passed over below
+            Some(k) if start_key.is_some() && tup_le(slots[k].b.unwrap(), start) => None,
             Some(k) => Some((k, search_slot!(&slots[k]))),
             None => None,
         };

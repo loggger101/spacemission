@@ -55,7 +55,23 @@ class CalcConfig:
     # it.  For scale, NASA's RASSOR 2.0 lunar excavator is 66 kg and digs at
     # least 2.7 t of regolith a day (Mueller et al., NTRS 20210011366), a
     # surface robot with no anchoring or mission systems (GR rc-370).
+    # With `search_rig_size` on it is the size tried first.
     mining_hardware_kg:        float = 2_000
+    # Give each asteroid the rig that makes its best mission, instead of the one
+    # above for all of them.  A rig costs and digs in proportion to its mass, so
+    # this is also the search over how many rigs a ship carries: two are one of
+    # twice the size.  Every size is a search of its own, so a run takes several
+    # times as long.  No asteroid gets worse.  Off flies the one size above.
+    search_rig_size:           bool  = True
+    # The smallest rig that search may pick.  A rig carries its communications and
+    # its structure as well as the digger, and those do not shrink much, so this
+    # is a judgement and it matters: ordinary asteroids want small rigs.
+    rig_size_min_kg:           float = 500.0
+    # The largest.  Nothing checks a rig's own volume against the rocket's fairing.
+    rig_size_max_kg:           float = 16_000.0
+    # Rounds that close in on the best size after the doublings and halvings.
+    # Each halves the spacing, so two leave the sizes a fifth apart.
+    rig_size_narrowing_rounds: int   = 2
 
     # A FLOOR, not the whole return dry mass: `return_structure_frac_of_payload`
     # adds 15% of the haul on top of it.  Flat 500 kg gave 250:1
@@ -636,7 +652,7 @@ class CalcConfig:
     # v1.39.0; versions.md reports what each does to a run).  Since calc
     # 1.45.0 every one of them is ON by default except three:
     # `model_rated_array_cost` (moves the headline, a release of its own),
-    # `size_ep_on_flown_load` (needs its own pre-filter bound first) and
+    # `size_ep_on_flown_load` (on since calc 1.52.0) and
     # `carry_ep_home` (one shared stage).  Since calc 1.47.0 rc-246's other
     # fix, `separate_ep_units`, is on by default and supersedes it.
     # Setting the others False reproduces calc 1.44.0 bit for bit.
@@ -715,13 +731,14 @@ class CalcConfig:
     # finds all its fuel still in the tank after the cruise home.  On, the fuel
     # for it is carried through the cruise at the propellant's own loss rate.
     model_return_coast_boiloff: bool = True
-    # Four more (v1.39.0); the first two stay off by default.
+    # Four more (v1.39.0); the first is on since calc 1.52.0, the second stays off.
     #
-    # Off, the electric stage is sized on a provisional cascade, which has no
-    # return fuel under ISRU and full-vehicle loads otherwise, and is reported
-    # as burning for `ep_target_thrust_yr` whatever it carries.  On, it is sized
-    # on the fuel the mission flies and its burn time is read from that fuel.
-    size_ep_on_flown_load:     bool  = False
+    # On, the electric stage is sized on the fuel the mission flies, and its burn
+    # time is read from that fuel.  Off, it is sized on a provisional cascade and
+    # reported as burning for `ep_target_thrust_yr` whatever it carries: with
+    # fuel made at the asteroid that cascade has no return fuel, so the stage is
+    # several times too small, and otherwise it is a full vehicle's.
+    size_ep_on_flown_load:     bool  = True
     # Off, the electric stage is one-way hardware, though the same stage is
     # sized for the return burn.  On, it flies home and is in the return mass.
     # `separate_ep_units` supersedes it when both are on.

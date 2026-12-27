@@ -12,6 +12,7 @@ value) never reaches it in either arm.  The saving is the summed difference of t
 share of the Python arm.  `--expect-defect` (a `planted_loop_skip` build,
 whose native loop never flies a body's first Delta-v option, or a
 `planted_prep_defect` one, whose handles launch a combo at a price one ulp off,
+or a `planted_start_defect` one, whose rig sizes start from too good a key,
 or a `planted_link_defect` one, whose winner loses its `volume_fits` mark)
 exits 0 only if some result differs, or some native winner's full evaluation
 differs from its key (`_check_winner`, which raises in a real run).  A run in which the native loop answered no body fails:
