@@ -198,6 +198,7 @@ pub(crate) struct Parsed {
     base_w: f64,
     oversize: f64,
     dials: helpers::ProgrammeDials,
+    launch_years: f64,
     budget: bool,
     body_kg: Option<f64>,
     price_engineered_hold: bool,
@@ -309,6 +310,7 @@ impl Parsed {
                 every_fleet: nx!(bx(&g2("refine_every_fleet_size")?)),
                 single_mission: false,
             },
+            launch_years: nx!(fx(&g2("programme_launch_years")?)),
             budget: nx!(bx(&g2("model_body_resource_budget")?)),
             body_kg: if bk.is_none() { None } else { Some(nx!(fx(&bk))) },
             price_engineered_hold: nx!(bx(&g2("price_engineered_hold")?)),
@@ -641,6 +643,14 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
     let sf = |n: &str| sh.f.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v);
     let sb = |n: &str| sh.b.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v);
 
+    // calc 1.52.0: each piece of a ship too heavy to come up in one has to
+    // arrive; a tank of fuel that is lost is sent again
+    let (launches_most, leo_cap) = (p.c.launches, p.c.leo_cap);
+    let bare = v3("m_launch") - v3("m_outbound_prop") - (if isru { 0.0 } else { v2("m_return_prop") });
+    let (Some(launches), Some(pieces)) = (cost::launches_for(v3("m_launch"), leo_cap, launches_most),
+                                          cost::launches_for(bare, leo_cap, launches_most))
+        else { return Ok(Err("launches")) };
+
     // M3e: the cost prologue, the programme choice and the key
     let Some(rig) = sh.rig_trips else { return Ok(Err("rig_trips")) };
     let (Some(mission_duration_yr), Some(stay_yr), Some(cadence_yr), Some(gross_base),
@@ -651,6 +661,13 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
         sf("surplus_frac")) else { return Ok(Err("m3d")) };
     let (Some(capacity_applies), Some(saturation_applies)) = (sb("capacity_applies"), sb("saturation_applies"))
         else { return Ok(Err("m3d")) };
+    let one_launch = p_launch;
+    let mut p_launch = p_launch;
+    if p.rel {
+        for _ in 1..pieces {
+            p_launch *= one_launch;
+        }
+    }
     // `cost_in` over the fixed keywords with this frame's set, as a dict
     // would carry them: an int slot past 2**53 is not exact
     let Some(mut cin) = p.cin else { return Ok(Err("prologue_inputs")) };
@@ -665,6 +682,10 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
     cin.isru_plant_kg = v3("isru_plant_kg");
     cin.m_dry_return = v2("m_dry_return");
     cin.m_payload = m_payload;
+    cin.launches = launches;
+    cin.k_ret = v2("k_ret_c");
+    cin.r_ret = df("r_ret");
+    cin.p_ship_back = p_launch * p_cruise;
     cin.m_tank_return = v2("m_tank_return");
     cin.m_tank_outbound = v3("m_tank_outbound");
     cin.m_tps = v2("m_tps");
@@ -703,6 +724,7 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
         model_reliability: p.rel, model_reliability_growth: p.growth,
         model_market_wave_clock: p.wave_clock,
         surplus_frac, bound_rel: p.bound_rel,
+        launch_slots: match p.launch_slots(cadence_yr) { Some(v) => v, None => return Ok(Err("launch_slots")) },
     };
     let mut lt = ladder::LadderTrace::default();
     let kn = ladder::key_native(&x, &pro, t.trace.as_ref().map(|_| &mut lt));
@@ -769,7 +791,7 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
         }
         ladder::KeyNext::Refuse => Ok(Ok(None)),
         ladder::KeyNext::HandBack(why) => Ok(Err(why)),
-        ladder::KeyNext::Key(total, gross, _n, _f, _w, _priced) => Ok(Ok(Some(Key {
+        ladder::KeyNext::Key(total, gross, _n, _f, _w, _rows, _priced) => Ok(Ok(Some(Key {
             profit: gross - total, gross, total, settle_repairs: a.repair_depth,
             sizing_damped: a.damped_steps + ran.damped_here as i64, payload: m_payload,
             target_ratio, beneficiate, link: args, unfit: false,
@@ -1404,19 +1426,29 @@ fn sweep(s: &mut Solver<'_, '_>, sp: &Search) -> PyResult<Ans> {
 const NO_BOUND: (f64, f64) = (f64::INFINITY, f64::INFINITY);
 const NO_RESULT: (f64, f64) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
 
-/// `int(x)` of a float: None where Python raises or past 2**53.
-fn py_int(x: f64) -> Option<i64> {
-    if !x.is_finite() {
-        return None;
-    }
-    let t = x.trunc();
-    if t.abs() >= 9_007_199_254_740_992.0 {
-        return None;
-    }
-    Some(t as i64)
-}
+use crate::evaluator::py_int;
 
 impl Parsed {
+    /// `_launch_slots(cadence_yr, config)`; None where Python raises.
+    fn launch_slots(&self, cadence_yr: f64) -> Option<i64> {
+        let d = &self.dials;
+        if !(self.launch_years > 0.0 && cadence_yr > 0.0 && d.optimise_programme_scale
+             && d.model_programme_calendar) {
+            return Some(0);
+        }
+        Some(1 + py_int(evaluator::py_floordiv(self.launch_years, cadence_yr)?)?)
+    }
+
+    /// `_reflown_most(config, tps_frac, duration_floor)`; None where Python must answer.
+    fn reflown_most(&self, cin: &cost::In, tps_frac: f64, duration_floor: f64) -> Option<f64> {
+        if cin.freight.is_none() || tps_frac > 0.0 {
+            return Some(0.0);
+        }
+        let away = duration_floor + cin.ship_turnaround_yr;
+        let trips = if away > 0.0 { evaluator::py_floordiv(cin.ship_life_yr, away)? } else { f64::INFINITY };
+        Some(if trips > 1.0 { 1.0 - 1.0 / trips } else { 0.0 })
+    }
+
     /// `_combo_key_bound(...)[0]` for the candidate's combo arguments in `x`
     /// (its Δv, aero, ISRU and shield fraction): the key no result of this
     /// combo can beat, line for line.  None where Python must answer.
@@ -1571,6 +1603,8 @@ impl Parsed {
         if trips_cap_on {
             rig_share = cin.mining_hardware_kg * ops_c.hw_per_kg * (1.0 - salvage) / py_int(max_trips_raw)?.max(1) as f64;
         }
+        let again = p.reflown_most(cin, tps_frac, duration_floor)?;
+        let mut ship_less = 0.0;
         let mut per_unit = 0.0;
         if !cin.model_learning_curve {
             let mut ep_rated = 1.0;
@@ -1581,19 +1615,30 @@ impl Parsed {
                 None => d0 * capsule_per_kg,
                 Some(l) => d0 * capsule_per_kg - l.0 * (capsule_per_kg - l.2),
             };
+            ship_less = again * (1.0 - cin.ship_refit_fraction) * capsule_least;
             per_unit = capsule_least
                 + (if tps_frac > 0.0 { tps_frac * d0 * ops_c.tps_per_kg } else { 0.0 })
                 + tank_frac * (outbound_prop + return_prop) * ops_c.tank_per_kg
                 + ep_w * ops_c.power_per_w * ep_rated
                 + ep_w / 1000.0 * ops_c.ep_drive_per_kw;
         }
-        let lines = launch
+        let mut lines = launch
             + outbound_prop * prop_per_kg
             + return_prop * (if x.isru { cin.isru_processing_usd_per_kg } else { prop_per_kg })
             + rig_share + per_unit
             + ops_c.ops_per_year * duration_floor
             + recovery + licensing
             + (if cin.charge_insurance && ops_c.liability_cost > 0.0 { ops_c.liability_cost } else { 0.0 });
+        if again > 0.0 {
+            let freight = cin.freight?;
+            let esc = k_out * (r_out - 1.0);
+            let back = k_ret * (r_ret - 1.0);
+            let more = freight * (1.0 + back * (1.0 + tank_frac)) + back * prop_per_kg
+                - (price_leo * (1.0 + esc * (1.0 + tank_frac)) + esc * prop_per_kg);
+            lines = crate::py_min(lines, lines - ship_less
+                + again * ((at_asteroid - rig_kg) * more + rig_kg * crate::py_min(0.0, more)
+                           - d0 * freight));
+        }
         let cost_lb = cont * lines * (1.0 - 1e-9);
         #[cfg(feature = "planted_bound_defect")]
         let cost_lb = cost_lb * 1.6;
@@ -1793,7 +1838,7 @@ impl Parsed {
         } else if !searched || !p.svc_life {
             n_cfg
         } else if cap != 0 {
-            n_cfg.max(p.dials.max_fleet_ships) * cap
+            n_cfg.max(p.dials.max_fleet_ships) * cap.max(p.launch_slots(stay_floor)?)
         } else {
             0
         };
@@ -1836,13 +1881,20 @@ impl Parsed {
         let stay_least = stay_floor + bd.window_wait_yr;
         let stage_per_kg = launch_per_kg + (if built_once { tank_frac * esc * o.tank_per_kg } else { 0.0 });
         let stage_per_w = if built_once { o.power_per_w * ep_rated + o.ep_drive_per_kw / 1000.0 } else { 0.0 };
-        let cost = |m: f64, feed: f64, conc: bool| -> f64 {
+        // calc 1.52.0: with no flight by a refuelled ship, or with the most
+        let again = p.reflown_most(cin, tps_frac, duration_floor)?;
+        let freight = if again > 0.0 { cin.freight? } else { 0.0 };
+        let refit = 1.0 - again * (1.0 - cin.ship_refit_fraction);
+        let hub_per_kg = (1.0 - again) * launch_per_kg
+            + again * (freight * (1.0 + beta * (1.0 + tank_frac)) + beta * prop_per_kg);
+        let way = |m: f64, feed: f64, conc: bool, hub: bool| -> f64 {
             let plant_w = plant(m, feed, conc);
             let plant_kg = if plant_kg_w > 0.0 { plant_w / plant_kg_w } else { 0.0 };
             let (mut stage_kg, mut stage_w) = stage(m, plant_kg);
             let mut years = duration_floor;
             if flown.is_some() && stage_kg > 0.0 {
-                let priced = stage_kg * stage_per_kg + stage_w * stage_per_w;
+                let priced = stage_kg * (if hub { stage_per_kg - launch_per_kg + hub_per_kg } else { stage_per_kg })
+                    + stage_w * stage_per_w;
                 let mut burn = longest;
                 if o.ops_per_year > 0.0 {
                     burn = crate::py_min(longest, crate::py_max(
@@ -1860,15 +1912,21 @@ impl Parsed {
             let ret_prop = beta * (grow * m + d0);
             let mut lines = at_body * launch_per_kg + ret_prop * ret_per_kg + fixed
                 + o.ops_per_year * years;
+            if hub {
+                lines += (at_body - rig_kg) * (hub_per_kg - launch_per_kg)
+                    + rig_kg * crate::py_min(0.0, hub_per_kg - launch_per_kg)
+                    - (d0 + f * m) * (again * freight);
+            }
             if feed > feed_floor {
                 lines += o.ops_per_year * ((feed - feed_floor) / rate);
             }
             if built_once {
-                lines += match cin.landing {
+                let ship = match cin.landing {
                     None => (d0 + f * m) * capsule_per_kg,
                     Some(l) => (d0 + f * m) * capsule_per_kg
                         - crate::cost::landing_discount(l, m, capsule_per_kg),
                 };
+                lines += if hub { ship * refit } else { ship };
                 lines += tps_frac * (grow * m + d0) * o.tps_per_kg;
                 lines += tank_frac * (at_body * esc + ret_prop) * o.tank_per_kg;
                 lines += stage_w * (o.power_per_w * ep_rated + o.ep_drive_per_kw / 1000.0);
@@ -1878,6 +1936,10 @@ impl Parsed {
             #[cfg(feature = "planted_bound_defect")]
             let total = total * 1.6;
             total
+        };
+        let cost = |m: f64, feed: f64, conc: bool| -> f64 {
+            let least = way(m, feed, conc, false);
+            if again > 0.0 { crate::py_min(least, way(m, feed, conc, true)) } else { least }
         };
 
         // the corners

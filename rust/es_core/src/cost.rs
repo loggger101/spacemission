@@ -4,7 +4,7 @@
 //! Python evaluates it: the same operations on the same operands in the same
 //! order, so every slot is the same float.  It is NOT wired into a run yet:
 //! `es_core.mission_cost_prologue(**kw)` exists for the replay
-//! (`rust/es_core/verify_prologue.py`), which holds all 43 slots of every
+//! (`rust/es_core/verify_prologue.py`), which holds all 44 slots of every
 //! captured call to Python's own answer, bit for bit and type for type.  M3's
 //! evaluator calls `prologue` directly.
 //!
@@ -19,6 +19,7 @@
 //!   * `model_repeat_manifest` with a cascade lacking `m_at_asteroid` or
 //!     `m_tank_outbound` (Python raises KeyError).
 
+use crate::evaluator::{py_floordiv, py_int};
 use crate::{py_div, py_max, py_min};
 
 extern "C" {
@@ -79,6 +80,34 @@ pub struct Ops {
     pub wacc_rate: f64,
 }
 
+/// The prologue's `reuse` (calc 1.52.0): a flight by a ship that is already at
+/// the depot, slot for slot.
+#[derive(Clone, Copy, Debug)]
+pub struct Reuse {
+    pub slots_away: i64,
+    pub trips: i64,
+    pub refit: f64,
+    pub flight_usd: f64,
+    pub fuel_usd: f64,
+    pub back: f64,
+    pub rigs_too: bool,
+    pub rig_usd: f64,
+    pub rig_fuel_usd: f64,
+}
+
+/// `_launches_for`: how many of a ship's `most` launches, which lift `leo_cap`
+/// together, bring up `mass_kg`.  None where Python raises.
+pub fn launches_for(mass_kg: f64, leo_cap: f64, most: i64) -> Option<i64> {
+    if most <= 1 {
+        return Some(1);
+    }
+    let n = (py_div(mass_kg, py_div(leo_cap, most as f64)?)? * (1.0 - 1e-9)).ceil();
+    if !n.is_finite() || n.abs() >= 9_007_199_254_740_992.0 {
+        return None;
+    }
+    Some((n as i64).min(most).max(1))
+}
+
 /// Everything the prologue reads, after Python's own conversions.
 #[derive(Clone, Copy, Debug)]
 pub struct In {
@@ -121,6 +150,17 @@ pub struct In {
     pub landing: Option<(f64, f64, f64)>,
     /// `mass_cascade["max_payload_kg"]`, read with `landing` only
     pub m_payload: f64,
+    /// `mass_cascade["launches"]`: how many bring the ship up (calc 1.52.0)
+    pub launches: i64,
+    /// `config._freight`, dollars a kilogram to the depot, and what else a ship
+    /// that flies again is priced on.  None: every trip flies a new one.
+    pub freight: Option<f64>,
+    pub k_ret: f64,
+    pub r_ret: f64,
+    pub p_ship_back: f64,
+    pub ship_life_yr: f64,
+    pub ship_turnaround_yr: f64,
+    pub ship_refit_fraction: f64,
     pub returns_to_earth: bool,
     // the config
     pub charge_insurance: bool,
@@ -140,7 +180,7 @@ pub struct In {
     pub model_rig_calendar_cadence: bool,
 }
 
-/// The 43-slot tuple `_mission_cost_prologue` returns, by position.
+/// The 44-slot tuple `_mission_cost_prologue` returns, by position.
 pub struct Out {
     pub f: [f64; 43],
     pub tanker_flights: i64,
@@ -150,6 +190,7 @@ pub struct Out {
     pub nre_amortization_missions: i64,
     pub model_rig_calendar_cadence: bool,
     pub repeat_saved: Option<(f64, f64, f64)>,
+    pub reuse: Option<Reuse>,
 }
 
 /// The slots of `Out::f` that hold a float (the rest are typed fields).
@@ -235,11 +276,14 @@ pub fn prologue(x: &In) -> Option<Out> {
     let ops_cost = o.ops_per_year * x.mission_duration_yr;
     let tps_mass = x.m_tps;
     let tps_base = if tps_mass > 0.0 { tps_mass * o.tps_per_kg } else { 0.0 };
-    let (recovery_cost, licensing_cost) = if x.returns_to_earth {
+    let (recovery_cost, mut licensing_cost) = if x.returns_to_earth {
         (o.recovery_earth, o.licensing_earth)
     } else {
         (o.recovery_depot, o.licensing_depot)
     };
+    if x.launches > 1 {
+        licensing_cost += (x.launches - 1) as f64 * (o.recovery_depot + o.licensing_depot);
+    }
     let launch_ins_pct = launch_ins_raw / 100.0;
     let nre_overlap = py_min(py_max(x.nre_recurring_overlap_fraction, 0.0), 1.0);
     let nre_base = o.nre_total * (1.0 - nre_overlap);
@@ -272,6 +316,34 @@ pub fn prologue(x: &In) -> Option<Out> {
         None
     };
     let lc_rate = if x.model_learning_curve { x.learning_curve_rate } else { 1.0 };
+    // a flight by a ship that is already at the depot (calc 1.52.0)
+    let mut reuse = None;
+    if let (Some(freight), Some(m_at)) = (x.freight, x.m_at_asteroid_strict) {
+        if repeat_saved.is_some() && !(tps_mass > 0.0) && cadence > 0.0 {
+            let away = x.mission_duration_yr + x.ship_turnaround_yr;
+            let trips = py_int(py_floordiv(x.ship_life_yr, away)?)?;
+            let sent = m_at - x.mining_hardware_kg - x.m_dry_return;
+            let first = x.m_outbound_prop;
+            let flies = sent + x.m_dry_return;
+            let fuel = flies * (x.k_ret * (x.r_ret - 1.0));
+            if trips > 1 && 0.0 < fuel && fuel <= first {
+                let tank_frac = py_div(x.m_tank_outbound, first)?;
+                let rig = x.mining_hardware_kg;
+                let rig_fuel = rig * py_div(fuel, flies)?;
+                reuse = Some(Reuse {
+                    slots_away: py_int(py_div(away, cadence)?.ceil())?.max(1),
+                    trips,
+                    refit: x.ship_refit_fraction,
+                    flight_usd: (sent + fuel + fuel * tank_frac) * freight + o.recovery_depot,
+                    fuel_usd: fuel * cost_per_kg_prop,
+                    back: x.p_ship_back,
+                    rigs_too: fuel + rig_fuel <= first,
+                    rig_usd: (rig + rig_fuel + rig_fuel * tank_frac) * freight,
+                    rig_fuel_usd: rig_fuel * cost_per_kg_prop,
+                });
+            }
+        }
+    }
 
     let mut f = [0.0f64; 43];
     f[0] = launch_cost;
@@ -312,6 +384,8 @@ pub fn prologue(x: &In) -> Option<Out> {
     f[38] = x.mission_duration_yr;
     if FLOAT_SLOTS.iter().any(|&i| f[i].is_nan())
         || repeat_saved.is_some_and(|(a, b, c)| a.is_nan() || b.is_nan() || c.is_nan())
+        || reuse.is_some_and(|r| [r.refit, r.flight_usd, r.fuel_usd, r.back, r.rig_usd, r.rig_fuel_usd]
+            .iter().any(|v| v.is_nan()))
     {
         return None;
     }
@@ -324,5 +398,6 @@ pub fn prologue(x: &In) -> Option<Out> {
         nre_amortization_missions: x.nre_amortization_missions,
         model_rig_calendar_cadence: x.model_rig_calendar_cadence,
         repeat_saved,
+        reuse,
     })
 }

@@ -57,6 +57,8 @@ pub struct Body {
 #[derive(Clone, Debug)]
 pub struct Combo {
     pub leo_cap: f64,
+    /// how many launches lift `leo_cap` together (calc 1.52.0)
+    pub launches: i64,
     pub dv_penalty: f64,
     pub thruster_eff_row: Option<f64>,
     pub thruster_kg_per_n_row: Option<f64>,
@@ -839,7 +841,7 @@ pub(crate) fn py_sum(xs: &[f64]) -> f64 {
 }
 
 /// `int(x)` of a float: truncation, None where Python raises or past 2**53.
-fn py_int(x: f64) -> Option<i64> {
+pub(crate) fn py_int(x: f64) -> Option<i64> {
     if !x.is_finite() { return None; }
     let t = x.trunc();
     if t.abs() >= 9_007_199_254_740_992.0 { return None; }

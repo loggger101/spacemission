@@ -1277,6 +1277,38 @@ class CalcConfig:
     # are thrown away: spacecost's own mix of the three (ENTRY_SYSTEM_USD_PER_KG).
     mars_entry_system_usd_per_kg: float = 49_976.0
 
+    # ─── FUEL DEPOTS  (calc 1.52.0) ──────────────────────────────────────────
+    # A depot in low orbit.  A ship is put together and filled there by up to this
+    # many launches, so it can leave heavier than one rocket lifts.  The search
+    # fills it with 1, 2, 4 and so on, and a mission pays for the launches it needs:
+    # each after the first costs a handover and a launch licence.  1 is one launch a
+    # ship, as calc 1.51.0.  The limit is a SCENARIO: nobody has done it at this
+    # size, and NASA's plan for people on Mars puts 7 to 12 heavy launches together
+    # (SP-2009-566).
+    max_launches_per_ship:     int   = 8
+    # A depot where the cargo is delivered.  The ship is refitted and refuelled
+    # there and flies again, instead of a new one being built for every trip.  Its
+    # fuel, tanks, engine and arrays are bought new and pay what goods from Earth pay
+    # to get there.  Orbits only: a lander does not fly again, and nor does a ship
+    # that brakes in the air.  Off builds a ship for every trip, as calc 1.51.0.
+    reuse_ships:               bool  = True
+    # How many years of flying a ship is good for.  The oldest parts of the Space
+    # Station were built for 15 years and have been shown good for 30 (NASA OIG
+    # IG-24-020), and they were looked after by people.
+    ship_life_yr:              float = 30.0
+    # What getting a ship ready again costs, as a share of a new one.  A SCENARIO:
+    # SpaceX says under a tenth for a Falcon 9 booster, and nobody has refitted a
+    # cargo ship in orbit.
+    ship_refit_fraction:       float = 0.10
+    # How long it takes.  A SCENARIO.
+    ship_turnaround_yr:        float = 0.5
+    # RIGS ONE AFTER ANOTHER.  How many years a programme may go on sending ships.  A
+    # rig wears out after 5 loads or 15 years, and until calc 1.52.0 the programme
+    # ended with it: a bigger one flew more rigs at the same time, into the same
+    # year's market.  This lets the next rig take over.  30 years is what the Space
+    # Shuttle flew.  0 ends a programme with its first rigs, as calc 1.51.0.
+    programme_launch_years:    float = 30.0
+
     # Who has to be able to book the rocket.  "any" flies every one that flies,
     # including NASA's SLS and rockets whose last flights are sold.  "on_sale"
     # drops those two kinds.  "open" also drops the ones a buyer needs the right

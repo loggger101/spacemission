@@ -1255,6 +1255,111 @@ def _landing_discount(config: CalcConfig, payload_kg: float,
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# FUEL DEPOTS  (calc 1.52.0)
+# ─────────────────────────────────────────────────────────────────────────────
+# Two of them.  In low orbit, a ship is filled by several launches: that is the
+# vehicle table with rows that lift 2, 4 and 8 times as much (`candidate_combos`).
+# Where the cargo is delivered, the ship is refuelled and flies again: that is a
+# line of the programme's cost (`_mission_cost_tail`), and the mission is the one
+# solved already, because the way out from the depot is the way home flown
+# backwards and is taken only where it needs no more fuel than the first way out.
+_FREIGHT_RUN: Dict[str, Any] = {}
+
+
+def freight_usd_per_kg(minerals: pd.DataFrame) -> Optional[float]:
+    """What it costs to send a kilogram from Earth to where `minerals` is priced.
+
+    Read back out of the prices, so that a ship's fuel pays exactly what the goods
+    it competes with do: Stage 2 adds a commodity's use there times this to its
+    price on Earth.  The most any row says, because a row that can be made there is
+    capped.  None where nothing is priced that way, which is Earth itself.
+    """
+    need = ("in_space_utility", "price_before_processing_usd_per_kg",
+            "terrestrial_price_usd_per_kg")
+    if not set(need) <= set(minerals.columns):
+        return None
+    use, there, here = (pd.to_numeric(minerals[c], errors="coerce") for c in need)
+    kept = use > 0.0
+    if "value_route" in minerals.columns:
+        kept &= minerals["value_route"] == "used in space"
+    if not kept.any():
+        return None
+    out = float(((there - here) / use)[kept].max())
+    return out if math.isfinite(out) and out > 0.0 else None
+
+
+def depot_config(config: CalcConfig, catalogs: Dict[str, pd.DataFrame]) -> CalcConfig:
+    """`config` with the freight price to its depot, or itself where no ship is
+    flown again: `reuse_ships` off, a surface, or Earth."""
+    if not config.reuse_ships or getattr(config, "_freight", None) is not None:
+        return config
+    arch = delivery_architecture(config.delivery_destination)
+    if arch["returns_to_earth"] or arch.get("needs_lander"):
+        return config
+    run, minerals = _FREIGHT_RUN, catalogs["minerals"]
+    if run.get("minerals") is not minerals or run.get("config") != vars(config):
+        out, usd = config, freight_usd_per_kg(minerals)
+        if usd is not None:
+            out = copy.copy(config)
+            out._freight = usd
+        run.clear()
+        run.update(minerals=minerals, config=dict(vars(config)), out=out)
+    return run["out"]
+
+
+def launch_counts(config: CalcConfig) -> List[int]:
+    """How many launches the search fills a ship with: 1, 2, 4 and so on, and the most."""
+    most = max(1, int(config.max_launches_per_ship))
+    out = [1]
+    while 2 * out[-1] <= most:
+        out.append(2 * out[-1])
+    if out[-1] < most:
+        out.append(most)
+    return out
+
+
+def _launches_for(mass_kg: float, leo_cap: float, most: int) -> int:
+    """How many of a ship's `most` launches, which lift `leo_cap` together, it takes
+    to bring up `mass_kg`."""
+    if most <= 1:
+        return 1
+    return max(1, min(most, math.ceil(mass_kg / (leo_cap / most) * (1.0 - 1e-9))))
+
+
+@functools.lru_cache(maxsize=4096)
+def _ships_built(campaigns: int, per_rig: int, slots_away: int, trips: int,
+                 rigs_too: bool) -> Tuple[int, int]:
+    """How many new ships `campaigns` launches in a row take, where a ship is back
+    for the launch `slots_away` later and is good for `trips` flights; and how many
+    of the others bring a new rig, which every `per_rig`-th launch does.
+
+    Each launch takes the ship that has been back longest.  Without `rigs_too` a
+    ship that is back has no room for a rig's fuel, and the rig comes on a new one.
+    """
+    built, rigs, ready = 0, 0, []
+    for j in range(campaigns):
+        rig = j % per_rig == 0
+        if not ready or ready[0][0] > j or (rig and not rigs_too):
+            built, flown = built + 1, 1
+        else:
+            rigs += rig
+            flown = ready.pop(0)[1] + 1
+        if flown < trips:
+            ready.append((j + slots_away, flown))
+    return built, rigs
+
+
+def _launch_slots(cadence_yr: float, config: CalcConfig) -> int:
+    """How many campaigns in a row fit in `programme_launch_years`; 0 where a
+    programme ends with its first rigs."""
+    span = float(config.programme_launch_years)
+    if not (span > 0.0 and cadence_yr > 0.0 and config.optimise_programme_scale
+            and config.model_programme_calendar):
+        return 0
+    return 1 + int(span // cadence_yr)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # ISRU RETURN PROPELLANT  (v1.10.0, made physical, and made per-asteroid)
 # ─────────────────────────────────────────────────────────────────────────────
 # `use_isru_return_propellant` was a global switch that, when on, deleted the
@@ -1637,7 +1742,15 @@ def _vehicle_consts(vehicle: Row) -> Tuple[float, float, bool]:
                if fairing_m3 is not None and not pd.isna(fairing_m3)
                else DEFAULT_FAIRING_VOLUME_M3)
     leo_cap = float(vehicle.get("payload_leo_kg", 0) or 0)
+    # calc 1.52.0: what a ship filled by several launches may weigh.  The hold still
+    # comes up in one piece, so the fairing stays one rocket's.
+    leo_cap *= _launches_of(vehicle)
     return fairing, leo_cap, (math.isfinite(leo_cap) and leo_cap > 0)
+
+
+def _launches_of(vehicle: Row) -> int:
+    """How many launches this row fills a ship with, 1 for a Stage 3 row."""
+    return int(vehicle.get("launches") or 1)
 
 
 def _prefilter_propellant_consts(
@@ -2799,10 +2912,10 @@ _ES_STATE_NAMES = (
 # gross; its native sale) without touching the loop's state, so the loop's
 # names alone would pass a build that answers the old tuple.
 _ES_LADDER_ANSWER = ("best_n", "best_f", "best_w", "priced_count",
-                     "total_cost", "g", "native_sale")
+                     "total_cost", "g", "native_sale", "best_g")
 # Every keyword `es_core.ProgrammeLadder.run` accepts, in its slot order: the
 # required, then the optional (calc 1.49.3 added `fleet_ladder`, 1.51.0
-# `every_fleet`).  An es_core
+# `every_fleet`, 1.52.0 `launch_slots`).  An es_core
 # whose `INPUT_NAMES` differ was built from another calc.py and is not used.
 _ES_LADDER_INPUTS = (
     "prologue", "programmes", "gross_base", "rung_gross_ub", "max_n",
@@ -2812,6 +2925,7 @@ _ES_LADDER_INPUTS = (
     "n_floor", "market_pool", "calendar", "learning", "mining_rel", "price",
     "refine", "rel_alpha", "p_mature", "rung_hook", "sale_terms",
     "surplus_frac", "engineered", "sale_hook", "fleet_ladder", "every_fleet",
+    "launch_slots",
 )
 
 
@@ -3749,6 +3863,7 @@ def _mission_cost_prologue(
     rig_trips:           Optional[Tuple[int, int, Optional[int]]] = None,
     plant_rated_per_w:   float = 1.0,
     ep_rated_per_w:      float = 1.0,
+    p_ship_back:         float = 1.0,
 ) -> tuple:
     """The half of `mission_cost_usd` that does not move with programme size.
 
@@ -3981,13 +4096,17 @@ def _mission_cost_prologue(
     else:
         recovery_cost  = recovery_depot
         licensing_cost = licensing_depot
+    # calc 1.52.0: every launch after the first is licensed too, and docks.
+    launches = int(mass_cascade.get("launches", 1))
+    if launches > 1:
+        licensing_cost += (launches - 1) * (recovery_depot + licensing_depot)
     # v1.44.0: the statutory per-event fee rides on the licensing line, and
     # only when asked for, so a default run adds nothing at all.
     if config.charge_faa_event_fee:
         if ("USA" in str(vehicle.get("country", ""))
                 and str(vehicle.get("operator", "")) != "NASA"):
-            licensing_cost += faa_event_fee_usd(
-                float(mass_cascade["m_launch"]), config)
+            licensing_cost += launches * faa_event_fee_usd(
+                float(mass_cascade["m_launch"]) / launches, config)
         if arch["returns_to_earth"]:
             licensing_cost += faa_event_fee_usd(
                 float(mass_cascade.get("max_payload_kg", 0.0)), config)
@@ -4075,6 +4194,35 @@ def _mission_cost_prologue(
                         * float(vehicle["usd_per_kg_to_leo"]),
                         fuel_kg * cost_per_kg_prop, tank_kg * tank_per_kg)
 
+    # calc 1.52.0: a flight by a ship that is already at the depot.  Everything the
+    # mission takes to the asteroid but the rig and the ship is sent there, with the
+    # fuel to go out.  The way out is the way home backwards, so its fuel is the
+    # return's share of whatever flies.
+    reuse = None
+    freight = getattr(config, "_freight", None)
+    if (freight is not None and repeat_saved is not None and not tps_mass > 0
+            and cadence > 0.0):
+        away   = mission_duration_yr + config.ship_turnaround_yr
+        trips  = int(config.ship_life_yr // away)
+        sent   = (float(mass_cascade["m_at_asteroid"]) - config.mining_hardware_kg
+                  - dry_return_flown)
+        first  = float(mass_cascade["m_outbound_prop"])
+        flies  = sent + dry_return_flown
+        fuel   = flies * (float(mass_cascade["k_ret"])
+                          * (float(mass_cascade["r_ret"]) - 1.0))
+        if trips > 1 and 0.0 < fuel <= first:
+            tank_frac = float(mass_cascade["m_tank_outbound"]) / first
+            # and a new rig for the flights that bring one
+            rig      = config.mining_hardware_kg
+            rig_fuel = rig * (fuel / flies)
+            reuse = (max(1, math.ceil(away / cadence)), trips,
+                     float(config.ship_refit_fraction),
+                     (sent + fuel + fuel * tank_frac) * freight + recovery_depot,
+                     fuel * cost_per_kg_prop, float(p_ship_back),
+                     fuel + rig_fuel <= first,
+                     (rig + rig_fuel + rig_fuel * tank_frac) * freight,
+                     rig_fuel * cost_per_kg_prop)
+
     return (
         launch_cost, tanker_cost, tanker_flights,
         outbound_prop_cost, return_prop_cost, return_prop_is_ongoing,
@@ -4096,7 +4244,7 @@ def _mission_cost_prologue(
         ongoing_lines, ongoing_with_cont, end_lines, end_with_cont,
         cadence, stay_yr, mission_duration_yr,
         config.model_programme_calendar, config.nre_amortization_missions,
-        config.model_rig_calendar_cadence, repeat_saved,
+        config.model_rig_calendar_cadence, repeat_saved, reuse,
     )
 
 
@@ -4108,8 +4256,12 @@ def _mission_cost_tail(
     rig_cache:           Optional[Dict[Tuple[int, bool, int, int],
                                        Tuple[float, ...]]] = None,
     fleet_ships:         Optional[int] = None,
+    rigs_in_a_row:       int = 1,
 ) -> Union[Dict[str, float], float]:
     """The half of `mission_cost_usd` that DOES move with programme size.
+
+    `fleet_ships` is every rig the programme buys, `rigs_in_a_row` how many of them
+    follow one another (calc 1.52.0).
 
     v1.17.2.  `pro` is `_mission_cost_prologue`'s tuple; the ladder builds it
     once and calls this once per option.  See that function for why the split
@@ -4128,7 +4280,7 @@ def _mission_cost_tail(
      mult_upfront, mult_ongoing, mult_end, wacc,
      ongoing_lines, ongoing_with_cont, end_lines, end_with_cont,
      cadence, stay_yr, mission_duration_yr,
-     calendar_on, n_missions_cfg, rig_ages_waiting, repeat_saved) = pro
+     calendar_on, n_missions_cfg, rig_ages_waiting, repeat_saved, reuse) = pro
 
     # v1.15.0: programme size is a searched axis, so it arrives as an argument.
     # None falls back to the config for every caller that has not been updated,
@@ -4298,6 +4450,31 @@ def _mission_cost_tail(
         tank_base          -= repeat_share * repeat_saved[2]
     lc = _learning_curve_cached(n_missions, lc_rate)
     capsule_cost            = capsule_base * lc
+    # calc 1.52.0: the flights a ship already at the depot makes, where that is
+    # cheaper.  A flight is one only if the ship came back from the last.
+    in_a_row = missions_sharing_rig * rigs_in_a_row
+    built, again = in_a_row, 0.0
+    if reuse is not None and n_missions > 1 and not short_rigs:
+        (slots_away, ship_trips, refit, flight_usd, fuel_usd, back,
+         rigs_too, rig_usd, rig_fuel_usd) = reuse
+        built, rigs = _ships_built(in_a_row, missions_sharing_rig, slots_away,
+                                   ship_trips, rigs_too)
+        again = (in_a_row - built) / in_a_row * back
+        with_rig = rigs / in_a_row * back
+        rig_free = repeat_saved
+        launch_less = (again * (pro[0] - rig_free[0] - flight_usd)
+                       + with_rig * (rig_free[0] - rig_usd))
+        fuel_less   = (again * (pro[3] - rig_free[1] - fuel_usd)
+                       + with_rig * (rig_free[1] - rig_fuel_usd))
+        ships       = (capsule_base
+                       * _learning_curve_cached(n_missions * built // in_a_row, lc_rate)
+                       * (1.0 - again * (1.0 - refit)))
+        if capsule_cost - ships + launch_less + fuel_less > 0.0:
+            launch_cost        -= launch_less
+            outbound_prop_cost -= fuel_less
+            capsule_cost        = ships
+        else:
+            built, again = in_a_row, 0.0
     power_system_cost       = power_base * lc
     ep_system_cost          = ep_base * lc if ep_kw > 0 else 0.0
     tank_cost               = tank_base * lc if tank_mass > 0 else 0.0
@@ -4367,6 +4544,12 @@ def _mission_cost_tail(
         total_cost += ((programme_upfront * (cal_cost - 1.0) * mult_upfront
                         - rig_credit_share * (cal_credit - 1.0) * mult_end)
                        * cont)
+    if rigs_in_a_row > 1 and calendar_on and wacc > 0.0:
+        # calc 1.52.0: a later rig is bought when it flies, but the development was
+        # paid before the first, so it waits for every campaign in the row.
+        waits = _calendar_multipliers_cached(in_a_row, cadence, wacc)[0]
+        total_cost += ((nre_cost + autonomy_nre_cost) * (waits - cal_cost)
+                       * mult_upfront * cont)
 
     # ── v1.17.1: the programme ladder wants ONE number ───────────────────────
     # `_price_programme` prices a median of 40 options per candidate mission
@@ -4412,7 +4595,9 @@ def _mission_cost_tail(
         "n_missions":            float(n_missions),
         "campaign_cadence_yr":   cadence,
         "programme_span_yr":     (mission_duration_yr
-                                  + max(0, missions_sharing_rig - 1) * cadence),
+                                  + max(0, in_a_row - 1) * cadence),
+        "ships_built":           float(n_missions * built // in_a_row),
+        "reflown_share":         again,
         "programme_calendar_multiplier":        cal_cost,
         "programme_calendar_credit_multiplier": cal_credit,
         "learning_curve_factor": lc,
@@ -5672,6 +5857,7 @@ def _evaluate_combo_at_ratio(
         bulk_density = 2.0    # default: rocky-asteroid average
     bulk_density_kg_per_L = float(bulk_density)         # g/cm³ ≡ kg/L
 
+    ship_launches = _launches_of(vehicle)
     vconsts = vehicle.get(_VEHICLE_CONSTS_KEY)        # v1.14.2, see candidate_combos
     if vconsts is None:
         vconsts = vehicle[_VEHICLE_CONSTS_KEY] = _vehicle_consts(vehicle)
@@ -5954,7 +6140,9 @@ def _evaluate_combo_at_ratio(
 
     if config.model_launch_liquid_volume:
         liquid_kg = m_outbound_prop + (0.0 if isru else m_return_prop)
-        room_kg   = fairing_m3 * 1000.0 * float(propellant.get("density_kg_per_L") or 0.0)
+        # a fairing for every launch: fuel can come up in as many tanks
+        room_kg   = fairing_m3 * 1000.0 * (float(propellant.get("density_kg_per_L") or 0.0)
+                                           * ship_launches)
         if 0.0 < room_kg < liquid_kg:
             # Both books are affine in payload at this hardware, and a lighter
             # payload never needs heavier hardware, so one step lands inside
@@ -5985,6 +6173,8 @@ def _evaluate_combo_at_ratio(
         "viable":          True,
         "r_out":           r_out,
         "r_ret":           r_ret,
+        "k_ret":           k_ret_c,
+        "launches":        _launches_for(m_launch, leo_cap, ship_launches),
         "m_launch":        m_launch,
         "m_outbound_prop": m_outbound_prop,
         "m_return_prop":   m_return_prop,
@@ -6181,6 +6371,13 @@ def _evaluate_combo_at_ratio(
         (p_launch, mtbf_yr, p_first,
          rel_alpha, p_mature) = _ops_reliability_constants(ops_df)
         p_cruise  = math.exp(-mission_duration_yr / mtbf_yr) if mtbf_yr > 0 else 1.0
+        # calc 1.52.0: a ship too heavy to come up in one piece needs each of its
+        # pieces to arrive.  A tank of fuel that is lost is sent again.
+        one_launch = p_launch
+        for _ in range(_launches_for(
+                m_launch - m_outbound_prop - (0.0 if isru else m_return_prop),
+                leo_cap, ship_launches) - 1):
+            p_launch *= one_launch
 
     gross_base           = gross_value
     delivered_base       = delivered_value_per_kg
@@ -6212,7 +6409,9 @@ def _evaluate_combo_at_ratio(
         rig_trips           = rig_trips,
         plant_rated_per_w   = plant_rated_per_w,
         ep_rated_per_w      = ep_rated_per_w,
+        p_ship_back         = p_launch * p_cruise,
     )
+    launch_slots = _launch_slots(cadence_yr, config)
     # Per-candidate, because everything the saturation sum reads besides the
     # fleet belongs to this candidate.  See the read of it below.
     sat_by_fleet: Dict[int, Tuple[float, float, float]] = {}
@@ -6251,8 +6450,11 @@ def _evaluate_combo_at_ratio(
     # bare def, 10,741 times per 150-row sample.  Types: (int, int, int | None,
     # bool).
     def _price_programme(n_missions, fleet, per_ship=None, full=True,
-                         incumbent=None):
+                         incumbent=None, rows=1):
         """Everything downstream of the cascade, for one programme size.
+
+        `fleet` rigs work at a time and `rows` of each follow one another (calc
+        1.52.0): the market and the learning see the first, the ledger all of them.
 
         Returns `(cost, total_cost, gross, saturation_mult, concurrent,
         p_success, p_mining, delivered_per_kg, clearing, unsold_kg)`.  Nothing
@@ -6276,7 +6478,7 @@ def _evaluate_combo_at_ratio(
         """
         c = _mission_cost_tail(cost_prologue, n_missions, per_ship,
                                totals_only = not full, rig_cache = rig_by_share,
-                               fleet_ships = fleet)
+                               fleet_ships = fleet * rows, rigs_in_a_row = rows)
         if full:
             total_cost = c["total_cost"]
         else:
@@ -6393,7 +6595,8 @@ def _evaluate_combo_at_ratio(
             entry = cap_by_programme.get(ckey)
             if entry is None:
                 if config.model_market_wave_clock:
-                    waves = per_ship or math.ceil(n_missions / fleet)
+                    waves = (per_ship * rows if per_ship
+                             else math.ceil(n_missions / fleet))
                     window = ((mission_duration_yr + (waves - 1) * cadence_yr)
                               / n_missions)
                 else:
@@ -6524,6 +6727,13 @@ def _evaluate_combo_at_ratio(
         if not programmes:
             return None
     single       = len(programmes) == 1
+
+    def _rows_most(n_missions, per_ship):
+        """The most rigs that may follow one another, and the rock lasts for."""
+        most = launch_slots // per_ship
+        if most > 1 and n_missions * most > max_n:
+            most = int(max_n // n_missions)
+        return most
     # v1.42.0: the ceiling every rung of a searched capacity-capped ladder is
     # held to; see `_rung_gross_ceiling`.  Priced whether or not the bound is
     # on, so `verify.py` check 8 can audit the ladder that skips nothing.
@@ -6569,9 +6779,10 @@ def _evaluate_combo_at_ratio(
             # what that lambda closes over, so Rust can remember its answers
             # across ladders (pure function of these; see ladder.rs)
             rel_alpha=rel_alpha, p_mature=p_mature,
-            price=lambda n, f, w: _price_programme(n, f, w, full=False),
+            price=lambda n, f, w, g: _price_programme(n, f, w, full=False, rows=g),
             refine=lambda f: _fleet_refinement_cached(f, fleet_ladder, every_fleet),
             fleet_ladder=fleet_ladder, every_fleet=every_fleet,
+            launch_slots=launch_slots,
             rung_hook=_ES_LADDER_HOOK,
             # calc 1.49.2: what a capped rung's sale reads, so a hold that is
             # not engineered (`price_engineered_hold`, the default) is sold in
@@ -6587,6 +6798,7 @@ def _evaluate_combo_at_ratio(
         raise RuntimeError("es_core.ProgrammeLadder returned kind %r" % (_rl[0],))
     if _rl is not None and _rl[0] == 2:
         best_n, best_f, best_w, priced_count = _rl[1][:4]
+        best_g = _rl[1][7]
         best_priced = (None,)       # re-priced in full below, as always
         # calc 1.49.2: a winning rung the Rust ladder SOLD itself (a capped
         # sale, M1) was never seen by `cap_by_programme`, which Python's own
@@ -6605,6 +6817,7 @@ def _evaluate_combo_at_ratio(
             )
     else:
         best_n, best_f, best_w = programmes[0]
+        best_g       = 1
         best_priced  = _price_programme(best_n, best_f, best_w,
                                         full=single and not key_only)
         best_pkey    = _objective_key(
@@ -6612,18 +6825,32 @@ def _evaluate_combo_at_ratio(
             best_priced[2], best_priced[1], config, on_profit)
         priced_count = 1
 
-        for n_missions, fleet, per_ship in programmes[1:]:
+        def _attempt(fleet, per_ship, rows):
+            """Price one more programme and keep it if it is the best so far."""
+            nonlocal best_pkey, best_priced, best_n, best_f, best_w, best_g, priced_count
+            n_missions = fleet * per_ship * rows
             cand = _price_programme(n_missions, fleet, per_ship, full=False,
-                                    incumbent=best_pkey if rung_bound else None)
+                                    incumbent=best_pkey if rung_bound else None,
+                                    rows=rows)
             # Counted whether or not it was skipped: `programme_options_priced`
             # reports the options the ladder considered, as it always has.
             priced_count += 1
             if cand is None:
-                continue
+                return
             key = _objective_key(cand[2] - cand[1], cand[2], cand[1], config, on_profit)
             if key > best_pkey:
                 best_pkey, best_priced = key, cand
-                best_n, best_f, best_w = n_missions, fleet, per_ship
+                best_n, best_f, best_w, best_g = n_missions, fleet, per_ship, rows
+
+        for n_missions, fleet, per_ship in programmes[1:]:
+            _attempt(fleet, per_ship, 1)
+        # calc 1.52.0: and each with as many rigs in a row as there is time for.
+        # Without interest a longer programme is the better one nearly always.
+        if launch_slots and not single:
+            for n_missions, fleet, per_ship in programmes:
+                rows = _rows_most(n_missions, per_ship)
+                if rows > 1:
+                    _attempt(fleet, per_ship, rows)
 
         # One refinement pass around the coarse winner, over every fleet size
         # between the rungs beside it; see `fleet_refinement`.  Skipped
@@ -6636,19 +6863,18 @@ def _evaluate_combo_at_ratio(
         # other W would price a programme the search never proposed.
         if len(programmes) > 1:
             n_floor = max(1, int(config.nre_amortization_missions))
+            per_ship, rows = best_w, best_g
             for fleet in _fleet_refinement_cached(best_f, fleet_ladder, every_fleet):
-                n_missions = fleet * best_w
+                n_missions = fleet * per_ship * rows
                 if n_missions < n_floor or n_missions > max_n:
                     continue
-                cand = _price_programme(n_missions, fleet, best_w, full=False,
-                                        incumbent=best_pkey if rung_bound else None)
-                priced_count += 1
-                if cand is None:
-                    continue
-                key = _objective_key(cand[2] - cand[1], cand[2], cand[1], config, on_profit)
-                if key > best_pkey:
-                    best_pkey, best_priced = key, cand
-                    best_n, best_f = n_missions, fleet
+                _attempt(fleet, per_ship, rows)
+            # and every other number of rigs in a row, at the winner's fleet
+            if launch_slots:
+                fleet, rows = best_f, best_g
+                for g in range(_rows_most(fleet * per_ship, per_ship), 0, -1):
+                    if g != rows and fleet * per_ship * g >= n_floor:
+                        _attempt(fleet, per_ship, g)
 
     # calc 1.49.1, `key_only`: the search needs this candidate's total and
     # gross and nothing else, so the winning programme is priced on its total
@@ -6663,8 +6889,8 @@ def _evaluate_combo_at_ratio(
         else:
             k_total, k_gross = best_priced[1], best_priced[2]
         if _KEY_ONLY_AUDIT:
-            _audit_key_totals(_price_programme(best_n, best_f, best_w, full=True),
-                              k_total, k_gross)
+            _audit_key_totals(_price_programme(best_n, best_f, best_w, full=True,
+                                               rows=best_g), k_total, k_gross)
         return _cand_key(k_gross - k_total, k_gross, k_total, _repair_depth,
                          _damped_steps + damped_here, m_payload,
                          target_ratio, beneficiate)
@@ -6674,7 +6900,7 @@ def _evaluate_combo_at_ratio(
     # than cached because the ladder above carried floats: same arguments, same
     # deterministic arithmetic, same dict the old code returned.
     if best_priced[0] is None:
-        best_priced = _price_programme(best_n, best_f, best_w, full=True)
+        best_priced = _price_programme(best_n, best_f, best_w, full=True, rows=best_g)
 
     # `_total_cost` is the same float as `cost["total_cost"]` on the full path;
     # the expressions below keep reading the dict so nothing downstream moved.
@@ -6854,6 +7080,12 @@ def _evaluate_combo_at_ratio(
         # they are just not being chosen.
         "programme_missions":       float(best_n),
         "fleet_ships":              float(best_f),
+        # calc 1.52.0, one name each here and a column only where the switch is on
+        # (`evaluate_asteroid`)
+        "_rigs_in_a_row":           best_g,
+        "_launches_per_ship":       actual_cascade["launches"],
+        "_ships_built":             cost["ships_built"],
+        "_reflown_share":           cost["reflown_share"],
         "trips_per_ship":           float(trips_per_ship),
         "rig_trips_calendar_cap":   float(rig_calendar_cap),
         # True where the CYCLE bound is what retires the rig rather than the
@@ -7258,6 +7490,18 @@ def _rung_gross_ceiling(
     return top + _BOUND_REL * (abs(top) + spread)
 
 
+def _reflown_most(config: CalcConfig, tps_frac: float, duration_floor: float) -> float:
+    """The largest share of a programme's flights a refuelled ship can make
+    (calc 1.52.0): a ship of n trips makes n - 1 of them."""
+    if getattr(config, "_freight", None) is None or tps_frac > 0.0:
+        return 0.0
+    away = duration_floor + config.ship_turnaround_yr
+    trips = config.ship_life_yr // away if away > 0.0 else math.inf
+    if not trips > 1.0:
+        return 0.0
+    return 1.0 - 1.0 / trips
+
+
 def _payload_bound(
     vehicle:        Row,
     propellant:     Row,
@@ -7511,7 +7755,8 @@ def _payload_bound(
     elif not config.optimise_programme_scale or not config.model_rig_service_life:
         n_max = n_cfg
     elif cap:
-        n_max = max(n_cfg, int(config.max_fleet_ships)) * cap
+        n_max = max(n_cfg, int(config.max_fleet_ships)) * max(
+            cap, _launch_slots(config.station_keeping_floor_yr, config))
     else:
         n_max = 0
     rig_flown = 1.0                            # as `_combo_key_bound` shares it
@@ -7549,15 +7794,33 @@ def _payload_bound(
                                     if built_once else 0.0)
     stage_per_w = (power_per_w * ep_rated + ep_drive_per_kw / 1000.0
                    if built_once else 0.0)
+    # calc 1.52.0: a programme's flights are part from Earth and part by a ship
+    # refuelled at the depot, and a cost linear in that part is least with none or
+    # with the most.  A refuelled flight sends to the depot all that flies but the
+    # rig and the ship, `freight` a kilogram, and its fuel out is the return's share.
+    again = _reflown_most(config, tps_frac, duration_floor)
+    freight = getattr(config, "_freight", None) if again > 0.0 else 0.0
+    refit = 1.0 - again * (1.0 - config.ship_refit_fraction)
+    hub_per_kg = ((1.0 - again) * launch_per_kg
+                  + again * (freight * (1.0 + beta * (1.0 + tank_frac))
+                             + beta * prop_per_kg))
 
     def cost(m: float, feed: float, conc: bool) -> float:
         """The least a mission flying m off `feed` can cost."""
+        least = way(m, feed, conc, False)
+        if again > 0.0:
+            least = min(least, way(m, feed, conc, True))
+        return least
+
+    def way(m: float, feed: float, conc: bool, hub: bool) -> float:
+        """`cost` with no flight by a refuelled ship, or with the most."""
         plant_w = plant(m, feed, conc)
         plant_kg = plant_w / plant_kg_w if plant_kg_w > 0 else 0.0
         stage_kg, stage_w = stage(m, plant_kg)
         years = duration_floor
         if flown is not None and stage_kg > 0.0:
-            priced = stage_kg * stage_per_kg + stage_w * stage_per_w
+            priced = (stage_kg * (stage_per_kg - launch_per_kg + hub_per_kg if hub
+                                  else stage_per_kg) + stage_w * stage_per_w)
             burn = longest
             if ops_per_year > 0.0:
                 burn = min(longest, max(
@@ -7572,12 +7835,18 @@ def _payload_bound(
         ret_prop = beta * (grow * m + d0)
         lines = (at_body * launch_per_kg + ret_prop * ret_per_kg + fixed
                  + ops_per_year * years)
+        if hub:
+            # the rig may come either way
+            lines += ((at_body - rig_kg) * (hub_per_kg - launch_per_kg)
+                      + rig_kg * min(0.0, hub_per_kg - launch_per_kg)
+                      - (d0 + f * m) * (again * freight))
         if feed > feed_floor:
             lines += ops_per_year * ((feed - feed_floor) / rate)
         if built_once:
-            lines += ((d0 + f * m) * capsule_per_kg if landing is None
-                      else (d0 + f * m) * capsule_per_kg
-                      - landing.kg(m) * (capsule_per_kg - landing.usd_per_kg))
+            ship = ((d0 + f * m) * capsule_per_kg if landing is None
+                    else (d0 + f * m) * capsule_per_kg
+                    - landing.kg(m) * (capsule_per_kg - landing.usd_per_kg))
+            lines += ship * refit if hub else ship
             lines += tps_frac * (grow * m + d0) * tps_per_kg
             lines += tank_frac * (at_body * esc + ret_prop) * tank_per_kg
             lines += stage_w * (power_per_w * ep_rated + ep_drive_per_kw / 1000.0)
@@ -7884,6 +8153,9 @@ def _combo_key_bound(
             and max_trips_raw > 0):
         rig_share = (config.mining_hardware_kg * hw_per_kg * (1.0 - salvage)
                      / max(1, int(max_trips_raw)))
+    # calc 1.52.0: with the most flights by a refuelled ship, as `_payload_bound`
+    again = _reflown_most(config, tps_frac, duration_floor)
+    ship_less = 0.0
     per_unit = 0.0
     if not config.model_learning_curve:
         ep_rated = 1.0
@@ -7893,6 +8165,7 @@ def _combo_key_bound(
         capsule_least = (d0 * capsule_per_kg if landing is None
                          else d0 * capsule_per_kg - landing.fixed_kg
                          * (capsule_per_kg - landing.usd_per_kg))
+        ship_less = again * (1.0 - config.ship_refit_fraction) * capsule_least
         per_unit = (capsule_least
                     + (tps_frac * d0 * tps_per_kg if tps_frac > 0 else 0.0)
                     + tank_frac * (outbound_prop + return_prop) * tank_per_kg
@@ -7907,6 +8180,14 @@ def _combo_key_bound(
              + recovery + licensing
              + (liability_cost if config.charge_insurance and liability_cost > 0
                 else 0.0))
+    if again > 0.0:
+        esc = k_out * (r_out - 1.0)
+        back = k_ret * (r_ret - 1.0)
+        more = (config._freight * (1.0 + back * (1.0 + tank_frac)) + back * prop_per_kg
+                - (price_leo * (1.0 + esc * (1.0 + tank_frac)) + esc * prop_per_kg))
+        lines = min(lines, lines - ship_less
+                    + again * ((at_asteroid - rig_kg) * more + rig_kg * min(0.0, more)
+                               - d0 * config._freight))
     cost_lb = cont * lines * (1.0 - _BOUND_REL)
 
     if _selects_on_profit(config.selection_objective):
@@ -8039,6 +8320,12 @@ def _m3f_body_dicts(asteroid_row: Row, bulk_value_per_kg: float,
         needs_lander=bool(arch.get("needs_lander")),
         landing=(None if getattr(config, "_landing", None) is None
                  else tuple(map(float, config._landing[:3]))), m_payload=0.0,
+        launches=1, k_ret=0.0, r_ret=0.0, p_ship_back=1.0,
+        freight=getattr(config, "_freight", None),
+        ship_life_yr=float(config.ship_life_yr),
+        ship_turnaround_yr=float(config.ship_turnaround_yr),
+        ship_refit_fraction=float(config.ship_refit_fraction),
+        programme_launch_years=float(config.programme_launch_years),
         returns_to_earth=bool(arch["returns_to_earth"]),
         charge_insurance=bool(config.charge_insurance),
         charge_tanker_flights=bool(config.charge_tanker_flights),
@@ -8107,13 +8394,16 @@ def _m3f_combo_static(vehicle: Row, propellant: Row,
              else WATER_KG_PER_KG_HYDROLOX if material is None else 0.0)
     wh = propellant.get("isru_processing_wh_per_kg")
     combo = dict(
-        leo_cap=vconsts[1], dv_penalty=sc[0], thruster_eff_row=sc[1],
+        leo_cap=vconsts[1], launches=_launches_of(vehicle),
+        dv_penalty=sc[0], thruster_eff_row=sc[1],
         thruster_kg_per_n_row=sc[2], tank_frac=sc[3], isp_s_val=sc[4], boiloff_pct=sc[5],
         isru_ratio=None,
         isru_water_per_kg_prop=water,
         isru_processing_wh=None if wh is None else float(wh))
+    # the density with a fairing for every launch, which is where Rust reads it
     s1 = dict(fairing_m3=vconsts[0],
-              density_kg_per_L=float(propellant.get("density_kg_per_L") or 0.0))
+              density_kg_per_L=(float(propellant.get("density_kg_per_L") or 0.0)
+                                * _launches_of(vehicle)))
     s2 = dict(usd_per_kg_to_leo=float(vehicle["usd_per_kg_to_leo"]),
               tanker_flights=int(vehicle.get("tanker_flights_for_escape", 0) or 0),
               list_price_usd=float(vehicle.get("list_price_usd", 0.0) or 0.0),
@@ -8707,6 +8997,9 @@ def candidate_combos(
         # route.  See `_isru_propellant_consts`.
         propellant[_ISRU_CONSTS_KEY] = _isru_propellant_consts(propellant)
     vehicle_rows = [_row_to_dict(v) for _, v in vdf.iterrows()]
+    # calc 1.52.0: the same rocket, filling a ship with one launch, two, four...
+    vehicle_rows = [v if n == 1 else dict(v, launches=n)
+                    for n in launch_counts(config) for v in vehicle_rows]
     for vehicle in vehicle_rows:
         vehicle[_VEHICLE_CONSTS_KEY] = _vehicle_consts(vehicle)
     # calc 1.52.0: a nuclear-electric row flies a reactor and nothing else.  Until
@@ -9681,7 +9974,7 @@ def evaluate_asteroid(
 
     minerals = catalogs["minerals"]
     ops_df   = catalogs["ops"]
-    config   = landing_config(config, catalogs)
+    config   = depot_config(landing_config(config, catalogs), catalogs)
 
     # Bulk $/kg for this asteroid's blended composition
     bulk_value = asteroid_bulk_value_usd_per_kg(asteroid_row, minerals)
@@ -9892,6 +10185,15 @@ def evaluate_asteroid(
         landing = getattr(config, "_landing", None)
         best["landing_stage_kg"] = (0.0 if landing is None
                                     else landing.kg(float(best["max_payload_kg"])))
+    launches, rows, ships, reflown = (best.pop(k) for k in (
+        "_launches_per_ship", "_rigs_in_a_row", "_ships_built", "_reflown_share"))
+    if config.max_launches_per_ship > 1:
+        best["launches_per_ship"] = float(launches)
+    if config.programme_launch_years > 0.0:
+        best["rigs_in_a_row"] = float(rows)
+    if config.reuse_ships:
+        best["ships_built"] = ships
+        best["reflown_share"] = reflown
     if config.search_rig_size:
         best["mining_rig_kg"] = float(config.mining_hardware_kg)
     if config.search_burn_time:
@@ -10206,7 +10508,7 @@ def _evaluate_in_parallel(
     """
     chunks = _chunk_frame(work_df, n_workers)
     # A worker is sent no propellant table, so the landing stage is worked out here.
-    config = landing_config(config, catalogs)
+    config = depot_config(landing_config(config, catalogs), catalogs)
 
     with _spawn_environment():
         try:

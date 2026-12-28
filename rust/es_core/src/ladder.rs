@@ -190,14 +190,15 @@ fn planted_hit(v: f64) -> f64 {
 /// What a DONE answer carries, in order.  calc.py reads by the same tuple and
 /// checks it at import (`_ES_LADDER_ANSWER`), as it checks the loop's
 /// `STATE_NAMES`: a build whose answer differs was built from another calc.py.
-pub const ANSWER_NAMES: [&str; 7] = [
+pub const ANSWER_NAMES: [&str; 8] = [
     "best_n", "best_f", "best_w", "priced_count", "total_cost", "g", "native_sale",
+    "best_g",
 ];
 
 pub const KIND_FALLBACK: u8 = 0;
 pub const KIND_DONE: u8 = 2;
 
-const PROLOGUE_LEN: usize = 43;
+const PROLOGUE_LEN: usize = 44;
 
 
 fn exact_f(v: &Bound<'_, PyAny>) -> Option<f64> {
@@ -247,6 +248,7 @@ pub(crate) struct Pro {
     calendar_on: bool,
     rig_ages_waiting: bool,
     repeat_saved: Option<(f64, f64, f64)>,
+    reuse: Option<crate::cost::Reuse>,
     /// slots 10 (the learning-curve rate) and 31 (the WACC), the native
     /// helpers' arguments; None when not exactly a float
     lc_rate: Option<f64>,
@@ -284,6 +286,21 @@ fn read_pro(t: &Bound<'_, PyTuple>) -> PyResult<Option<Pro>> {
             _ => return Ok(None),
         }
     };
+    let ru = g(43)?;
+    let reuse = if ru.is_none() {
+        None
+    } else {
+        let Ok(tt) = ru.downcast_exact::<PyTuple>() else { return Ok(None) };
+        if tt.len() != 9 { return Ok(None); }
+        let u = |i: usize| tt.get_item(i);
+        match (exact_i(&u(0)?), exact_i(&u(1)?), exact_f(&u(2)?), exact_f(&u(3)?), exact_f(&u(4)?),
+               exact_f(&u(5)?), exact_b(&u(6)?), exact_f(&u(7)?), exact_f(&u(8)?)) {
+            (Some(slots_away), Some(trips), Some(refit), Some(flight_usd), Some(fuel_usd), Some(back),
+             Some(rigs_too), Some(rig_usd), Some(rig_fuel_usd)) => Some(crate::cost::Reuse {
+                slots_away, trips, refit, flight_usd, fuel_usd, back, rigs_too, rig_usd, rig_fuel_usd }),
+            _ => return Ok(None),
+        }
+    };
     // Field order is `_mission_cost_prologue`'s return, which the tail unpacks.
     Ok(Some(Pro {
         launch_cost: f!(0),
@@ -318,6 +335,7 @@ fn read_pro(t: &Bound<'_, PyTuple>) -> PyResult<Option<Pro>> {
         calendar_on: b!(39),
         rig_ages_waiting: b!(41),
         repeat_saved,
+        reuse,
         lc_rate: exact_f(&g(10)?),
         wacc: exact_f(&g(31)?),
     }))
@@ -507,10 +525,10 @@ impl<'a, 'py> Cbs<'a, 'py> {
         }
         Ok(Some(v))
     }
-    /// Python's `_price_programme(n, f, w, full=False)` -> (total_cost, g).
-    fn price(&self, n: i64, f: i64, w: Option<i64>) -> Step<(f64, f64)> {
+    /// Python's `_price_programme(n, f, w, full=False, rows=rows)` -> (total_cost, g).
+    fn price(&self, n: i64, f: i64, w: Option<i64>, rows: i64) -> Step<(f64, f64)> {
         let Some(cf) = self.price else { return Ok(None) };
-        let r = cf.call1((n, f, w))?;
+        let r = cf.call1((n, f, w, rows))?;
         let Ok(t) = r.downcast_exact::<PyTuple>() else { return Ok(None) };
         if t.len() < 3 || !t.get_item(0)?.is_none() { return Ok(None); }
         let (Some(tc), Some(g)) = (exact_f(&t.get_item(1)?), exact_f(&t.get_item(2)?)) else { return Ok(None) };
@@ -533,8 +551,44 @@ fn rig_age(campaigns: i64, stay: f64, cadence: f64, ages_waiting: bool) -> f64 {
     }
 }
 
-/// `_mission_cost_tail(pro, n, per_ship, totals_only=True, fleet_ships=f)`.
-fn tail_total(p: &Pro, n_in: i64, per_ship: Option<i64>, fleet: i64, cb: &mut Cbs) -> Step<f64> {
+/// `_ships_built`: how many new ships `campaigns` launches in a row take, and how
+/// many of the other launches bring a new rig.
+fn ships_built(campaigns: i64, per_rig: i64, slots_away: i64, trips: i64, rigs_too: bool) -> (i64, i64) {
+    let (mut built, mut rigs) = (0i64, 0i64);
+    if rigs_too {
+        // every ship that is back leaves at once, so a launch takes the ship of
+        // the launch `slots_away` before it
+        for j in 0..campaigns {
+            if j / slots_away % trips == 0 {
+                built += 1;
+            } else if j % per_rig == 0 {
+                rigs += 1;
+            }
+        }
+        return (built, rigs);
+    }
+    let mut ready: std::collections::VecDeque<(i64, i64)> = std::collections::VecDeque::new();
+    for j in 0..campaigns {
+        let flown = match ready.front() {
+            Some(&(back, flown)) if back <= j && j % per_rig != 0 => {
+                ready.pop_front();
+                flown + 1
+            }
+            _ => {
+                built += 1;
+                1
+            }
+        };
+        if flown < trips {
+            ready.push_back((j + slots_away, flown));
+        }
+    }
+    (built, rigs)
+}
+
+/// `_mission_cost_tail(pro, n, per_ship, totals_only=True, fleet_ships=f,
+/// rigs_in_a_row=rows)`; `fleet` is every rig the programme buys.
+fn tail_total(p: &Pro, n_in: i64, per_ship: Option<i64>, fleet: i64, rows: i64, cb: &mut Cbs) -> Step<f64> {
     let n = n_in.max(1);
     let mut rig_terminal_value = 0.0f64;
     let mut msr = n;
@@ -617,7 +671,23 @@ fn tail_total(p: &Pro, n_in: i64, per_ship: Option<i64>, fleet: i64, cb: &mut Cb
         }
     }
     let lc = tryc!(cb.learning(n));
-    let capsule_cost = p.capsule_base * lc;
+    let mut capsule_cost = p.capsule_base * lc;
+    let in_a_row = msr * rows;
+    if let (Some(u), true) = (p.reuse.as_ref(), n > 1 && short_rigs == 0) {
+        let (built, rigs) = ships_built(in_a_row, msr, u.slots_away, u.trips, u.rigs_too);
+        let again = (in_a_row - built) as f64 / in_a_row as f64 * u.back;
+        let with_rig = rigs as f64 / in_a_row as f64 * u.back;
+        let (r0, r1) = p.repeat_saved.map_or((0.0, 0.0), |r| (r.0, r.1));
+        let launch_less = again * (p.launch_cost - r0 - u.flight_usd) + with_rig * (r0 - u.rig_usd);
+        let fuel_less = again * (p.outbound_prop_cost - r1 - u.fuel_usd) + with_rig * (r1 - u.rig_fuel_usd);
+        let ships = p.capsule_base * tryc!(cb.learning(n * built / in_a_row))
+            * (1.0 - again * (1.0 - u.refit));
+        if capsule_cost - ships + launch_less + fuel_less > 0.0 {
+            launch_cost -= launch_less;
+            outbound_prop_cost -= fuel_less;
+            capsule_cost = ships;
+        }
+    }
     let power_system_cost = p.power_base * lc;
     let ep_system_cost = if p.ep_kw > 0.0 { p.ep_base * lc } else { 0.0 };
     let tank_cost = if p.tank_mass > 0.0 { tank_base * lc } else { 0.0 };
@@ -647,6 +717,10 @@ fn tail_total(p: &Pro, n_in: i64, per_ship: Option<i64>, fleet: i64, cb: &mut Cb
         total_cost += (programme_upfront * (cal_cost - 1.0) * p.mult_upfront
                        - rig_credit_share * (cal_credit - 1.0) * p.mult_end)
             * p.cont;
+    }
+    if rows > 1 && p.calendar_on && tryo!(p.wacc) > 0.0 {
+        let waits = tryc!(cb.calendar(in_a_row)).0;
+        total_cost += (nre_cost + autonomy_nre_cost) * (waits - cal_cost) * p.mult_upfront * p.cont;
     }
     #[cfg(feature = "planted_ladder_defect")]
     {
@@ -699,6 +773,9 @@ struct In<'a> {
     rung_bound: bool,
     on_profit: bool,
     n_floor: i64,
+    /// `_launch_slots`: how many campaigns in a row there is time for (calc
+    /// 1.52.0); 0 ends a programme with its first rigs
+    launch_slots: i64,
     /// shadow only: every Rust-priced rung is priced by Python too and
     /// both total_cost and g must match bit for bit
     audit: bool,
@@ -729,14 +806,14 @@ struct Rung {
     sale: Option<(f64, f64, f64)>,
 }
 
-/// One rung, as `_price_programme(n, f, w, full=False, incumbent)`; `None`
+/// One rung, as `_price_programme(n, f, w, full=False, incumbent, rows)`; `None`
 /// is the rung bound's skip.  `Err`/`Ok(None)` at the outer level is fallback.
 fn price_rung(
-    x: &In, terms: Option<&[cargo::SaleTerm<'_>]>, p: &Pro, n: i64, fleet: i64, w: Option<i64>,
+    x: &In, terms: Option<&[cargo::SaleTerm<'_>]>, p: &Pro, n: i64, fleet: i64, w: Option<i64>, rows: i64,
     incumbent: Option<(f64, f64)>,
     cb: &mut Cbs, caps: &mut FxMap<(i64, i64), Cap>, stats: &mut [u64; 7],
 ) -> Step<Option<Rung>> {
-    let total = tryc!(tail_total(p, n, w, fleet, cb));
+    let total = tryc!(tail_total(p, n, w, fleet * rows, rows, cb));
     let mut ps = 1.0f64;
     if x.model_reliability {
         let pm = if x.model_reliability_growth { tryc!(cb.mining_rel(n, fleet)) } else { x.p_first };
@@ -744,7 +821,7 @@ fn price_rung(
     }
     if x.saturation_applies {
         stats[2] += 1;
-        let (tc, g) = tryc!(cb.price(n, fleet, w));
+        let (tc, g) = tryc!(cb.price(n, fleet, w, rows));
         if tc.to_bits() != total.to_bits() {
             stats[5] += 1;
             return Ok(None);
@@ -761,7 +838,7 @@ fn price_rung(
                 native_sale = Some((*v, *u, *sk));
             }
             Some(Cap::Py) => {
-                let (tc, gp) = tryc!(cb.price(n, fleet, w));
+                let (tc, gp) = tryc!(cb.price(n, fleet, w, rows));
                 if tc.to_bits() != total.to_bits() {
                     stats[5] += 1;
                     return Ok(None);
@@ -771,7 +848,7 @@ fn price_rung(
             None => {
                 let window = if x.model_market_wave_clock {
                     let waves = match w {
-                        Some(v) if v != 0 => v,
+                        Some(v) if v != 0 => v * rows,
                         _ => (tryo!(py_div(n as f64, fleet as f64))).ceil() as i64,
                     };
                     tryo!(py_div(x.mission_duration_yr + (waves - 1) as f64 * x.cadence_yr, n as f64))
@@ -797,7 +874,7 @@ fn price_rung(
                         if key_le(k, inc) {
                             if x.audit {
                                 // the skip rests on Rust's total_cost: check it
-                                let (tc, _gp) = tryc!(cb.price(n, fleet, w));
+                                let (tc, _gp) = tryc!(cb.price(n, fleet, w, rows));
                                 if tc.to_bits() != total.to_bits() {
                                     stats[5] += 1;
                                     return Ok(None);
@@ -831,7 +908,7 @@ fn price_rung(
                         g = v;
                     } else {
                         stats[2] += 1;
-                        let (tc, gp) = tryc!(cb.price(n, fleet, w));
+                        let (tc, gp) = tryc!(cb.price(n, fleet, w, rows));
                         if tc.to_bits() != total.to_bits() {
                             stats[5] += 1;
                             return Ok(None);
@@ -847,7 +924,7 @@ fn price_rung(
         g *= ps;
     }
     if x.audit {
-        let (tc, gp) = tryc!(cb.price(n, fleet, w));
+        let (tc, gp) = tryc!(cb.price(n, fleet, w, rows));
         if tc.to_bits() != total.to_bits() || gp.to_bits() != g.to_bits() {
             stats[5] += 1;
             return Ok(None);
@@ -868,9 +945,9 @@ const RUN_REQUIRED: [&str; 24] = [
     "n_floor", "market_pool", "calendar", "learning", "mining_rel", "price",
     "refine",
 ];
-const RUN_OPTIONAL: [&str; 9] = ["rel_alpha", "p_mature", "rung_hook",
+const RUN_OPTIONAL: [&str; 10] = ["rel_alpha", "p_mature", "rung_hook",
                                  "sale_terms", "surplus_frac", "engineered", "sale_hook",
-                                 "fleet_ladder", "every_fleet"];
+                                 "fleet_ladder", "every_fleet", "launch_slots"];
 
 /// A keyword's slot in `Got` (generated from the two tables above, which stay
 /// the authority; `run_input_matches_tables` holds them together).
@@ -909,6 +986,7 @@ fn run_input(name: &str) -> Option<usize> {
         "sale_hook" => 30,
         "fleet_ladder" => 31,
         "every_fleet" => 32,
+        "launch_slots" => 33,
         _ => return None,
     })
 }
@@ -916,7 +994,7 @@ fn run_input(name: &str) -> Option<usize> {
 /// `run`'s keywords by slot, read once per call; indexed by name like the
 /// map it replaces (a missing required name has already been refused).
 struct Got<'py> {
-    v: [Option<Bound<'py, PyAny>>; 33],
+    v: [Option<Bound<'py, PyAny>>; 34],
 }
 
 impl<'py> std::ops::Index<&str> for Got<'py> {
@@ -933,12 +1011,15 @@ impl<'py> Got<'py> {
     }
 }
 
-/// The ladder: programmes[0], programmes[1:], then the refinement pass.
-/// Returns (best_n, best_f, best_w, priced_count, best total_cost, best g)
-/// or None for fallback.
+/// The best programme: (n, fleet, campaigns a rig, rigs in a row, rungs priced,
+/// total_cost, g, the native sale).
+type Best = (i64, i64, Option<i64>, i64, i64, f64, f64, Option<(f64, f64, f64)>);
+
+/// The ladder: programmes[0], programmes[1:], the same with rigs in a row
+/// (calc 1.52.0), then the refinement pass.  None for fallback.
 fn run_ladder(
     x: &In, p: &Pro, cb: &mut Cbs, refine: Option<&Bound<'_, PyAny>>, stats: &mut [u64; 7],
-) -> Step<(i64, i64, Option<i64>, i64, f64, f64, Option<(f64, f64, f64)>)> {
+) -> Step<Best> {
     // M8: the caps map comes from the pool and goes back to it on every exit
     let mut sc = scratch_take();
     let mut caps = std::mem::take(&mut sc.caps);
@@ -951,14 +1032,15 @@ fn run_ladder(
 fn run_ladder_in(
     x: &In, p: &Pro, cb: &mut Cbs, refine: Option<&Bound<'_, PyAny>>, stats: &mut [u64; 7],
     caps: &mut FxMap<(i64, i64), Cap>,
-) -> Step<(i64, i64, Option<i64>, i64, f64, f64, Option<(f64, f64, f64)>)> {
+) -> Step<Best> {
     // borrowed once per ladder from the owned terms in `x`
     let owned_terms: Option<Vec<cargo::SaleTerm<'_>>> = x.native_sale.as_ref().map(|(t, _)| {
         t.iter().map(|(kg, price, mkt, key)| cargo::SaleTerm { kg: *kg, price: *price, mkt: *mkt, key: key.as_str() }).collect()
     });
     let terms = owned_terms.as_deref();
     let (mut best_n, mut best_f, mut best_w) = x.programmes[0];
-    let first = tryo!(tryc!(price_rung(x, terms, p, best_n, best_f, best_w, None, cb, caps, stats)));
+    let mut best_rows = 1i64;
+    let first = tryo!(tryc!(price_rung(x, terms, p, best_n, best_f, best_w, 1, None, cb, caps, stats)));
     let mut best_key = objective_key(first.g - first.total, first.g, first.total, x.on_profit);
     let (mut best_total, mut best_g, mut best_sale) = (first.total, first.g, first.sale);
     if key_nan(best_key) {
@@ -966,18 +1048,43 @@ fn run_ladder_in(
     }
     let mut priced: i64 = 1;
     let rung = |inc: (f64, f64)| if x.rung_bound { Some(inc) } else { None };
-    for &(n, f, w) in &x.programmes[1..] {
-        let cand = tryc!(price_rung(x, terms, p, n, f, w, rung(best_key), cb, caps, stats));
-        priced += 1;
-        let Some(c) = cand else { continue };
-        let key = objective_key(c.g - c.total, c.g, c.total, x.on_profit);
-        if key_nan(key) {
-            return Ok(None);
+    // `_attempt`: price one more programme and keep it if it is the best so far
+    macro_rules! attempt {
+        ($n:expr, $f:expr, $w:expr, $rows:expr) => {{
+            let (n, f, w, rows) = ($n, $f, $w, $rows);
+            let cand = tryc!(price_rung(x, terms, p, n, f, w, rows, rung(best_key), cb, caps, stats));
+            priced += 1;
+            if let Some(c) = cand {
+                let key = objective_key(c.g - c.total, c.g, c.total, x.on_profit);
+                if key_nan(key) {
+                    return Ok(None);
+                }
+                if key_gt(key, best_key) {
+                    best_key = key;
+                    (best_n, best_f, best_w, best_rows) = (n, f, w, rows);
+                    (best_total, best_g, best_sale) = (c.total, c.g, c.sale);
+                }
+            }
+        }};
+    }
+    // `_rows_most`: the most rigs that may follow one another, and the rock lasts for
+    let rows_most = |n: i64, w: i64| -> Option<i64> {
+        let most = if w > 0 { x.launch_slots / w } else { return None };
+        if most > 1 && (n * most) as f64 > x.max_n {
+            return crate::evaluator::py_int(crate::evaluator::py_floordiv(x.max_n, n as f64)?);
         }
-        if key_gt(key, best_key) {
-            best_key = key;
-            (best_n, best_f, best_w) = (n, f, w);
-            (best_total, best_g, best_sale) = (c.total, c.g, c.sale);
+        Some(most)
+    };
+    for &(n, f, w) in &x.programmes[1..] {
+        attempt!(n, f, w, 1);
+    }
+    if x.launch_slots != 0 {
+        for &(n, f, w) in &x.programmes {
+            let wv = tryo!(w);
+            let rows = tryo!(rows_most(n, wv));
+            if rows > 1 {
+                attempt!(n * rows, f, w, rows);
+            }
         }
     }
     // `if len(programmes) > 1:` -- always, here: calc.py only calls with >1.
@@ -1007,26 +1114,25 @@ fn run_ladder_in(
             fleets
         }
     };
+    let (per_ship, rows) = (best_w, best_rows);
+    let Some(w) = per_ship else { return Ok(None) };   // fleet * None raises in Python
     for f in fleets {
-        let Some(w) = best_w else { return Ok(None) };   // fleet * None raises in Python
-        let n = f * w;
+        let n = f * w * rows;
         if n < x.n_floor || (n as f64) > x.max_n {
             continue;
         }
-        let cand = tryc!(price_rung(x, terms, p, n, f, best_w, rung(best_key), cb, caps, stats));
-        priced += 1;
-        let Some(c) = cand else { continue };
-        let key = objective_key(c.g - c.total, c.g, c.total, x.on_profit);
-        if key_nan(key) {
-            return Ok(None);
-        }
-        if key_gt(key, best_key) {
-            best_key = key;
-            (best_n, best_f) = (n, f);
-            (best_total, best_g, best_sale) = (c.total, c.g, c.sale);
+        attempt!(n, f, per_ship, rows);
+    }
+    // and every other number of rigs in a row, at the winner's fleet
+    if x.launch_slots != 0 {
+        let (f, rows) = (best_f, best_rows);
+        for g in (1..=tryo!(rows_most(f * w, w))).rev() {
+            if g != rows && f * w * g >= x.n_floor {
+                attempt!(f * w * g, f, per_ship, g);
+            }
         }
     }
-    Ok(Some((best_n, best_f, best_w, priced, best_total, best_g, best_sale)))
+    Ok(Some((best_n, best_f, best_w, best_rows, priced, best_total, best_g, best_sale)))
 }
 
 #[pyclass(frozen)]
@@ -1148,6 +1254,10 @@ impl ProgrammeLadder {
             rung_bound: b!("rung_bound"),
             on_profit: b!("on_profit"),
             n_floor,
+            launch_slots: match got.get("launch_slots") {
+                None => 0,
+                Some(v) => match exact_i(v) { Some(v) => v, None => return fallback(self) },
+            },
             audit: self.audit,
             market_pool,
             programmes,
@@ -1236,7 +1346,7 @@ impl ProgrammeLadder {
                 self.stats[i].fetch_add(*v, Relaxed);
             }
         }
-        let Some((bn, bf, bw, priced, btotal, bg, bsale)) = res else { return fallback(self) };
+        let Some((bn, bf, bw, brows, priced, btotal, bg, bsale)) = res else { return fallback(self) };
         if let (Some(h), Some(totals)) = (hook.as_ref(), cb.rungs.take()) {
             h.call1((PyList::new(py, totals)?,))?;
         }
@@ -1257,6 +1367,7 @@ impl ProgrammeLadder {
                 Some((v, u, sk)) => PyTuple::new(py, [v, u, sk])?.into_any(),
                 None => py.None().into_bound(py),
             },
+            brows.into_pyobject(py)?.into_any(),
         ])?;
         PyTuple::new(py, [KIND_DONE.into_pyobject(py)?.into_any(), inner.into_any()])
     }
@@ -1310,6 +1421,29 @@ mod run_input_tests {
         assert_eq!(run_input("_unused"), None);
         assert_eq!(run_input("no_such_input"), None);
     }
+
+    /// The ships of a line whose rigs come on returning ones, without the queue.
+    #[test]
+    fn ships_built_agrees_with_a_queue() {
+        for (campaigns, per_rig, slots, trips) in (1..=31).flat_map(|c| (1..=6).flat_map(move |w| {
+            (1..=9).flat_map(move |s| (2..=8).map(move |t| (c, w, s, t)))
+        })) {
+            let (mut built, mut rigs) = (0, 0);
+            let mut ready = std::collections::VecDeque::new();
+            for j in 0..campaigns {
+                let flown = match ready.front() {
+                    Some(&(back, flown)) if back <= j => {
+                        ready.pop_front();
+                        rigs += i64::from(j % per_rig == 0);
+                        flown + 1
+                    }
+                    _ => { built += 1; 1 }
+                };
+                if flown < trips { ready.push_back((j + slots, flown)); }
+            }
+            assert_eq!(ships_built(campaigns, per_rig, slots, trips, true), (built, rigs));
+        }
+    }
 }
 
 // ── M3e (master v1.96.0): the programme choice and the key, all native ──────
@@ -1330,6 +1464,7 @@ impl Pro {
             end_with_cont: f[35], cadence: f[36], stay_yr: f[37],
             calendar_on: o.model_programme_calendar, rig_ages_waiting: o.model_rig_calendar_cadence,
             repeat_saved: o.repeat_saved,
+            reuse: o.reuse,
             lc_rate: Some(f[10]), wacc: Some(f[31]),
         }
     }
@@ -1369,12 +1504,14 @@ pub(crate) struct ProgIn {
     pub model_market_wave_clock: bool,
     pub surplus_frac: f64,
     pub bound_rel: f64,
+    /// `_launch_slots(cadence_yr, config)`
+    pub launch_slots: i64,
 }
 
 /// What the programme choice ends in.
 pub(crate) enum KeyNext {
-    /// (total, gross, best_n, best_f, best_w, priced_count)
-    Key(f64, f64, i64, i64, i64, i64),
+    /// (total, gross, best_n, best_f, best_w, best_g, priced_count)
+    Key(f64, f64, i64, i64, i64, i64, i64),
     /// `if not programmes: return None`
     Refuse,
     /// the body-budget resize (calc 1.49.4, a recursion the caller makes):
@@ -1468,7 +1605,8 @@ pub(crate) fn key_native(x: &ProgIn, pro: &Pro, tr: Option<&mut LadderTrace>) ->
         model_reliability: x.model_reliability, model_reliability_growth: x.model_reliability_growth,
         saturation_applies: false, capacity_applies: x.capacity_applies,
         model_market_wave_clock: x.model_market_wave_clock, rung_bound, on_profit: x.on_profit,
-        n_floor: x.dials.nre_amortization_missions.max(1), audit: false, market_pool,
+        n_floor: x.dials.nre_amortization_missions.max(1), launch_slots: x.launch_slots,
+        audit: false, market_pool,
         programmes: programmes.iter().map(|&(n, f, w)| (n, f, Some(w))).collect(),
         native_sale,
     };
@@ -1492,13 +1630,13 @@ pub(crate) fn key_native(x: &ProgIn, pro: &Pro, tr: Option<&mut LadderTrace>) ->
         let terms: Option<Vec<cargo::SaleTerm<'_>>> = li.native_sale.as_ref().map(|(t, _)| {
             t.iter().map(|(kg, price, mkt, key)| cargo::SaleTerm { kg: *kg, price: *price, mkt: *mkt, key: key.as_str() }).collect()
         });
-        match price_rung(&li, terms.as_deref(), pro, n, f, Some(w), None, &mut cb, &mut sc.caps, &mut stats) {
-            Ok(Some(Some(r))) => Some((n, f, Some(w), 1i64, r.total, r.g)),
+        match price_rung(&li, terms.as_deref(), pro, n, f, Some(w), 1, None, &mut cb, &mut sc.caps, &mut stats) {
+            Ok(Some(Some(r))) => Some((n, f, Some(w), 1i64, 1i64, r.total, r.g)),
             _ => None,
         }
     } else {
         match run_ladder(&li, pro, &mut cb, None, &mut stats) {
-            Ok(Some((n, f, w, priced, total, g, _sale))) => Some((n, f, w, priced, total, g)),
+            Ok(Some((n, f, w, rows, priced, total, g, _sale))) => Some((n, f, w, rows, priced, total, g)),
             _ => None,
         }
     };
@@ -1513,7 +1651,7 @@ pub(crate) fn key_native(x: &ProgIn, pro: &Pro, tr: Option<&mut LadderTrace>) ->
     drop(cb);
     scratch_put(sc);
     match res {
-        Some((n, f, Some(w), priced, total, g)) => KeyNext::Key(planted_key(total), g, n, f, w, priced),
+        Some((n, f, Some(w), rows, priced, total, g)) => KeyNext::Key(planted_key(total), g, n, f, w, rows, priced),
         _ => KeyNext::HandBack(why),
     }
 }

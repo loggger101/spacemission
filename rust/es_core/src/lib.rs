@@ -575,14 +575,15 @@ fn planted_defect() -> bool {
 
 /// The keywords `mission_cost_prologue` reads (M2; the replay's adapter,
 /// `verify_prologue.prologue_inputs`, builds exactly these).
-const PRO_F: [&str; 26] = [
+const PRO_F: [&str; 32] = [
     "m_launch", "m_outbound_prop", "m_return_prop", "refinery_kg", "isru_plant_kg",
     "m_dry_return", "m_tank_return", "m_tank_outbound", "m_tps", "usd_per_kg_to_leo",
     "list_price_usd", "cost_per_kg_prop", "mission_duration_yr", "processing_power_w",
     "stay_yr", "ep_power_w", "plant_rated_per_w", "ep_rated_per_w",
     "isru_processing_usd_per_kg", "mining_hardware_kg", "nre_recurring_overlap_fraction",
     "contingency_fraction", "learning_curve_rate", "m_at_asteroid_strict",
-    "m_tank_outbound_strict", "m_payload",
+    "m_tank_outbound_strict", "m_payload", "k_ret", "r_ret", "p_ship_back",
+    "ship_life_yr", "ship_turnaround_yr", "ship_refit_fraction",
 ];
 const PRO_B: [&str; 13] = [
     "isru_return", "power_is_rtg", "needs_lander", "returns_to_earth", "charge_insurance",
@@ -593,7 +594,7 @@ const PRO_B: [&str; 13] = [
 
 /// `_mission_cost_prologue` in Rust, for the replay only (M2 of
 /// RATIO_SEARCH.md; nothing in a run calls it yet).  Keywords are the values
-/// the Python reads after its own conversions; returns its 43-slot tuple, or
+/// the Python reads after its own conversions; returns its 44-slot tuple, or
 /// None for a hand-back (`cost.rs` lists them).  A keyword of the wrong exact
 /// type is a hand-back too, never a conversion.
 #[pyfunction]
@@ -605,7 +606,8 @@ fn mission_cost_prologue<'py>(py: Python<'py>, kwargs: Option<&Bound<'py, PyDict
     for (k, _) in kw.iter() {
         let name = k.downcast_exact::<pyo3::types::PyString>()?.to_cow()?.into_owned();
         let known = PRO_F.contains(&name.as_str()) || PRO_B.contains(&name.as_str())
-            || ["ops", "landing", "tanker_flights", "cadence_yr", "rig_trips", "nre_amortization_missions"].contains(&name.as_str());
+            || ["ops", "landing", "tanker_flights", "cadence_yr", "rig_trips", "nre_amortization_missions",
+                "launches", "freight"].contains(&name.as_str());
         if !known {
             return Err(PyTypeError::new_err(format!("mission_cost_prologue: unknown input {name:?}")));
         }
@@ -665,6 +667,7 @@ pub(crate) fn cost_in<'py>(kw: &Bound<'py, PyDict>) -> PyResult<Option<cost::In>
         }
     };
     let Some(tanker_flights) = ix(&get("tanker_flights")?) else { return none() };
+    let Some(launches) = ix(&get("launches")?) else { return none() };
     let Some(nre_n) = ix(&get("nre_amortization_missions")?) else { return none() };
     let model_learning_curve = b!("model_learning_curve");
     // the learning-curve rate is a passthrough slot only when the curve is on
@@ -687,6 +690,9 @@ pub(crate) fn cost_in<'py>(kw: &Bound<'py, PyDict>) -> PyResult<Option<cost::In>
         rig_trips: (r0, r1, r2),
         plant_rated_per_w: f!("plant_rated_per_w"), ep_rated_per_w: f!("ep_rated_per_w"),
         needs_lander: b!("needs_lander"), landing, m_payload: f!("m_payload"), returns_to_earth: b!("returns_to_earth"),
+        launches, freight: fo!("freight"), k_ret: f!("k_ret"), r_ret: f!("r_ret"),
+        p_ship_back: f!("p_ship_back"), ship_life_yr: f!("ship_life_yr"),
+        ship_turnaround_yr: f!("ship_turnaround_yr"), ship_refit_fraction: f!("ship_refit_fraction"),
         charge_insurance: b!("charge_insurance"),
         charge_tanker_flights: b!("charge_tanker_flights"),
         escape_direct_launch: b!("escape_direct_launch"),
@@ -716,8 +722,18 @@ fn prologue_tuple<'py>(py: Python<'py>, o: &cost::Out) -> PyResult<Bound<'py, Py
         Some((a, b2, c)) => PyTuple::new(py, [a, b2, c])?.into_any(),
         None => py.None().into_bound(py),
     };
-    let mut items: Vec<Bound<'py, PyAny>> = Vec::with_capacity(43);
-    for i in 0..43 {
+    let reuse = match o.reuse {
+        Some(r) => PyTuple::new(py, [
+            r.slots_away.into_pyobject(py)?.into_any(), r.trips.into_pyobject(py)?.into_any(),
+            r.refit.into_pyobject(py)?.into_any(), r.flight_usd.into_pyobject(py)?.into_any(),
+            r.fuel_usd.into_pyobject(py)?.into_any(), r.back.into_pyobject(py)?.into_any(),
+            PyBool::new(py, r.rigs_too).to_owned().into_any(), r.rig_usd.into_pyobject(py)?.into_any(),
+            r.rig_fuel_usd.into_pyobject(py)?.into_any(),
+        ])?.into_any(),
+        None => py.None().into_bound(py),
+    };
+    let mut items: Vec<Bound<'py, PyAny>> = Vec::with_capacity(44);
+    for i in 0..44 {
         items.push(match i {
             2 => o.tanker_flights.into_pyobject(py)?.into_any(),
             5 => PyBool::new(py, o.return_prop_is_ongoing).to_owned().into_any(),
@@ -726,6 +742,7 @@ fn prologue_tuple<'py>(py: Python<'py>, o: &cost::Out) -> PyResult<Bound<'py, Py
             40 => o.nre_amortization_missions.into_pyobject(py)?.into_any(),
             41 => PyBool::new(py, o.model_rig_calendar_cadence).to_owned().into_any(),
             42 => rep.clone(),
+            43 => reuse.clone(),
             _ => fl(i)?,
         });
     }
@@ -850,8 +867,10 @@ pub(crate) fn read_combo<'py>(combo: &Bound<'py, PyDict>) -> PyResult<Option<eva
     let fx = |v: &Bound<'py, PyAny>| v.downcast_exact::<PyFloat>().ok().map(|f| f.value());
     macro_rules! f { ($d:expr, $n:expr) => { match fx(&item($d, $n)?) { Some(v) => v, None => return Ok(None) } } }
     macro_rules! fo { ($d:expr, $n:expr) => { { let v = item($d, $n)?; if v.is_none() { None } else { match fx(&v) { Some(x) => Some(x), None => return Ok(None) } } } } }
+    let Some(launches) = item(combo, "launches")?.downcast_exact::<PyInt>().ok().and_then(|n| n.extract::<i64>().ok())
+        .filter(|n| n.abs() < (1i64 << 53)) else { return Ok(None) };
     Ok(Some(evaluator::Combo {
-        leo_cap: f!(combo, "leo_cap"), dv_penalty: f!(combo, "dv_penalty"),
+        leo_cap: f!(combo, "leo_cap"), launches, dv_penalty: f!(combo, "dv_penalty"),
         thruster_eff_row: fo!(combo, "thruster_eff_row"),
         thruster_kg_per_n_row: fo!(combo, "thruster_kg_per_n_row"),
         tank_frac: f!(combo, "tank_frac"), isp_s_val: f!(combo, "isp_s_val"),
@@ -1466,13 +1485,14 @@ fn m3e_programme<'py>(py: Python<'py>, pro_kw: Bound<'py, PyDict>, d: Bound<'py,
         model_reliability_growth: b!("model_reliability_growth"),
         model_market_wave_clock: b!("model_market_wave_clock"),
         surplus_frac: f!("surplus_frac"), bound_rel: f!("bound_rel"),
+        launch_slots: i!("launch_slots"),
     };
     Ok(match ladder::key_native(&x, &pro, None) {
         ladder::KeyNext::Refuse => PyTuple::new(py, [s("refuse")?])?.into_any(),
         ladder::KeyNext::HandBack(why) => back(why)?,
         // M3e's replay stops at the resize; M3f recurses on it
         ladder::KeyNext::Resize(_) => back("body_resize")?,
-        ladder::KeyNext::Key(total, gross, n, fl, w, priced) => {
+        ladder::KeyNext::Key(total, gross, n, fl, w, rows, priced) => {
             let k = PyDict::new(py);
             k.set_item("profit_usd", gross - total)?;
             k.set_item("gross_value_usd", gross)?;
@@ -1480,6 +1500,7 @@ fn m3e_programme<'py>(py: Python<'py>, pro_kw: Bound<'py, PyDict>, d: Bound<'py,
             k.set_item("best_n", n)?;
             k.set_item("best_f", fl)?;
             k.set_item("best_w", w)?;
+            k.set_item("best_g", rows)?;
             k.set_item("priced_count", priced)?;
             k.set_item("plant_rated_per_w", plant_rated)?;
             k.set_item("ep_rated_per_w", ep_rated)?;
