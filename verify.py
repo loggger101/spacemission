@@ -297,6 +297,7 @@ RESET_FIELDS = (
     "allow_development_hardware", "land_on_rockets", "mars_landed_fraction",
     "max_launches_per_ship", "reuse_ships", "ship_life_yr", "ship_refit_fraction",
     "ship_turnaround_yr", "programme_launch_years",
+    "model_full_makeup", "refine_rock",
 )
 
 

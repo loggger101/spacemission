@@ -78,7 +78,7 @@ ALBEDO_BY_TYPE = {"C": 0.0620, "S": 0.2340, "X": 0.0800, "Q": 0.2520, "V": 0.335
 COMPOSITION_COLS = ["spectral_type", "comp_class", "comp_group", "comp_composition",
                     "comp_minerals", "comp_notes", "comp_density_est_gcm3",
                     "comp_metal_fraction", "comp_silicate_fraction", "comp_carbon_fraction",
-                    "comp_ice_fraction", "comp_phases", "comp_phases_detailed",
+                    "comp_ice_fraction", "comp_phases", "comp_phases_detailed", "comp_makeup",
                     "comp_pgm_enrichment"]
 
 
