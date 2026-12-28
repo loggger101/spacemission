@@ -1284,7 +1284,8 @@ class CalcConfig:
     # each after the first costs a handover and a launch licence.  1 is one launch a
     # ship, as calc 1.51.0.  The limit is a SCENARIO: nobody has done it at this
     # size, and NASA's plan for people on Mars puts 7 to 12 heavy launches together
-    # (SP-2009-566).
+    # (SP-2009-566).  Only rockets no other one beats are used for this, one that
+    # lifts as much, has the room and costs no more a kilogram.
     max_launches_per_ship:     int   = 8
     # A depot where the cargo is delivered.  The ship is refitted and refuelled
     # there and flies again, instead of a new one being built for every trip.  Its

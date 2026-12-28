@@ -29,7 +29,8 @@ READS = {
         comp_phases_detailed comp_pgm_enrichment catalog_date pipeline_version
         """.split(),
     "mineral_catalog_file": """
-        name density_gcm3 yields_json price_usd_per_kg refining_kwh_per_kg
+        name density_gcm3 yields_json price_usd_per_kg
+        terrestrial_price_usd_per_kg in_space_utility refining_kwh_per_kg
         price_before_processing_usd_per_kg value_route annual_market_kg market_id
         catalog_date pipeline_version delivery_destination
         """.split(),
@@ -64,6 +65,9 @@ def split(columns):
 # What a run becomes without a column, where that is known.  A flattering
 # answer in each case, and until calc 1.11.0 a silent one.
 WITHOUT = {
+    "mineral_catalog_file": dict.fromkeys(
+        ("terrestrial_price_usd_per_kg", "in_space_utility"),
+        "what a ship's fuel costs at its depot is unknown, and no ship flies again"),
     "propellants_file": {
         "tank_kg_per_L": "propellant tankage reverts to ZERO MASS - every tank flies free",
         "status": "the maturity gate cannot fire; development and concept rows may enter the search",
@@ -89,7 +93,8 @@ UNKNOWN = "the model reads it, and nothing else says it is missing"
 # it is for.  They are not missing: nothing is repriced on Earth, so spacevalue
 # writes no in-space columns there, and the model goes without (`loading.py`).
 LEAVES_OUT = {
-    "earth_surface": ("refining_kwh_per_kg", "price_before_processing_usd_per_kg",
+    "earth_surface": ("terrestrial_price_usd_per_kg", "in_space_utility",
+                      "refining_kwh_per_kg", "price_before_processing_usd_per_kg",
                       "value_route"),
 }
 

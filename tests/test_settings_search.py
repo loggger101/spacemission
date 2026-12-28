@@ -215,7 +215,7 @@ def test_a_reactor_is_offered_only_where_it_is_lighter():
 
 
 VEHICLES = pd.DataFrame({"name": ["R"], "status": ["operational"], "availability": ["open"],
-                         "payload_leo_kg": [1e4]})
+                         "payload_leo_kg": [1e4], "usd_per_kg_to_leo": [5e3]})
 FUELS = pd.DataFrame({"name": ["now", "soon", "nuclear", "free engine", "idea", "old"],
                       "type": ["electric", "electric", "nuclear_electric", "nuclear_thermal",
                                "electric", "electric"],

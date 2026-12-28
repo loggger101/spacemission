@@ -8899,6 +8899,7 @@ def _unbeaten(vehicle_rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     whole lift flies part-filled, which `_search_load` prices.
     """
     def rank(v):
+        """Lift, room and cheapness, each better when higher."""
         room = v.get("fairing_volume_m3")
         return (float(v.get("payload_leo_kg") or 0.0),
                 0.0 if room is None or pd.isna(room) else float(room),

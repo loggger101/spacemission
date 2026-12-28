@@ -346,6 +346,49 @@ to fetch the cargo, which might be cheaper on the Moon. A ship that cruises on a
 engine could land on that one and need no stage. It is given one all the same, because on
 2026-12-27, at 749 asteroids, none came within 27% of the best ship with an ion engine.
 
+### Fuel depots, and ships that fly again
+
+**On by default since calc v1.52.0.** One rocket used to lift one ship, which made one
+trip, and the programme ended when its rig wore out. Three switches change that.
+
+**Several launches fill one ship** (`max_launches_per_ship`). A ship is put together and
+filled in low orbit by up to eight launches, so it leaves heavier than any rocket lifts.
+The search tries 1, 2, 4 and 8, on the rockets no other one beats: those with as much
+lift, as much room and no higher a price a kilogram. A mission pays for the launches it
+needs. Each after the first costs a handover and a licence, 3.2 million dollars together,
+and with `model_reliability` on each has to arrive. `launches_per_ship` is how many it
+flew. Eight is a scenario: nobody has done it at this size, and NASA's plan for people on
+Mars puts 7 to 12 heavy launches together (SP-2009-566).
+
+**The ship flies again** (`reuse_ships`). At a depot in orbit it hands over its cargo, is
+refitted and refuelled, and leaves for the next load. What it saves is the ship, the
+largest line of a leading mission; what it costs is the freight:
+
+- its fuel, tanks, engine and arrays are new, and each kilogram pays what goods from Earth
+  pay to get to that depot. That price is read back out of Stage 2's own table, so the
+  ship and what it competes with pay the same;
+- a refit is `ship_refit_fraction` (0.10) of a new ship and takes `ship_turnaround_yr`
+  (half a year), both scenarios;
+- it needs no fuel to climb out of low orbit, because it is already past it, so it burns
+  no more going out than coming back;
+- it makes as many trips as fit in `ship_life_yr` (30), and one is taken only where it is
+  cheaper than a new ship. `ships_built` and `reflown_share` say how it went.
+
+It is for orbits only. A lander stays where it lands, and a ship that brakes in the air
+is not flown again.
+
+**Rigs follow one another** (`programme_launch_years`). A rig is good for five loads, and
+a bigger programme used to mean more rigs at the same time, selling into the same year.
+Now the next rig can take over when one is worn out, for up to 30 years of launches, so
+the development is spread over more loads and no more is sold a year. `rigs_in_a_row` is
+how many. The first and largest payments wait longest for their money back, which costs
+nothing here unless `apply_wacc_compounding` is on. **So a long programme is flattered by
+default**, and 30 years is a limit somebody chose, not an optimum.
+
+What it does not see: the depot itself is a handover fee and not a station somebody has
+to build, no boil-off is charged while a ship is being filled, and nothing wears out
+sooner for having been flown.
+
 ### So are the burn time, the power supply and the load
 
 **The burn time** (`search_burn_time`, on since calc v1.52.0). An electric stage that

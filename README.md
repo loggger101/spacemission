@@ -111,6 +111,9 @@ its dashboard shows every one there is.
 | `land_on_rockets` | `True` | Set cargo down on the Moon or Mars with a rocket stage carried along for it, not with the engine of the cruise. **Default since calc v1.52.0**; `False` lands on the ion engine. See [Landing](MODEL.md#landing-is-done-by-a-rocket) |
 | `mars_landed_fraction` | `0.30` | How much of what enters the air of Mars is cargo on the ground, the same share goods from Earth are priced with. `0` works it out from the heat shield and landing fuel |
 | `vehicle_access` | `"on_sale"` | Who has to be able to book the rocket. `"any"` adds NASA's SLS and the sold-out ones, as before calc v1.52.0; `"open"` keeps those any buyer can book |
+| `max_launches_per_ship` | `8` | How many launches may fill one ship at a depot in low orbit. **Default since calc v1.52.0**; `1` is one launch a ship. See [Fuel depots](MODEL.md#fuel-depots-and-ships-that-fly-again) |
+| `reuse_ships` | `True` | Refit and refuel the ship where it sells its cargo, and fly it again. Orbits only. **Default since calc v1.52.0**; `False` builds a ship for every trip |
+| `programme_launch_years` | `30.0` | How many years a programme may go on launching, with a new rig when the last wears out. **Default since calc v1.52.0**; `0` ends it with its first rigs |
 | `mining_rate_kg_per_day_per_kg_rig` | `0.10` | Extraction throughput per kg of rig; caps payload and sets time at the asteroid |
 | `max_mining_duration_yr` | `3.0` | Ceiling on time at the asteroid, binds how much you can return |
 | `nre_recurring_overlap_fraction` | `0.30` | Development share already inside the per-kg recurring rate; `0.0` books both in full |

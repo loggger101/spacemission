@@ -295,6 +295,8 @@ RESET_FIELDS = (
     "search_load", "load_search_rounds", "surplus_price_curve", "vehicle_access",
     "search_burn_time", "burn_time_min_yr", "burn_time_max_yr", "ep_target_thrust_yr",
     "allow_development_hardware", "land_on_rockets", "mars_landed_fraction",
+    "max_launches_per_ship", "reuse_ships", "ship_life_yr", "ship_refit_fraction",
+    "ship_turnaround_yr", "programme_launch_years",
 )
 
 
