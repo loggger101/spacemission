@@ -29,6 +29,13 @@ For spacemission 0.7.0.
   on falling past a ceiling (`cargo::surplus_ceilings`). Above zero nothing differs.
 - `mission_cost_prologue` takes `landing` and `m_payload`: a landing stage inside the return
   vehicle's mass, at a price of its own (`cost::landing_discount`). `None` is as before.
+- A ship may go up in several launches. The combo takes `launches`, the cost step also
+  `freight`, `k_ret`, `r_ret`, `p_ship_back` and the three `ship_*` settings, for a ship
+  that flies again from a depot, and the ladder `launch_slots`, for rigs that follow one
+  another. One launch, no freight and no slots is as before.
+- The hold's refining answers the kilograms the plant works on and the water in the cargo
+  besides its energy, which is what lets rock go through it.
+- `gate/`'s adapters read all of it from calc's own values.
 
 ## 1.0.0 - 2026-12-26
 
