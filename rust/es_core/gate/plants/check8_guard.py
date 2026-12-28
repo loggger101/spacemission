@@ -38,9 +38,6 @@ REPO = os.path.abspath(os.path.join(HERE, "..", "..", "..", ".."))
 # Small enough for a gate step, big enough that every count is in the
 # thousands: raw rows are cheap, beneficiated ones are not.
 CELLS = (("raw+search", 40), ("benef+search", 12))
-# One size of rig, burn and load: the searches over them run the same ladder again
-# for every size (calc 1.52.0), 17 times as many rungs, and Python prices each.
-ONE_SIZE = dict(search_rig_size=False, search_burn_time=False, search_load=False)
 # What must be equal across the modes; `rust_*` exist only in Rust mode.
 SAME = ("combos", "prunable", "solves", "rungs", "key", "cost", "gross",
         "payload", "planted", "unbounded", "ladders", "sales", "ceiling",
@@ -139,7 +136,7 @@ def counts(rust: str, plant: str) -> dict:
     report = {}
     ok = True
     for name, cap in CELLS:
-        ok &= verify.check_bound(m, [name], report, eval_row_cap=cap, **ONE_SIZE)
+        ok &= verify.check_bound(m, [name], report, eval_row_cap=cap, **verify.ONE_SIZE)
     report["_ok"] = int(ok)
     return report
 

@@ -517,13 +517,19 @@ def _ratio(df):
 # do not share a cap (beneficiated is the slower, so it runs at 150), which is why
 # this check runs its own.  400 is the cap the committed figures use.
 NEVER_WORSE_CAP = 400
+# One size of rig, one burn time and full loads.  calc 1.52.0 searches all three, and
+# flies the same candidates again for every size: 17 times the work, and it is not
+# what these checks ask about.  Check 8 flies the other sizes at all eight
+# destinations from `checks/bound_destinations.py`.
+ONE_SIZE = dict(search_rig_size=False, search_burn_time=False, search_load=False)
+EVERY_SIZE = dict.fromkeys(ONE_SIZE, True)
 
 
 def check_never_worse(m) -> bool:
-    """The invariants: beneficiated <= raw, searched <= N = 1, and a searched
-    rig <= the one size.
+    """The invariants: beneficiated <= raw, searched <= N = 1, and searched
+    sizes <= the one size.
 
-    The first two are promises AT ONE RIG, so their cells fly one: a size that
+    The first two are promises AT ONE SIZE, so their cells fly one: a size that
     only one side's rounds happened to price can put that side ahead (calc
     v1.52.0).  The third has no such exception, because the one size is the
     first the search prices, and it may lose no body either.
@@ -534,17 +540,17 @@ def check_never_worse(m) -> bool:
     figures use.
     """
     cap = dict(eval_row_cap=NEVER_WORSE_CAP)
-    side = {name: run_cell(m, name, search_rig_size=False, **cap)
+    side = {name: run_cell(m, name, **ONE_SIZE, **cap)
             for name in ("raw", "benef", "raw+search", "benef+search")}
     for name in ("raw+search", "benef+search"):
-        side[name + "+rig"] = run_cell(m, name, search_rig_size=True, **cap)
+        side[name + "+sizes"] = run_cell(m, name, **EVERY_SIZE, **cap)
 
     ok = True
     pairs = (("benef",            "raw",          "benef <= raw"),
              ("raw+search",       "raw",          "search <= N=1"),
              ("benef+search",     "benef",        "search <= N=1 (benef)"),
-             ("raw+search+rig",   "raw+search",   "rig <= one size"),
-             ("benef+search+rig", "benef+search", "rig <= one size (benef)"))
+             ("raw+search+sizes",   "raw+search",   "sizes <= one"),
+             ("benef+search+sizes", "benef+search", "sizes <= one (benef)"))
     for lo, hi, label in pairs:
         a, b = side[hi], side[lo]
         if a.empty or b.empty:
@@ -559,7 +565,7 @@ def check_never_worse(m) -> bool:
                   f"designation  FAIL")
             ok = False
             continue
-        if lo.endswith("+rig") and len(j) != len(a):
+        if lo.endswith("+sizes") and len(j) != len(a):
             print(f"  {label:22s} {len(a) - len(j)} bodies the one size flies "
                   f"are LOST  FAIL")
             ok = False
@@ -604,11 +610,11 @@ def check_market_cap(m) -> bool:
     ok = True
 
     for name in ("raw+search", "benef+search"):
-        # at one rig, as check 5's first two pairs and for their reason
+        # at one size, as check 5's first two pairs and for their reason
         capped = run_cell(m, name, market_model="capacity_cap",
-                          search_rig_size=False, **cap)
+                          **ONE_SIZE, **cap)
         free   = run_cell(m, name, market_model="unbounded",
-                          search_rig_size=False, **cap)
+                          **ONE_SIZE, **cap)
         if capped.empty or free.empty:
             print(f"  {name:14s} SKIPPED -- a cell came back empty  FAIL")
             ok = False
@@ -1372,7 +1378,7 @@ def cmd_check(args) -> int:
     print("\n7. MARKET CEILINGS")
     ok &= check_market_cap(m)
     print("\n8. BOUNDS (combo calc v1.41.0, rung calc v1.42.0)")
-    ok &= check_bound(m, args.cells)
+    ok &= check_bound(m, args.cells, **ONE_SIZE)
     print("\n9. COLUMNS")
     ok &= check_columns(m)
 
@@ -1416,7 +1422,7 @@ def cmd_invariants(args) -> int:
     print("\n7. MARKET CEILINGS (calc v1.21.0)")
     ok &= check_market_cap(m)
     print("\n8. BOUNDS (combo calc v1.41.0, rung calc v1.42.0)")
-    ok &= check_bound(m, args.cells)
+    ok &= check_bound(m, args.cells, **ONE_SIZE)
     print("\n9. COLUMNS")
     ok &= check_columns(m)
     print("\n" + ("OK" if ok else "*** FAILURES ABOVE ***"))
