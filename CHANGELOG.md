@@ -168,6 +168,19 @@ leaders, and 200 spread over the catalog:
 - **The three limits are scenarios, and the result leans on them.** Of 191 ordinary
   asteroids at `cislunar`, 179 fly all eight launches. With no cost of capital a long
   programme costs nothing extra, so nearly every one takes the 30 years it is given.
+  The best of 100 leaders with one of them moved, and none is as dear as having no depot:
+
+| | `cislunar` | `mars_orbit` | `lunar_surface` |
+|---|---|---|---|
+| as released | 2.8322x | 2.8493x | 4.3803x |
+| at most 2 launches a ship | 2.8322x | 2.8971x | 4.7580x |
+| at most 4, or 16 | 2.8322x | 2.8493x | 4.3803x |
+| a refit at 25% of a new ship | 3.0612x | 3.0281x | the same |
+| a refit at 50% | 3.4297x | 3.3226x | the same |
+| a ship that lasts 15 years | 3.2705x | 3.6212x | the same |
+| 2 years between trips | 2.9188x | 2.9675x | the same |
+| programmes of 15 years | 3.3422x | 3.2726x | 4.4775x |
+| programmes of 10 years | 3.3458x | 3.3109x | 4.4775x |
 
 ### What the asteroid is made of
 
