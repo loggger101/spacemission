@@ -400,6 +400,7 @@ spacemission/          The package
                        the refinery, market ceilings, the best load
     dials.py           Which settings a screen should show, and their limits
     ready.py           Which tables a run reads, and what stops or spoils one
+    economy.py         Programmes to every destination at once, in shared markets
     _runtime.py        Encoding, worker quiet mode, the folders, and what an
                        application registers
 stage4.py              Run the model from here

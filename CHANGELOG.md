@@ -106,12 +106,10 @@ of the last full run:
   and back. On Mars `mars_landed_fraction` (0.30) of what enters the air is cargo on the
   ground, as for the goods from Earth its price rests on, and the rest costs
   `mars_entry_system_usd_per_kg`. 0 lands on the heat shield and 800 m/s of fuel.
-- **`spacemission.together`**, which no run calls: a list of programmes that sell into the
-  same markets, instead of each into markets of its own.
 
-**Everything on, against calc 1.51.0**, on the same catalog and prices, 4,000 asteroids a
-destination. The best case is of the 300 leaders of the last full run, and of the 1,183
-leaders of either surface for the two of them:
+**All of the above on, against calc 1.51.0**, before the depots and the makeup below, on the
+same catalog and prices, 4,000 asteroids a destination. The best case is of the 300 leaders
+of the last full run, and of the 1,183 leaders of either surface for the two of them:
 
 | destination | close, before and after | median body | worse | best case |
 |---|---|---|---|---|
@@ -140,6 +138,73 @@ leaders of either surface for the two of them:
   engine it cruises on. Allowed to at the Moon, at 749 asteroids, the closest still cost 27%
   more.
 
+### Depots, and ships that fly again
+
+- **`max_launches_per_ship`** (8; 1 is one launch a ship). Several launches put a ship
+  together and fill it in low orbit. The search tries 1, 2, 4 and 8 on the rockets no other
+  one beats.
+- **`reuse_ships`** (True). At a depot in orbit a ship hands over its cargo, is refitted
+  (`ship_refit_fraction`, 0.10 of a new one, in `ship_turnaround_yr`, half a year) and goes
+  out again, for `ship_life_yr` (30). Its fuel and everything new on it pays the freight to
+  that depot, and it is done only where it is cheaper than a new ship.
+- **`programme_launch_years`** (30; 0 is one rig after another never). The next rig takes
+  over when one is worn out, so development is spread over more loads and no more is sold a
+  year.
+
+On spacevalue 0.12.0's prices, before the makeup: 60 spread over the last full run's
+leaders, and 200 spread over the catalog:
+
+| destination | best case | median leader | best ordinary one | median ordinary one |
+|---|---|---|---|---|
+| `mars_orbit` | 4.1678x to 2.8348x | -32.0% | 5.5085x to 4.4488x | -27.7% |
+| `cislunar` | 4.3260x to 2.8451x | -33.2% | 7.9686x to 6.1568x | -27.0% |
+| `lunar_surface` | 5.3012x to 4.0933x | -29.2% | 6.0638x to 4.4977x | -32.3% |
+| `geo` | 6.3350x to 4.5348x | -27.3% | 11.0556x to 8.8401x | -23.9% |
+| `gto` | 8.4251x to 5.4577x | -34.7% | 15.2947x to 12.9323x | -26.2% |
+| `mars_surface` | 7.8920x to 7.1118x | -16.5% | 8.5636x to 7.3734x | -22.4% |
+| `leo` | 16.0337x to 10.6449x | -29.2% | 24.3464x to 19.8356x | -22.3% |
+| `earth_surface` | 6140x to 4944x | -15.1% | | |
+
+- **The three limits are scenarios, and the result leans on them.** Of 191 ordinary
+  asteroids at `cislunar`, 179 fly all eight launches. With no cost of capital a long
+  programme costs nothing extra, so nearly every one takes the 30 years it is given.
+
+### What the asteroid is made of
+
+- **`model_full_makeup`** (True; False is the detailed phases). Reads AsteroidCatalog
+  0.22.0's `comp_makeup`: all of the asteroid by mineral, 9 to 29 a type, where up to 40% of
+  one was rock with no name. Each is sold as the kind of good Stage 2 says it is
+  (`sold_as`). A catalog or a price table without it runs as before, and says so.
+- **`refine_rock`** (False). A plant that takes rock apart into oxygen and metals. No
+  asteroid of 328 was better for it at the published plant: see MODEL.md.
+
+Best case and median change, without the makeup and with it, on 60 leaders again and 400
+spread over the catalog:
+
+| destination | leaders | median | ordinary ones | median |
+|---|---|---|---|---|
+| `mars_orbit` | 2.8348x to 2.8348x | 0 | 4.0548x to 4.0548x | 0 |
+| `cislunar` | 2.8451x to 2.8451x | 0 | 6.1049x to 6.1875x | 0 |
+| `lunar_surface` | 4.0933x to 4.1077x | +0.18% | 4.4977x to 4.6573x | 0 |
+| `geo` | 4.5348x to 4.5348x | 0 | 8.8401x to 8.8401x | 0 |
+| `gto` | 5.4577x to 5.4577x | 0 | 12.7201x to 12.7202x | 0 |
+| `mars_surface` | 7.1118x to 6.7536x | -0.06% | 7.3734x to 7.3734x | -12.8% |
+| `leo` | 10.5993x to 10.6417x | 0 | 19.2346x to 19.3905x | 0 |
+| `earth_surface` | 4646x to 4646x | +0.01% | 7014x to 7014x | -14.0% |
+
+**With everything on**, the best of all 300 leaders (400 of the surfaces' 1,183):
+`cislunar` 2.8322x, `mars_orbit` 2.8348x, `lunar_surface` 4.0351x, `geo` 4.1254x, `gto`
+5.2994x, `mars_surface` 6.6631x, `leo` 9.1806x. No mission is viable.
+
+Most asteroids move by a few percent either way, because what was called rock now has a name
+and a price of its own. The furthest is one at `lunar_surface`, 28% dearer.
+
+### Programmes that share the markets
+
+- **`spacemission.economy`**, which no run calls: every destination a hub that buys so much a
+  year, and programmes to all of them picked one at a time in what the others left. The best
+  ratio is at two programmes, 2.774x; MODEL.md has the forty.
+
 **With everything off** every row is calc 1.51.0's to the bit: `verify.py`'s four cells.
 
 **An older limit stays:** a load that swings is repaired four times at most. In 1,920
@@ -166,11 +231,16 @@ mission. spacesheet's worksheet derives the best mission at each destination to 
 `rig_size_narrowing_rounds`, `search_burn_time`, `burn_time_min_yr`, `burn_time_max_yr`,
 `search_load`, `load_search_rounds`, `surplus_price_curve`, `allow_development_hardware`,
 `reactor_fixed_kg`, `reactor_kg_per_kw`, `reactor_usd_per_w`, `vehicle_access`, `land_on_rockets`, `mars_landed_fraction`,
-`mars_entry_system_usd_per_kg`.
+`mars_entry_system_usd_per_kg`, `max_launches_per_ship`, `reuse_ships`, `ship_life_yr`,
+`ship_refit_fraction`, `ship_turnaround_yr`, `programme_launch_years`, `model_full_makeup`,
+`refine_rock`.
 **Output columns added:** `mining_rig_kg`, the rig the mission flies; `ep_burn_limit_yr`,
 the burn time its stage is sized for; `load_limit_kg` and `load_limit_ratio`, the smaller
 load the search settled on, blank where there is none; `landing_stage_kg`, inside
-`m_dry_return_kg`. `power_source` can say `fission`.
+`m_dry_return_kg`; `launches_per_ship`, `rigs_in_a_row`, `ships_built` and `reflown_share`,
+how the ships were filled and flown again; `full_makeup`, `comp_class` and
+`rock_taken_apart`, what the asteroid was read as. `power_source` can say `fission`, and the
+manifest beside a result has `makeup`, what each type is made of.
 The engine is es_core 1.1.0.
 
 ## 0.6.0 - 2026-12-26

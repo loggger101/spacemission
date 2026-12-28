@@ -1,0 +1,352 @@
+"""The solar system as one economy: eight places that buy, and what is flown between them.
+
+    py -m spacemission.economy --help
+
+Every row of a results file is priced as the only programme there is.  Two rows that
+both sell water at the same depot each get the whole of that depot's market, and each
+pays to develop the same ship.  That is right for ranking asteroids and wrong the moment
+two of them are flown.  Here they are flown together:
+
+- **A hub is a place that buys.**  Each destination is one: so many kilograms a year of
+  each kind of good, at what the good would cost to bring from Earth or to make on the
+  spot, whichever is less (Stage 2's table).  Earth is one more, for what is flown home.
+- **A programme fills part of a hub's market for good.**  It takes the kilograms a year
+  it sells, and the next one finds only what is left.  Nothing is given back.
+- **An asteroid may supply several hubs,** a programme for each, out of one body of rock.
+- **The ship and the mining software are developed once,** by whoever flies first.
+
+`fly` picks programmes one at a time, over every hub at once: always the one with the
+lowest cost over revenue in what the others have left.  The model is asked again each
+time rather than the old row corrected, because a smaller market wants a smaller load,
+another fleet or another asteroid.  After each it writes down what the whole economy has
+cost and earned so far, so `best` is how many programmes to fly for the best ratio.
+
+All programmes run at the same time, which is the strict reading: a real schedule would
+let some follow others.  A market or a body of rock only ever shrinks, so what an offer
+was worth earlier is a bound on what it is worth now, and only the offers at the top of
+the list are priced again.
+"""
+import argparse
+import concurrent.futures
+import copy
+import dataclasses
+import heapq
+import math
+import os
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+
+import pandas as pd
+
+from . import calc
+
+Pool = Tuple[str, str]          # (where it is bought, the market's id)
+Offer = Tuple[str, str]         # (the hub, the asteroid's designation)
+EARTH = "earth"
+DEVELOPMENT = ("Spacecraft development (NRE)", "Autonomous mining control & AI (NRE)")
+
+
+class Hub(NamedTuple):
+    """One destination as Stage 4 loads it, and the asteroids that may supply it."""
+    config: Any
+    catalogs: Dict[str, pd.DataFrame]
+    combos: list
+    targets: Dict[str, dict]            # designation -> its catalog row
+
+
+class Economy(NamedTuple):
+    """What was flown, what each hub got of what it wanted, and what the ships carried."""
+    programmes: pd.DataFrame
+    hubs: pd.DataFrame
+    goods: pd.DataFrame
+
+    def best(self) -> int:
+        """How many of the programmes, in the order picked, give the best ratio."""
+        ratio = self.programmes["economy_ratio"]
+        return int(self.programmes["picked"][ratio.idxmin()])
+
+
+def open_hub(config: Any, designations: List[str]) -> Hub:
+    """Read one destination's tables and the named asteroids."""
+    config = copy.copy(config)
+    catalogs = calc.load_all_catalogs(config)
+    calc.integrity_check(catalogs, config)
+    calc.destination_check(catalogs, config, calc.delivery_architecture)
+    calc.market_config_check(config)
+    combos = calc.candidate_combos(catalogs, config)
+    rows = catalogs.pop("asteroids")
+    rows = rows[rows["designation"].astype(str).isin(set(map(str, designations)))]
+    return Hub(config, catalogs, combos,
+               {str(r["designation"]): r for r in rows.to_dict("records")})
+
+
+def developed(hub: Hub) -> Tuple[Hub, float]:
+    """The hub once the ship and the software exist, and what developing them cost."""
+    ops, config = hub.catalogs["ops"], hub.config
+    paid = ops.copy()
+    paid.loc[paid["category"].isin(DEVELOPMENT), "value"] = 0.0
+    ship, software = (calc._ops_value(ops, name, default=0.0) for name in DEVELOPMENT)
+    shared = min(max(config.nre_recurring_overlap_fraction, 0.0), 1.0)
+    return (hub._replace(catalogs={**hub.catalogs, "ops": paid}),
+            (ship * (1.0 - shared) + software) * (1.0 + config.contingency_fraction))
+
+
+def market_pools(minerals: pd.DataFrame, destination: str) -> List[Pool]:
+    """The market each row of a price table sells into, shared across destinations."""
+    ids = minerals["market_id"] if "market_id" in minerals else minerals["name"]
+    home = minerals["value_route"].isin(["shipped to Earth", "terrestrial"])
+    return [(EARTH if h or destination == "earth_surface" else destination, str(i))
+            for h, i in zip(home, ids)]
+
+
+def cargo_kg(row: Dict[str, Any], minerals: pd.DataFrame,
+             target: Dict[str, Any]) -> Dict[str, float]:
+    """What a mission carries, by phase.
+
+    A concentrated load is written out in the row.  A raw one is not: it is the
+    body's own rock, in the body's own proportions, as Stage 4 sells it.
+    """
+    mix = str(row.get("payload_mix") or "")
+    parts = [p.rpartition(" ") for p in mix.split("; ") if p.endswith("kg")]
+    if parts:
+        return {phase: float(kg[:-2].replace(",", "")) for phase, _, kg in parts}
+    phases = calc.asteroid_phase_table(target, minerals)
+    whole = sum(frac for _name, frac, _usd in phases)
+    if not whole > 0.0:
+        raise ValueError("%s: neither a payload mix nor a composition"
+                         % target.get("designation"))
+    out: Dict[str, float] = {}
+    for name, frac, _usd in phases:
+        out[name] = out.get(name, 0.0) + float(row["max_payload_kg"]) * frac / whole
+    return out
+
+
+def years_a_load(row: Dict[str, Any]) -> float:
+    """The years of a market behind one load, as the row itself was priced.
+
+    From the first launch to the last arrival, rigs that follow one another
+    included, over the loads that arrive.
+    """
+    waves = float(row["missions_per_ship"]) * float(row.get("rigs_in_a_row") or 1.0)
+    return (float(row["mission_duration_yr"])
+            + (waves - 1.0) * float(row["campaign_cadence_yr"])) / float(row["programme_missions"])
+
+
+def sold_kg_per_yr(row: Dict[str, Any], minerals: pd.DataFrame, destination: str,
+                   target: Dict[str, Any]) -> Dict[Pool, float]:
+    """What a programme sells a year in each market, up to that market's ceiling.
+
+    Cargo sold past a ceiling at a discount takes nothing from anyone: the market
+    is already full.
+    """
+    markets = calc.market_table(minerals)
+    where = {str(i): pool for i, pool in
+             zip(minerals["market_id"] if "market_id" in minerals else minerals["name"],
+                 market_pools(minerals, destination))}
+    window = years_a_load(row)
+    out: Dict[Pool, float] = {}
+    for phase, kg in cargo_kg(row, minerals, target).items():
+        key, ceiling = calc.phase_market_key(markets, phase), calc.phase_market_kg(markets, phase)
+        if ceiling == float("inf") or key not in where:
+            continue
+        out[where[key]] = min(ceiling, out.get(where[key], 0.0) + kg / window)
+    return out
+
+
+def _left(minerals: pd.DataFrame, pools: List[Pool], taken: Dict[Pool, float]) -> pd.DataFrame:
+    """A price table with what has been sold taken out of its ceilings."""
+    out = minerals.copy()
+    out["annual_market_kg"] = [
+        kg if pool not in taken else max(0.0, float(kg) - taken[pool])
+        for kg, pool in zip(minerals["annual_market_kg"], pools)]
+    return out
+
+
+class _Now:
+    """The hubs as one round of picks finds them, in this process."""
+    hubs: Dict[str, Hub] = {}
+    at: Optional[int] = None
+    tables: Dict[str, pd.DataFrame] = {}
+
+
+def _enter(hubs: Dict[str, Hub]) -> None:
+    """Hand a process the hubs, as they were before anybody flew."""
+    _Now.hubs, _Now.at, _Now.tables = hubs, None, {}
+
+
+def _price(offer: Offer, at: int, taken: Dict[Pool, float], dug: Dict[str, float]):
+    """`(row, cost over revenue)` of one asteroid at one hub after `at` programmes."""
+    place, name = offer
+    if _Now.at != at:
+        _Now.at, _Now.tables = at, {}
+    hub = _Now.hubs[place]
+    if place not in _Now.tables:
+        minerals = hub.catalogs["minerals"]
+        _Now.tables[place] = _left(minerals, market_pools(minerals, place), taken)
+    target = hub.targets[name]
+    if name in dug:
+        target = {**target, "estimated_mass_kg": float(target["estimated_mass_kg"]) - dug[name]}
+        if not target["estimated_mass_kg"] > 0.0:
+            return None, math.inf
+    row = calc.evaluate_asteroid(target, {**hub.catalogs, "minerals": _Now.tables[place]},
+                                 hub.config, hub.combos)
+    if row is None or not row["gross_value_usd"] > 0.0:
+        return None, math.inf
+    return row, row["total_cost_usd"] / row["gross_value_usd"]
+
+
+def fly(hubs: Dict[str, Hub], programmes: int, workers: int = 1,
+        say=lambda text: None) -> Economy:
+    """The best `programmes` programmes over every hub, in the order picked.
+
+    Each row of `Economy.programmes` is the model's own, with `picked`, `alone_ratio`
+    (what the offer was worth with every market empty) and `ratio` (after the ones
+    before it), both with development paid for by others; `programme_cost_usd` and
+    `programme_revenue_usd` over all its missions; and `economy_cost_usd`,
+    `economy_revenue_usd` and `economy_ratio`, everything flown so far with the
+    development once.  An asteroid supplies a hub once.
+    """
+    if any(hub.config.apply_wacc_compounding for hub in hubs.values()):
+        raise ValueError("development paid once has no interest charged on it: "
+                         "turn apply_wacc_compounding off")
+    paid = {place: developed(hub) for place, hub in hubs.items()}
+    ready = {place: hub for place, (hub, _usd) in paid.items()}
+    cost = max((usd for _hub, usd in paid.values()), default=0.0)
+    revenue = 0.0
+    taken: Dict[Pool, float] = {}
+    dug: Dict[str, float] = {}
+    picked: List[dict] = []
+    goods: List[dict] = []
+    _enter(ready)
+    pool = concurrent.futures.ProcessPoolExecutor(workers, initializer=_enter, initargs=(ready,)) \
+        if workers > 1 else None
+
+    def price(offers: List[Offer]) -> list:
+        """Every one of them in what is left now."""
+        if pool is None:
+            return [_price(offer, len(picked), taken, dug) for offer in offers]
+        jobs = [pool.submit(_price, offer, len(picked), taken, dug) for offer in offers]
+        return [job.result() for job in jobs]
+
+    try:
+        offers = [(place, name) for place, hub in ready.items() for name in hub.targets]
+        alone = {offer: ratio for offer, (_row, ratio) in zip(offers, price(offers))}
+        heap = [(ratio, offer, -1, None) for offer, ratio in alone.items() if ratio < math.inf]
+        heapq.heapify(heap)
+        say("%d offers priced, %d of them can be flown" % (len(offers), len(heap)))
+        while heap and len(picked) < programmes:
+            if heap[0][2] != len(picked):   # priced before the last pick: price the top again
+                old = [heapq.heappop(heap) for _ in range(min(max(1, workers), len(heap)))]
+                stale = [entry[1] for entry in old if entry[2] != len(picked)]
+                for entry in old:
+                    if entry[2] == len(picked):
+                        heapq.heappush(heap, entry)
+                for offer, (row, ratio) in zip(stale, price(stale)):
+                    if ratio < math.inf:
+                        heapq.heappush(heap, (ratio, offer, len(picked), row))
+                continue
+            ratio, (place, name), _at, row = heapq.heappop(heap)
+            hub, flights = ready[place], float(row["programme_missions"])
+            minerals = _left(hub.catalogs["minerals"],
+                             market_pools(hub.catalogs["minerals"], place), taken)
+            target = hub.targets[name]
+            sold = sold_kg_per_yr(row, minerals, place, target)
+            for where, kg in sold.items():
+                taken[where] = taken.get(where, 0.0) + kg
+            dug[name] = dug.get(name, 0.0) + flights * (
+                float(row["feed_processed_kg"]) + float(row["isru_feed_kg"] or 0.0))
+            cost += flights * row["total_cost_usd"]
+            revenue += flights * row["gross_value_usd"]
+            window = years_a_load(row)
+            goods += [dict(picked=len(picked) + 1, hub=place, designation=name, good=good,
+                           kg_per_yr=kg / window)
+                      for good, kg in cargo_kg(row, minerals, target).items() if kg > 0.0]
+            picked.append({
+                "picked": len(picked) + 1, "alone_ratio": alone[place, name], "ratio": ratio,
+                "programme_cost_usd": flights * row["total_cost_usd"],
+                "programme_revenue_usd": flights * row["gross_value_usd"],
+                "economy_cost_usd": cost, "economy_revenue_usd": revenue,
+                "economy_ratio": cost / revenue, **row})
+            say("%3d  %-13s %-12s %7.3f alone, %7.3f now, %7.3f all together"
+                % (len(picked), place, name, alone[place, name], ratio, cost / revenue))
+    finally:
+        if pool is not None:
+            pool.shutdown(cancel_futures=True)
+    return Economy(pd.DataFrame(picked), ledger(hubs, taken),
+                   pd.DataFrame(goods, columns=["picked", "hub", "designation", "good", "kg_per_yr"]))
+
+
+def ledger(hubs: Dict[str, Hub], taken: Dict[Pool, float]) -> pd.DataFrame:
+    """What each hub buys a year, what it pays, and how much of it asteroids bring.
+
+    One row a market: `wanted_kg_per_yr` is how much of it is wanted, `useful` how much
+    of the freight from Earth a buyer there pays for it (0 to 1), `price_usd_per_kg` what
+    the dearest good in it fetches, `from_asteroids` the share of it supplied, which is how
+    abundant it has become, and `otherwise_from` who brings the rest.
+    """
+    out = []
+    for place, hub in hubs.items():
+        table = hub.catalogs["minerals"]
+        table = table.assign(pool=market_pools(table, place))
+        for (where, market), rows in table.groupby("pool", sort=False):
+            wanted = float(rows["annual_market_kg"].max())
+            if where == EARTH or not 0.0 < wanted < math.inf:
+                continue
+            top = rows.loc[rows["price_usd_per_kg"].idxmax()]
+            # a base sets the price only where making it there is what is cheaper
+            made = pd.notna(top.get("local_supply_usd_per_kg")) and (
+                top["local_supply_usd_per_kg"]
+                <= top.get("price_before_processing_usd_per_kg", top["price_usd_per_kg"]) * 1.000001)
+            supplied = taken.get((where, market), 0.0)
+            out.append(dict(hub=place, market=market, wanted_kg_per_yr=wanted,
+                            useful=top.get("in_space_utility"),
+                            price_usd_per_kg=top["price_usd_per_kg"], dearest_good=top["name"],
+                            supplied_kg_per_yr=supplied, from_asteroids=supplied / wanted,
+                            otherwise_from="its own base" if made else "Earth"))
+    return pd.DataFrame(out)
+
+
+def best_of(results: pd.DataFrame, count: int) -> List[str]:
+    """The `count` asteroids of a results file with the lowest cost over revenue."""
+    rows = results[results["gross_value_usd"] > 0.0]
+    order = (rows["total_cost_usd"] / rows["gross_value_usd"]).sort_values(kind="stable").index
+    return [str(name) for name in rows.loc[order[:count], "designation"]]
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    """The command line: tables and results in, three files out."""
+    ask = argparse.ArgumentParser(
+        prog="spacemission.economy",
+        description="Fly asteroid programmes to every destination at once, sharing the markets.")
+    ask.add_argument("--inputs", required=True, help="the folder with Stage 1's and 3's tables")
+    ask.add_argument("--prices", required=True,
+                     help="Stage 2's tables, one a destination, {} for its name")
+    ask.add_argument("--results", required=True,
+                     help="Stage 4's results, one a destination, {} for its name: "
+                          "where the offers come from")
+    ask.add_argument("--hubs", nargs="+", metavar="NAME",
+                     default=sorted(set(calc.DELIVERY_ARCHITECTURES) - {"earth_surface"}))
+    ask.add_argument("--offers", type=int, default=30, help="asteroids offered to each hub")
+    ask.add_argument("--programmes", type=int, default=30, help="how many to fly")
+    ask.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
+    ask.add_argument("--output", required=True, help="the folder to write into")
+    args = ask.parse_args(argv)
+    hubs = {}
+    for place in args.hubs:
+        results = pd.read_csv(args.results.format(place), dtype={"designation": str},
+                              usecols=["designation", "total_cost_usd", "gross_value_usd"])
+        config = dataclasses.replace(calc.CONFIG, delivery_destination=place, input_dir=args.inputs,
+                                     mineral_catalog_file=os.path.abspath(args.prices.format(place)))
+        hubs[place] = open_hub(config, best_of(results, args.offers))
+    economy = fly(hubs, args.programmes, args.workers, say=print)
+    os.makedirs(args.output, exist_ok=True)
+    for name in ("programmes", "hubs", "goods"):
+        getattr(economy, name).to_csv(os.path.join(args.output, "economy_%s.csv" % name),
+                                      index=False, lineterminator="\r\n")
+    flown = economy.best()
+    print("\nBest with %d programmes: cost over revenue %.3f"
+          % (flown, economy.programmes["economy_ratio"].min()))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

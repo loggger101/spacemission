@@ -597,6 +597,61 @@ The historical curves against a *forced* programme size, and the two
 corrections that reshaped them, are in
 [The programme-scale curves](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#the-programme-scale-curves).
 
+## The solar system as one economy
+
+A row of a result is priced as if its programme were the only one there is. That is right
+for ranking asteroids, and wrong once two of them fly: both would sell to the whole of the
+same market, and both would pay to develop the same ship. `spacemission.economy` flies
+them together. No run calls it; it starts from results that are there already.
+
+```
+python -m spacemission.economy --inputs TABLES --prices "PRICES/{}.csv" --results "OUT/{}.csv" --output ECONOMY
+```
+
+- **Every destination is a hub that buys.** It wants so many kilograms a year of each kind
+  of good (`annual_market_kg`), and pays what the good would cost from Earth or from a
+  base of its own, whichever is less. Earth is one more, for what is flown home.
+- **What one programme sells, the next one cannot.** It takes its kilograms a year out of
+  the hub's market for good. Its asteroid is smaller by the rock it dug, and may supply
+  other hubs with what is left.
+- **The ship and the mining software are developed once**, by whoever flies first.
+- **The best offer in the whole solar system flies next**, over every asteroid and hub at
+  once, and is worked out again in what the others left. A smaller market may want a
+  smaller load, another fleet or another asteroid.
+
+It writes three tables: the programmes in the order they fly, with what the economy has
+cost and earned so far; what each hub wanted, what it is worth there, how much of it
+asteroids bring and who brings the rest; and every good that was carried.
+
+**Forty programmes for seven hubs**, each hub offered its 40 best asteroids, on spacevalue
+0.12.0's prices:
+
+| programmes | cost over revenue | what they add |
+|---|---|---|
+| 1 | 2.861x | metal and water for `cislunar` |
+| **2** | **2.774x** | the first to `mars_orbit`; the best there is |
+| 6 | 3.020x | `cislunar` and `mars_orbit` nearly full, the first to the Moon |
+| 13 | 4.093x | every hub has had at least one |
+| 26 | 6.269x | thirteen of them to `leo`, which wants the most and pays the least |
+| 40 | 9.054x | the scraps |
+
+- **Two programmes is the best ratio, and it is small because the markets are.** The seven
+  hubs together want 4.3 billion dollars of goods a year. One ship at a time fills
+  `cislunar`'s market for fuel, and nothing after the first pair sells into an empty one
+  at so good a price.
+- **Asteroids could bring 98% of what the hubs want**, by value, at three times to nine
+  times what it is worth. Water and native metal do most of it.
+- **Trade between hubs does not pay.** Of 1,656 pairs of a good and a route, 97 gain
+  anything, nearly all of them metal or oxygen out of `gto`, which hardly wants either: the
+  asteroid's ship could have gone to the better hub itself. Water from `leo` to `cislunar`
+  exactly breaks even, because both prices are the freight between them.
+
+What it does not see: all programmes fly at the same time, which is the strict reading,
+since some could follow others. A ship calls at one hub. A hub's demand is a limit a year
+that somebody judged, does not grow with what it is supplied, and `useful` in the table is
+the judgement behind its price. The offers are the best asteroids alone, so one that only
+does well in what is left may be missing.
+
 ## What the model charges for
 
 Each model below was a correction when it landed, and its flag exists to

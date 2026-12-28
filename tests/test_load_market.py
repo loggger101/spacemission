@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
 """More of calc 1.52.0's switches: the load, a surplus that sells down a demand
-curve, who can book the rocket, and programmes that share their markets.  No tables: the searches run on made-up costs."""
+curve and who can book the rocket.  No tables: the searches run on made-up costs."""
 import dataclasses
 import math
 
 import pandas as pd
 import pytest
 
-from spacemission import calc, cargo, together
+from spacemission import calc, cargo
 
 CONFIG = calc.CONFIG
 
@@ -101,64 +101,3 @@ def test_who_can_book_the_rocket():
     assert flown("open") == ["a"]
     with pytest.raises(KeyError):
         flown("anyone")
-
-
-def prices(route):
-    """A price table of two commodities, one used there and one flown home."""
-    return pd.DataFrame({"name": ["water", "platinum"], "market_id": ["in-space propellant", "platinum"],
-                         "value_route": ["used in space", route], "annual_market_kg": [1000.0, 50.0]})
-
-
-def test_cargo_flown_home_shares_one_earth():
-    moon = together.market_pools(prices("shipped to Earth"), "lunar_surface")
-    mars = together.market_pools(prices("shipped to Earth"), "mars_surface")
-    assert moon[1] == mars[1] == ("earth", "platinum")
-    assert moon[0] == ("lunar_surface", "in-space propellant") != mars[0]
-
-
-def test_a_programme_takes_what_it_sells_and_no_more_than_there_is():
-    # 2 missions, 1 ship: deliveries over 5 + 3 = 8 years, so one every 4
-    row = dict(programme_missions=2, missions_per_ship=2, mission_duration_yr=5.0,
-               campaign_cadence_yr=3.0, payload_mix="water 6,000kg; platinum 40kg")
-    sold = together.sold_kg_per_yr(row, prices("shipped to Earth"), "lunar_surface", {})
-    assert sold == {("lunar_surface", "in-space propellant"): 1000.0, ("earth", "platinum"): 10.0}
-    left = together._left(prices("shipped to Earth"),
-                          together.market_pools(prices("shipped to Earth"), "mars_surface"), sold)
-    assert list(left["annual_market_kg"]) == [1000.0, 40.0]
-
-
-def test_unsorted_rock_uses_its_markets_too(monkeypatch):
-    """A raw load has no payload mix, and once took nothing from anyone."""
-    monkeypatch.setattr(calc, "asteroid_phase_table",
-                        lambda target, minerals: [("water", 0.1, 1.0), ("platinum", 0.4, 1.0)])
-    for blank in ("", None, float("nan")):
-        row = dict(programme_missions=1, missions_per_ship=1, mission_duration_yr=1.0,
-                   campaign_cadence_yr=0.0, payload_mix=blank, max_payload_kg=50.0)
-        sold = together.sold_kg_per_yr(row, prices("shipped to Earth"), "lunar_surface", {})
-        assert sold == {("lunar_surface", "in-space propellant"): pytest.approx(10.0),
-                        ("earth", "platinum"): pytest.approx(40.0)}
-    monkeypatch.setattr(calc, "asteroid_phase_table", lambda target, minerals: [])
-    with pytest.raises(ValueError):
-        together.sold_kg_per_yr(row, prices("shipped to Earth"), "lunar_surface", {})
-
-
-def test_the_second_programme_goes_where_there_is_still_a_market(monkeypatch):
-    """Mars pays twice what the Moon does, until one programme has filled it."""
-    pay = {"mars_surface": 2.0, "lunar_surface": 1.0}
-
-    def evaluate(target, catalogs, config, combos):
-        """A mission that sells 1,000 kg of water a year into what is left."""
-        left = catalogs["minerals"]["annual_market_kg"].iloc[0]
-        value = pay[config] * min(1000.0, left) + 1.0
-        return dict(programme_missions=1, missions_per_ship=1, mission_duration_yr=1.0,
-                    campaign_cadence_yr=1.0, payload_mix="water 1,000kg",
-                    total_cost_usd=target["cost"], gross_value_usd=value, where=config)
-
-    monkeypatch.setattr(calc, "evaluate_asteroid", evaluate)
-    targets = {n: {"designation": n, "cost": c} for n, c in (("x", 4000.0), ("y", 4400.0), ("z", 9000.0))}
-    worlds = {d: together.World(d, {"minerals": prices("shipped to Earth")}, [], targets) for d in pay}
-    out = together.fly_together(worlds, 5)
-    assert list(out["where"])[:2] == ["mars_surface", "lunar_surface"]
-    assert len(out) == 3                                    # each target once
-    assert list(out["alone_ratio"] < out["ratio"]) == [False, False, True]     # both are full by then
-    assert list(out["picked"]) == [1, 2, 3]
