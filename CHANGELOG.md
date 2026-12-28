@@ -196,6 +196,11 @@ spread over the catalog:
 `cislunar` 2.8322x, `mars_orbit` 2.8348x, `lunar_surface` 4.0351x, `geo` 4.1254x, `gto`
 5.2994x, `mars_surface` 6.6631x, `leo` 9.1806x. No mission is viable.
 
+With `allow_development_hardware` off six of those seven are the same: one of the 2,300
+leaders flies any. At `mars_surface` one leader does 1.6% better without it, 6.6305x, because
+the search went another way and stopped beside the best. More to choose from can cost a body
+that much.
+
 Most asteroids move by a few percent either way, because what was called rock now has a name
 and a price of its own. The furthest is one at `lunar_surface`, 28% dearer.
 
