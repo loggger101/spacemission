@@ -264,7 +264,10 @@ def oracle(kw, base_config):
               "nre_amortization_missions", "model_rig_calendar_cadence",
               "ship_life_yr", "ship_turnaround_yr", "ship_refit_fraction"):
         setattr(cfg, k, kw[k])
-    cfg._freight, cfg._landing = kw["freight"], kw["landing"]
+    cfg._freight = kw["freight"]
+    # the three figures the prologue reads; what else a stage holds is for its burn
+    cfg._landing = (None if kw["landing"] is None else calc.Landing(
+        *kw["landing"], 0.0, None, ""))
     cfg.delivery_destination = dest
     saved = calc._ops_cost_constants
     calc._ops_cost_constants = lambda _df: kw["ops"]

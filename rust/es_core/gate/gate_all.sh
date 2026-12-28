@@ -52,6 +52,10 @@ OPTIONAL="109548,148964,209287,456267,877853,335690,38668,2025 PK3"
 # the optional one none.  Both are tested on the stage before that.
 OLD_EP="--set size_ep_on_flown_load=False"
 
+# The hold is refilled under a ceiling at one flat price past it, which is all that
+# refill knows: the falling price of calc 1.52.0 refuses to run with it.
+FLAT_HOLD="--set price_engineered_hold=False --set surplus_price_curve=False"
+
 date; hostname
 for f in "$OUT/asteroid_catalog.csv" "$W/cap_ben.pkl" "$W/cap_raw.pkl" "$W/cap_pro_cis.pkl" "$W/cap_pro_dials.pkl" "$W/cap_pro_mars.pkl"; do
   [ -f "$f" ] || { echo "missing $f: run make_workdir.sh first"; exit 2; }
@@ -141,12 +145,12 @@ echo "== STEP M3e: the cost prologue, programme choice and key, against live fra
 $PY $VS --m3e "$OUT" 12 $BEN < /dev/null 2>&1 | grep -E "^M3E|^BACK|^VERDICT"; rec m3e_live 0 ${PIPESTATUS[0]}
 $PY $VS --m3e "$OUT" 300 $RAW < /dev/null 2>&1 | grep -E "^M3E|^BACK|^VERDICT"; rec m3e_live_raw 0 ${PIPESTATUS[0]}
 $PY $VS --m3e "$OUT" 8 --set model_reliability=True --set apply_wacc_compounding=True --set model_learning_curve=True $BEN < /dev/null 2>&1 | grep -E "^M3E|^BACK|^VERDICT"; rec m3e_live_dials 0 ${PIPESTATUS[0]}
-$PY $VS --m3e "$OUT" 6 --set price_engineered_hold=False $BEN < /dev/null 2>&1 | grep -E "^M3E|^BACK|^VERDICT"; rec m3e_live_engineered 0 ${PIPESTATUS[0]}
+$PY $VS --m3e "$OUT" 6 $FLAT_HOLD $BEN < /dev/null 2>&1 | grep -E "^M3E|^BACK|^VERDICT"; rec m3e_live_engineered 0 ${PIPESTATUS[0]}
 echo "== STEP M3f: every candidate frame evaluated whole from calc's handles, against live frames"
 $PY $VS --m3f "$OUT" 12 $BEN < /dev/null 2>&1 | grep -E "^M3F|^BACK|^VERDICT"; rec m3f_live 0 ${PIPESTATUS[0]}
 $PY $VS --m3f "$OUT" 300 $RAW < /dev/null 2>&1 | grep -E "^M3F|^BACK|^VERDICT"; rec m3f_live_raw 0 ${PIPESTATUS[0]}
 $PY $VS --m3f "$OUT" 8 --set model_reliability=True --set apply_wacc_compounding=True --set model_learning_curve=True $BEN < /dev/null 2>&1 | grep -E "^M3F|^BACK|^VERDICT"; rec m3f_live_dials 0 ${PIPESTATUS[0]}
-$PY $VS --m3f "$OUT" 6 --set price_engineered_hold=False $BEN < /dev/null 2>&1 | grep -E "^M3F|^BACK|^VERDICT"; rec m3f_live_engineered 0 ${PIPESTATUS[0]}
+$PY $VS --m3f "$OUT" 6 $FLAT_HOLD $BEN < /dev/null 2>&1 | grep -E "^M3F|^BACK|^VERDICT"; rec m3f_live_engineered 0 ${PIPESTATUS[0]}
 echo "== STEP M4: every combo's native ratio search against the Python loop over native candidates (the audited shadow)"
 $PY rust/es_core/frame_ab.py --m4 "$OUT" 60 $BEN < /dev/null 2>&1 | grep -A3 "^M4_AB"; rec m4_shadow_benef 0 ${PIPESTATUS[0]}
 $PY rust/es_core/frame_ab.py --m4 "$OUT" 300 $RAW < /dev/null 2>&1 | grep -A3 "^M4_AB"; rec m4_shadow_raw 0 ${PIPESTATUS[0]}
@@ -194,7 +198,7 @@ $PY $SH "$OUT" 60 $RAW < /dev/null 2>&1 | tail -14; rec shadow_raw 0 ${PIPESTATU
 echo "== STEP shadow rel+wacc+learning 12"
 $PY $SH --set model_reliability=True --set apply_wacc_compounding=True --set model_learning_curve=True "$OUT" 12 $BEN < /dev/null 2>&1 | tail -14; rec shadow_dials 0 ${PIPESTATUS[0]}
 echo "== STEP shadow engineered hold 12 (calc 1.49.2: its capped rungs still call back)"
-$PY $SH --set price_engineered_hold=False "$OUT" 12 $BEN < /dev/null 2>&1 | tail -14; rec shadow_engineered 0 ${PIPESTATUS[0]}
+$PY $SH $FLAT_HOLD "$OUT" 12 $BEN < /dev/null 2>&1 | tail -14; rec shadow_engineered 0 ${PIPESTATUS[0]}
 echo "== STEP shadow refuses --set on a CLI-owned field"
 $PY $SH --set use_beneficiation=False "$OUT" 5 $BEN < /dev/null 2>&1 | tail -1; rec shadow_set_refused 1 ${PIPESTATUS[0]}
 
