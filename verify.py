@@ -791,7 +791,11 @@ def check_bound(m, names: List[str], report: Optional[Dict[str, Dict[str, int]]]
     SLS costs come near the floor of an EMPTY ship in a cell without the
     programme search, and `vehicle_access` leaves SLS out by default: the
     cheapest rung was then 2.26 times that floor and the planted one caught
-    none.  Every combo of a default run is still among those checked.
+    none.  Every combo of a default run is still among those checked.  And with
+    ships of several launches, not even SLS did at cislunar.  A cell without the
+    search bills the whole development to one programme size, and the floor leaves
+    it out, so there a rung is held to the floor by what is left of it without
+    (`developed`): a stricter test of the same floor, and one the plant can fail.
     """
     override.setdefault("vehicle_access", "any")
     calc = sys.modules["spacemission.calc"]
@@ -824,7 +828,17 @@ def check_bound(m, names: List[str], report: Optional[Dict[str, Dict[str, int]]]
                  rust_rungs=0, rust_planted=0, key_solves=0, rust_sales=0,
                  rust_solves=0, flown=0, flown_held=0, planted_flown=0)
     state = {"cur": None, "best": None, "ceil": None, "floor": None,
-             "low": math.inf}
+             "low": math.inf, "apart": 0.0}
+
+    def developed(ops_df, config) -> float:
+        """What every rung pays to develop the ship, where all rungs are one size."""
+        if config.optimise_programme_scale or config.apply_wacc_compounding:
+            return 0.0
+        costs = calc._ops_cost_constants(ops_df)
+        overlap = min(max(config.nre_recurring_overlap_fraction, 0.0), 1.0)
+        return ((1.0 + config.contingency_fraction)
+                * (costs[-3] * (1.0 - overlap) + costs[-2])
+                / max(1, int(config.nre_amortization_missions)))
 
     def evaluate_combo(asteroid_row, vehicle, propellant, bulk_value_per_kg,
                        dv_out_m_s, dv_ret_m_s, ops_df, config, **kw):
@@ -843,6 +857,7 @@ def check_bound(m, names: List[str], report: Optional[Dict[str, Dict[str, int]]]
         state["cur"] = bound
         state["floor"] = floors[0] if floors else None
         state["low"] = math.inf
+        state["apart"] = developed(ops_df, config)
         try:
             res = orig_ec(asteroid_row, vehicle, propellant, bulk_value_per_kg,
                           dv_out_m_s, dv_ret_m_s, ops_df, config, **kw)
@@ -863,8 +878,9 @@ def check_bound(m, names: List[str], report: Optional[Dict[str, Dict[str, int]]]
             return False
         stats["rungs"] += 1
         state["low"] = min(state["low"], total)
-        stats["cost"] += total < cur[3]
-        hit = total < cur[3] * _PLANTED_FLOOR
+        held = total - state["apart"]
+        stats["cost"] += held < cur[3]
+        hit = held < cur[3] * _PLANTED_FLOOR
         stats["planted"] += hit
         return hit
 
