@@ -174,6 +174,25 @@ GROUPS = [
         ],
     ),
     (
+        "What the asteroid is made of",
+        "Every asteroid has a type, and the catalog says which minerals that "
+        "type holds. `model_full_makeup` (calc v1.52.0) reads all of them, "
+        "adding up to the whole asteroid, and every mineral has its elements. "
+        "Off, the detailed list before it leaves up to 40% of a type as rock "
+        "with no name. The breakdown is of the type and not of the one "
+        "asteroid: nobody has been to nearly all of them. `refine_rock` also "
+        "tries melting the rock for its oxygen and metals. It is off because it "
+        "never paid at the published plant: water and native metal sell into "
+        "the same markets and only need digging.",
+        [
+            "model_mineral_phases",
+            "model_detailed_phases",
+            "model_full_makeup",
+            "model_refinery",
+            "refine_rock",
+        ],
+    ),
+    (
         "Fuel depots, and ships that fly again",
         "Since calc v1.52.0. A ship can be put together and filled in low orbit "
         "by several launches, so it leaves heavier than one rocket can lift. "

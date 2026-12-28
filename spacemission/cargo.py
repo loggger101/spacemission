@@ -23,8 +23,8 @@ choose.
 import functools
 import json
 import math
-from typing import (Any, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple,
-                    Union)
+from typing import (Any, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional,
+                    Tuple, Union)
 
 import pandas as pd
 
@@ -242,14 +242,26 @@ _PHASES_COL = "comp_phases"
 # one of the two columns, so a row carries the one the run chose.
 _DETAILED_COL = "comp_phases_detailed"
 
+# calc 1.52.0: the whole body, mineral by mineral, adding to 1 (AsteroidCatalog
+# 0.22.0).  What the two columns above leave in "other (bulk silicate)", the
+# olivine and pyroxene of a matrix, its clay, its organics, has a name here, and
+# each rock mineral is given by its pure ends, "olivine (Mg)" and "olivine (Fe)",
+# so that its iron and its magnesium are known.  They are sold as olivine: the
+# price table's `sold_as` says so (spacevalue, data contract 1.26.0).
+_MAKEUP_COL = "comp_makeup"
+_SOLD_AS_COL = "sold_as"
+_ROCK_COLS = ("rock_products_json", "rock_plant_kwh_per_kg", "rock_plant_kg_per_yr_per_kg")
+
 
 def _row_phases_text(asteroid_row: Row) -> Any:
     """The row's phase JSON, from whichever phase column it carries.
 
-    The detailed column when the row has it, which after `load_all_catalogs`
-    means the run chose it; a hand-built row carrying both is read as the
-    detailed model, and one that wants the other drops the column first.
+    The fullest one the row has, which after `load_all_catalogs` is the one the
+    run chose; a hand-built row carrying several is read by the fullest, and one
+    that wants another drops the column first.
     """
+    if _MAKEUP_COL in asteroid_row:
+        return asteroid_row.get(_MAKEUP_COL)
     if _DETAILED_COL in asteroid_row:
         return asteroid_row.get(_DETAILED_COL)
     return asteroid_row.get(_PHASES_COL)
@@ -308,20 +320,43 @@ _INSEPARABLE: Dict[str, str] = {
 }
 
 
+_FAMILY_CACHE: Tuple[Optional[pd.DataFrame], Tuple[Tuple[str, str], ...]] = (None, ())
+
+
+def _families(mineral_df: pd.DataFrame) -> Tuple[Tuple[str, str], ...]:
+    """((row, the commodity it is sold as), ...) for the rows sold as another.
+
+    calc 1.52.0, from the price table's `sold_as`: "olivine (Mg)" and "olivine
+    (Fe)" are one crystal, as the alloys above are one metal.  Empty for a table
+    older than data contract 1.26.0.  Memoised as `_mineral_table` is.
+    """
+    global _FAMILY_CACHE
+    cached_df, pairs = _FAMILY_CACHE
+    if cached_df is mineral_df:
+        return pairs
+    pairs = (tuple((str(name), str(family)) for name, family in zip(
+        mineral_df["name"], mineral_df[_SOLD_AS_COL]) if str(name) != str(family))
+        if _SOLD_AS_COL in mineral_df.columns else ())
+    _FAMILY_CACHE = (mineral_df, pairs)
+    return pairs
+
+
 @functools.lru_cache(maxsize=None)
 def _phase_products(
     phases: Tuple[Tuple[str, float], ...],
+    families: Tuple[Tuple[str, str], ...] = (),
 ) -> Tuple[Tuple[str, Tuple[Tuple[str, float], ...]], ...]:
     """(product, its member phases) in first-appearance order.
 
     A product of one member is that phase unchanged.  Keyed on the parsed
     phase tuple, of which there are a few dozen, so the unbounded cache has a
-    ceiling it can name.
+    ceiling it can name.  `families` is `_families`.
     """
     order: List[str] = []
     members: Dict[str, List[Tuple[str, float]]] = {}
+    sold_as = dict(families)
     for name, frac in phases:
-        product = _INSEPARABLE.get(name, name)
+        product = _INSEPARABLE.get(name) or sold_as.get(name, name)
         if product not in members:
             order.append(product)
             members[product] = []
@@ -539,8 +574,8 @@ def asteroid_refinery(
     phased = phases is not None
     # v1.26.0: a product of several phases spends their blended energy, by
     # the same weights its price is blended by.
-    merged = ({product: members for product, members in _phase_products(phases)
-               if len(members) > 1} if phased else {})
+    merged = ({product: members for product, members in _phase_products(
+        phases, _families(mineral_df)) if len(members) > 1} if phased else {})
     wh: Dict[str, float] = {}
     raw = 0.0
     for name, frac, _price in asteroid_phase_table(asteroid_row, mineral_df):
@@ -563,6 +598,136 @@ def asteroid_refinery(
     return result
 
 
+def makeup_record(
+    asteroids: pd.DataFrame, mineral_df: pd.DataFrame, kind_col: str,
+) -> Optional[Dict[str, Any]]:
+    """What the asteroids read are made of, for the manifest beside a result.
+
+    calc 1.52.0.  `classes` is each class's minerals by mass, and `minerals` says
+    of each what it is sold as and which elements it is made of.  A result names
+    each body's class (`kind_col`) and what its mission loads (`payload_mix`),
+    so the three together say what is in an asteroid, what of it is brought home
+    and what is left, by mineral and by element.  None without a full makeup.
+    """
+    if _MAKEUP_COL not in asteroids.columns or kind_col not in asteroids.columns:
+        return None
+    kinds = asteroids[[kind_col, _MAKEUP_COL]].drop_duplicates().dropna()
+    classes = {str(kind): dict(_parse_phases(text)) for kind, text in sorted(
+        zip(kinds[kind_col], kinds[_MAKEUP_COL])) if text}
+    family = dict(_families(mineral_df))
+    elements = (dict(zip(mineral_df["name"], mineral_df["elements_json"]))
+                if "elements_json" in mineral_df.columns else {})
+    named = {name for parts in classes.values() for name in parts}
+    return {"classes": classes,
+            "minerals": {name: {
+                "sold_as": _INSEPARABLE.get(name) or family.get(name, name),
+                "elements": json.loads(elements.get(name) or "{}")} for name in sorted(named)}}
+
+
+class Rock(NamedTuple):
+    """Rock taken apart, as `_hold_refining` reads it (calc 1.52.0).
+
+    `fracs`     what each thing out of the rock is of the body, by mass: the
+                elements sold, and the slag that is left
+    `made`      the elements' sum: what the plant puts out for a kilogram of body
+    `wh_per_kg` what a kilogram put out takes
+    `load`      how many kilograms of the refinery's work one put out counts as,
+                because this plant is a heavier one
+    `raw_work`, `raw_cold`   both for a kilogram of a raw hold, which is the
+                body's own mixture: the refinery's work, and the oxygen in it
+    """
+    fracs:     Dict[str, float]
+    made:      float
+    wh_per_kg: float
+    load:      float
+    raw_work:  float
+    raw_cold:  float
+
+
+# What is carried cold, in the sealed hold water rides in, beside the water.
+_COLD = "oxygen"
+
+
+def rock_apart(
+    asteroid_row: Row, mineral_df: pd.DataFrame, share: float, refinery_rate: float,
+) -> Optional[Tuple[Dict[str, Any], Rock]]:
+    """This body with `share` of its rock taken apart: `(its row, the Rock)`.
+
+    calc 1.52.0.  The row is the body's own with another makeup: that share of
+    each rock mineral is replaced by the elements the price table says a kilogram
+    of it gives (`rock_products_json`), and what they do not add up to is slag,
+    which `asteroid_phase_table` sells as rock.  Everything that values a body
+    then values this one, and nothing else has to know.
+
+    None where the body has no rock or no full makeup, or the prices do not say:
+    a table older than data contract 1.26.0, or the refinery not flown.
+    `refinery_rate` is Module 3's "In-space processing plant throughput".
+    """
+    if (not refinery_flown(mineral_df)
+            or any(col not in mineral_df.columns for col in _ROCK_COLS)):
+        return None
+    text = asteroid_row.get(_MAKEUP_COL)
+    if not isinstance(text, str) or not text:
+        return None
+    key = ("rock", text, share, refinery_rate)
+    entries = _composition_cache(mineral_df)
+    if key not in entries:
+        entries[key] = _rock_apart(_parse_phases(text), mineral_df, share, refinery_rate)
+    found = entries[key]
+    return None if found is None else ({**asteroid_row, _MAKEUP_COL: found[0]}, found[1])
+
+
+def _rock_apart(
+    phases: Tuple[Tuple[str, float], ...], mineral_df: pd.DataFrame, share: float,
+    refinery_rate: float,
+) -> Optional[Tuple[str, Rock]]:
+    """`(the makeup's text, the Rock)` for `rock_apart`, worked out once a class."""
+    rows = {str(name): (json.loads(gives), kwh, rate) for name, gives, kwh, rate in zip(
+        mineral_df["name"], *(mineral_df[col] for col in _ROCK_COLS))
+        if isinstance(gives, str) and gives not in ("", "{}")}
+    whole: Dict[str, float] = {}
+    out: Dict[str, float] = {}
+    rock = energy = plant = 0.0
+    for name, frac in phases:
+        if name not in rows:
+            whole[name] = frac
+            continue
+        gives, kwh, rate = rows[name]
+        if share < 1.0:
+            whole[name] = frac * (1.0 - share)
+        rock += frac * share
+        for element, kg in gives.items():
+            made = frac * share * float(kg)
+            out[element] = out.get(element, 0.0) + made
+            energy += made * float(kwh) * 1000.0
+            plant += made / float(rate)
+    made = sum(out.values())
+    if made <= 0.0:
+        return None
+    fracs = dict(sorted(out.items(), key=lambda kv: -kv[1]))
+    slag = rock - made
+    text = json.dumps({**whole, **fracs})
+    if slag > 0.0:
+        fracs[_RESIDUAL_PHASE] = slag
+    load = plant / made * refinery_rate
+    return text, Rock(fracs, made, energy / made, load,
+                      1.0 - rock + made * load, out.get(_COLD, 0.0))
+
+
+def rock_refinery(
+    refinery: Tuple[Dict[str, float], float], rock: Rock,
+) -> Tuple[Dict[str, float], float, Rock]:
+    """`asteroid_refinery`'s answer for a body whose rock is taken apart.
+
+    What comes out of the rock costs nothing by the kilogram carried: the melt
+    gives all of it at once, so `_hold_refining` charges the rock that was melted.
+    """
+    per_phase, raw = refinery
+    spent = sum(per_phase.get(name, 0.0) * frac for name, frac in rock.fracs.items())
+    return ({name: 0.0 if name in rock.fracs else wh for name, wh in per_phase.items()},
+            max(0.0, raw - spent) + rock.made * rock.wh_per_kg, rock)
+
+
 def refinery_plant_kg(hold_kg: float, stay_yr: float, kg_per_yr_per_kg: float) -> float:
     """Mass of the plant that processes `hold_kg` in `stay_yr` (v1.25.0).
 
@@ -575,30 +740,55 @@ def refinery_plant_kg(hold_kg: float, stay_yr: float, kg_per_yr_per_kg: float) -
 
 
 def _hold_refining(
-    refinery: Optional[Tuple[Dict[str, float], float]],
+    refinery: Optional[Tuple[Any, ...]],
     phases:   Optional[list],
     payload_kg: float,
     feed_kg:  float,
     beneficiate: bool,
     recovery: float,
-) -> Tuple[float, Optional[float]]:
-    """(refining Wh for this hold, water kg in it or None if not computed).
+) -> Tuple[float, Optional[float], float, float]:
+    """(refining Wh for this hold, water kg in it or None if not computed, kg of
+    work for the plant, kg beside the water that ride in the sealed hold).
 
     A raw hold is the body's proportions, so its energy is the per-kg figure
     times the payload.  A concentrated hold is whatever the knapsack loads,
     so the knapsack is asked ONCE for its whole mix, and the water in it is
     returned too, so the caller does not ask it a second time for that.
+
+    The plant's work is the hold, and nothing else rides sealed, unless rock is
+    taken apart (calc 1.52.0, a third entry in `refinery`).  A melt gives oxygen
+    and every metal at once, so the rock melted is what the scarcest thing loaded
+    from it needs, and its energy and plant are paid for all of it, whatever is
+    left behind.
     """
     if refinery is None or payload_kg <= 0:
-        return 0.0, None
-    per_phase, raw_wh_per_kg = refinery
+        return 0.0, None, float(payload_kg), 0.0
+    per_phase, raw_wh_per_kg = refinery[0], refinery[1]
+    rock = refinery[2] if len(refinery) > 2 else None
     if not beneficiate or not phases:
-        return payload_kg * raw_wh_per_kg, None
+        wh = payload_kg * raw_wh_per_kg
+        if rock is None:
+            return wh, None, float(payload_kg), 0.0
+        return wh, None, payload_kg * rock.raw_work, payload_kg * rock.raw_cold
     mix = optimal_payload_mix(payload_kg, feed_kg, phases, recovery)["mix_kg"]
     wh = 0.0
     for name, kg in mix.items():
         wh += kg * per_phase.get(name, 0.0)
-    return wh, float(mix.get("water", 0.0))
+    if rock is None:
+        return wh, float(mix.get("water", 0.0)), float(payload_kg), 0.0
+    body = out = cold = 0.0
+    for name, kg in mix.items():
+        frac = rock.fracs.get(name)
+        if frac is None:
+            continue
+        out += kg
+        if kg / frac > body:
+            body = kg / frac
+        if name == _COLD:
+            cold = kg
+    made = body * rock.made
+    return (wh + made * rock.wh_per_kg, float(mix.get("water", 0.0)),
+            payload_kg - out + made * rock.load, cold)
 
 
 # ── Composition is a per-TAXONOMY fact, not a per-row one  (v1.17.6) ────────
@@ -766,7 +956,7 @@ def _phase_prices(
         # v1.24.0: the minerals, each at the better of as-is and refined.
         # v1.26.0: the ones no process separates, as the one product they
         # are; see `_INSEPARABLE`.  A lone phase takes the pre-1.26.0 path.
-        for product, members in _phase_products(phases):
+        for product, members in _phase_products(phases, _families(mineral_df)):
             if len(members) == 1:
                 name, frac = members[0]
                 price = _phase_value(mineral_df, name, pgm_enrichment)
@@ -855,7 +1045,7 @@ def asteroid_bulk_value_usd_per_kg(
 
     # Residual "other" mass; value at silicate floor so it doesn't vanish.  Zero
     # named mass is the whole body; a negative sum is a malformed row, left alone.
-    if 0.0 <= frac_sum < 1.0:
+    if 0.0 <= frac_sum < _all_named(asteroid_row):
         other_frac     = 1.0 - frac_sum
         silicate_price = _mineral_price(mineral_df, "silicates") or 0.05
         total += other_frac * float(silicate_price)
@@ -884,6 +1074,15 @@ def asteroid_bulk_value_usd_per_kg(
 # reference data.  Priced as silicates, bounded as silicates, in one place.
 _RESIDUAL_PHASE = "other (bulk silicate)"
 _PHASE_MARKET_ALIAS: Dict[str, str] = {_RESIDUAL_PHASE: "silicates"}
+
+
+def _all_named(asteroid_row: Row) -> float:
+    """What a body's named fractions add to when nothing is left over.
+
+    1.0, but for a full makeup, whose fractions add to 1 as written and to a bit
+    under it as floats: that bit is not rock.
+    """
+    return 1.0 - 1e-9 if _MAKEUP_COL in asteroid_row else 1.0
 
 
 def phase_market_key(markets: Optional[Dict[str, float]], phase: str) -> str:
@@ -986,7 +1185,7 @@ def asteroid_phase_table(
         phases.append((mineral_name, frac, price))
         frac_sum += frac
 
-    if 0.0 <= frac_sum < 1.0:
+    if 0.0 <= frac_sum < _all_named(asteroid_row):
         # Composition fractions sum to less than 1; the remainder is undifferentiated
         # rock and is valued at the bulk-silicate floor.  ⚠️  It is priced at the
         # `silicates` QUOTE, which is why `_PHASE_MARKET_ALIAS` below must give it

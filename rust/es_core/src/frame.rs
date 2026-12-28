@@ -537,7 +537,7 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
     // M3c2a: the containment settle
     let Some(containment_per_kg) = lf(28, "containment_per_kg") else { return Ok(Err("m3a")) };
     let need = p.water_lib || (p.contain && containment_per_kg > 0.0);
-    let Some((refine_wh, hold_water, cargo_water)) = sizing::hold_and_water(
+    let Some((hold, cargo_water)) = sizing::hold_and_water(
         p.native.as_deref(), hold_cb, water_cb, p.has_refinery, p.has_phases,
         beneficiate, need, p.ice_frac, m_payload, feed_kg)? else { return Ok(Err("knapsack")) };
     let (k_ret, k_out) = ran.k_ret_out();
@@ -545,8 +545,8 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
         lf(5, "tps_frac"), lf(6, "tank_frac"), lf(7, "structure_frac"), lf(20, "isru_feed_per_kg_prop"),
         lf(21, "isru_water_per_kg_prop"), lb(0, "separate_ep")) else { return Ok(Err("m3a")) };
     let x2 = evaluator::Settle2a {
-        m_payload, feed_kg, r_ret: df("r_ret"), k_ret, k_out, refine_wh, hold_water,
-        cargo_water_kg: cargo_water, model_volatile_containment: p.contain, containment_per_kg,
+        m_payload, feed_kg, r_ret: df("r_ret"), k_ret, k_out, refine_wh: hold.wh, hold_water: hold.water,
+        refine_work_kg: hold.work_kg, cold_kg: hold.cold_kg, cargo_water_kg: cargo_water, model_volatile_containment: p.contain, containment_per_kg,
         structure_frac, return_vehicle_dry_kg: p.rvd, ep_system_kg: ran.ep_system_kg,
         ep_ret_share: ran.ep_ret_share(), separate_ep, carry_ep_home: p.carry_ep_home, tps_frac, tank_frac,
         isru, isru_feed_per_kg_prop: fpp, isru_water_per_kg_prop: wpp,
@@ -574,6 +574,7 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
     let x3 = evaluator::Settle2b {
         m_payload, feed_kg, fairing_m3: p.fairing_m3, r_ret: df("r_ret"), r_out: df("r_out"),
         cargo_water_kg: v2("cargo_water_kg"), refine_wh: v2("refine_wh"),
+        refine_work_kg: v2("refine_work_kg"),
         structure_frac_eff: v2("structure_frac_eff"), m_dry_return: v2("m_dry_return"),
         carried_ep_kg: v2("carried_ep_kg"), m_tps: v2("m_tps"), k_ret: v2("k_ret_c"),
         k_out: v2("k_out_c"), m_return_prop: v2("m_return_prop"),

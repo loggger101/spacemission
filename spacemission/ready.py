@@ -26,10 +26,12 @@ READS = {
         eccentricity semi_major_axis_au inclination_deg estimated_mass_kg
         density_gcm3 comp_group comp_minerals comp_metal_fraction
         comp_silicate_fraction comp_carbon_fraction comp_ice_fraction comp_phases
-        comp_phases_detailed comp_pgm_enrichment catalog_date pipeline_version
+        comp_phases_detailed comp_makeup comp_pgm_enrichment catalog_date
+        pipeline_version
         """.split(),
     "mineral_catalog_file": """
-        name density_gcm3 yields_json price_usd_per_kg
+        name density_gcm3 yields_json sold_as elements_json rock_products_json
+        rock_plant_kwh_per_kg rock_plant_kg_per_yr_per_kg price_usd_per_kg
         terrestrial_price_usd_per_kg in_space_utility refining_kwh_per_kg
         price_before_processing_usd_per_kg value_route annual_market_kg market_id
         catalog_date pipeline_version delivery_destination
@@ -64,10 +66,20 @@ def split(columns):
 
 # What a run becomes without a column, where that is known.  A flattering
 # answer in each case, and until calc 1.11.0 a silent one.
+_BY_PHASES = ("an asteroid is read by its detailed phases, and what they leave out, "
+              "up to 40% of it, is sold as rock with no name")
+_NO_SPLIT = "rock is never tried taken apart, whatever `refine_rock` says"
 WITHOUT = {
-    "mineral_catalog_file": dict.fromkeys(
-        ("terrestrial_price_usd_per_kg", "in_space_utility"),
-        "what a ship's fuel costs at its depot is unknown, and no ship flies again"),
+    "asteroid_catalog_file": {"comp_makeup": _BY_PHASES},
+    "mineral_catalog_file": {
+        **dict.fromkeys(
+            ("terrestrial_price_usd_per_kg", "in_space_utility"),
+            "what a ship's fuel costs at its depot is unknown, and no ship flies again"),
+        "sold_as": _BY_PHASES,
+        "elements_json": "the manifest beside a result cannot say which elements a cargo is",
+        **dict.fromkeys(("rock_products_json", "rock_plant_kwh_per_kg",
+                         "rock_plant_kg_per_yr_per_kg"), _NO_SPLIT),
+    },
     "propellants_file": {
         "tank_kg_per_L": "propellant tankage reverts to ZERO MASS - every tank flies free",
         "status": "the maturity gate cannot fire; development and concept rows may enter the search",
@@ -203,9 +215,10 @@ def gaps(config):
     that reads one tolerates what is missing, and a run that flies every tank
     for free looks like a result.
     """
-    out, reads, tables = [], dict(READS), inputs(config)
+    out, reads, does_it, tables = [], dict(READS), dict(WITHOUT), inputs(config)
     if any(field == "composition_file" for field, _path, _stage in tables):
         reads["composition_file"] = COMPOSITION
+        does_it["composition_file"] = WITHOUT["asteroid_catalog_file"]
         reads["asteroid_catalog_file"] = [
             column for column in READS["asteroid_catalog_file"] if column not in COMPOSITION]
     left_out = LEAVES_OUT.get(priced_for(config), ())
@@ -213,7 +226,7 @@ def gaps(config):
         name, have = os.path.basename(path), set(_columns(path))
         if field == "mineral_catalog_file":
             have.update(left_out)
-        out += [(name, column, WITHOUT.get(field, {}).get(column, UNKNOWN))
+        out += [(name, column, does_it.get(field, {}).get(column, UNKNOWN))
                 for column in reads[field] if column not in have]
         if field == "operational_costs_file" and "category" in have:
             rows = {row["category"] for row in _rows(path)}

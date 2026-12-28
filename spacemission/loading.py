@@ -20,7 +20,8 @@ import numpy as np
 import pandas as pd
 
 from . import ready
-from .cargo import _DETAILED_COL, _NET_PRICE_COL, _PHASES_COL, _REFINING_COLS
+from .cargo import (_DETAILED_COL, _MAKEUP_COL, _NET_PRICE_COL, _PHASES_COL,
+                    _REFINING_COLS, _SOLD_AS_COL)
 from .settings import CalcConfig
 
 
@@ -392,6 +393,23 @@ def load_all_catalogs(config: CalcConfig) -> Dict[str, pd.DataFrame]:
     # most ONE survives this block, so every reader downstream asks
     # `_row_phases_text` and gets the column the run chose, never a mix.
     asteroids = catalogs["asteroids"]
+    # calc 1.52.0: the full makeup first, where both tables have it, and gone
+    # everywhere else, so that what follows is what it was.
+    if _MAKEUP_COL in asteroids.columns:
+        full = (getattr(config, "model_mineral_phases", True)
+                and getattr(config, "model_full_makeup", True))
+        priced = _SOLD_AS_COL in catalogs["minerals"].columns
+        if full and priced:
+            asteroids = asteroids.drop(
+                columns=[c for c in (_PHASES_COL, _DETAILED_COL) if c in asteroids.columns])
+            asteroids[_MAKEUP_COL] = asteroids[_MAKEUP_COL].astype("category")
+            print(f"       full makeup: {_MAKEUP_COL} read, every mineral named")
+        else:
+            asteroids = asteroids.drop(columns=[_MAKEUP_COL])
+            print("       full makeup not read: " + (
+                "switched off" if not full else
+                "the price table has no `sold_as` (older than data contract 1.26.0)"))
+        catalogs["asteroids"] = asteroids
     detailed = (getattr(config, "model_detailed_phases", True)
                 and _DETAILED_COL in asteroids.columns)
     if not getattr(config, "model_mineral_phases", True):

@@ -73,6 +73,8 @@ BOUNDARY = [
     "_delivery_window_yr", "_capped_sale_value", "optimal_payload_mix",
     "asteroid_best_phase_usd_per_kg",
 ]
+# Theirs since calc 1.52.0, so no run before it called them: tests/test_makeup.py.
+NOT_RECORDED = ["Rock", "rock_apart", "rock_refinery", "makeup_record"]
 # Per cell and function: the first K_FIRST calls, then a K_RES reservoir.
 K_FIRST, K_RES = 8, 24
 SEED = 20261026

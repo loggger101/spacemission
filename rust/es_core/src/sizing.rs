@@ -32,7 +32,7 @@
 //! charge; both are correct.
 
 use crate::{exact_small_int, py_div, py_exp, py_max, py_min, solve, to_dict, Outcome};
-use crate::cargo;
+use crate::cargo::{self, Hold};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyList, PyString, PyTuple};
@@ -185,12 +185,49 @@ fn slot(name: &str) -> Option<Slot> {
     })
 }
 
+/// `refinery` as calc holds it: `(per_phase, raw Wh/kg)`, and with rock taken
+/// apart `cargo.Rock` as a third.
+pub(crate) type Refinery = (Vec<(String, f64)>, f64, Option<cargo::Rock>);
+
+pub(crate) fn read_refinery(r: &Bound<'_, PyAny>) -> Option<Refinery> {
+    let num = |v: &Bound<'_, PyAny>| v.downcast_exact::<PyFloat>().ok().map(|x| x.value());
+    let pairs = |v: &Bound<'_, PyAny>| -> Option<Vec<(String, f64)>> {
+        let d = v.downcast_exact::<PyDict>().ok()?;
+        let mut m = Vec::with_capacity(d.len());
+        for (k, val) in d.iter() {
+            m.push((k.downcast_exact::<PyString>().ok()?.to_str().ok()?.to_owned(), num(&val)?));
+        }
+        Some(m)
+    };
+    let t = r.downcast_exact::<PyTuple>().ok()?;
+    let rock = match t.len() {
+        2 => None,
+        3 => {
+            // a NamedTuple, so not exactly a tuple
+            let k = t.get_item(2).ok()?;
+            let k = k.downcast::<PyTuple>().ok()?;
+            if k.len() != 6 {
+                return None;
+            }
+            let at = |i: usize| num(&k.get_item(i).ok()?);
+            let fracs = pairs(&k.get_item(0).ok()?)?;
+            if fracs.iter().any(|(_, f)| !(*f > 0.0)) {
+                return None;
+            }
+            Some(cargo::Rock { fracs, made: at(1)?, wh_per_kg: at(2)?, load: at(3)?,
+                               raw_work: at(4)?, raw_cold: at(5)? })
+        }
+        _ => return None,
+    };
+    Some((pairs(&t.get_item(0).ok()?)?, num(&t.get_item(1).ok()?)?, rock))
+}
+
 /// The knapsack's inputs, read once per `run`: `(refinery, phases, recovery)`
 /// exactly as calc's two callbacks close over them.
 #[derive(Debug)]
 pub(crate) struct Native {
     phases: Vec<(String, f64, f64)>,
-    refinery: Option<(Vec<(String, f64)>, f64)>,
+    refinery: Option<Refinery>,
     recovery: f64,
     /// `cargo::by_price`'s permutation of `phases`, sorted once (M7): the
     /// same stable sort on the same prices, so the same order
@@ -213,18 +250,7 @@ fn read_native(v: &Bound<'_, PyAny>) -> Option<Native> {
     let refinery = if r.is_none() {
         None
     } else {
-        let rt = r.downcast_exact::<PyTuple>().ok()?;
-        if rt.len() != 2 {
-            return None;
-        }
-        let d = rt.get_item(0).ok()?;
-        let d = d.downcast_exact::<PyDict>().ok()?;
-        let mut m = Vec::with_capacity(d.len());
-        for (k, val) in d.iter() {
-            let k = k.downcast_exact::<PyString>().ok()?.to_str().ok()?.to_owned();
-            m.push((k, val.downcast_exact::<PyFloat>().ok()?.value()));
-        }
-        Some((m, rt.get_item(1).ok()?.downcast_exact::<PyFloat>().ok()?.value()))
+        Some(read_refinery(&r)?)
     };
     let p = t.get_item(1).ok()?;
     let mut phases = Vec::new();
@@ -252,7 +278,7 @@ fn read_native(v: &Bound<'_, PyAny>) -> Option<Native> {
     // M7: the rate `hold`'s scan would find for each phase: the first key
     // equal to its name, else 0.0
     let rates: Vec<f64> = phases.iter().map(|(name, _, _)| match &refinery {
-        Some((m, _)) => m.iter().find(|(k, _)| k == name).map(|(_, v)| *v).unwrap_or(0.0),
+        Some((m, _, _)) => m.iter().find(|(k, _)| k == name).map(|(_, v)| *v).unwrap_or(0.0),
         None => 0.0,
     }).collect();
     let rates_o = order.iter().map(|&i| rates[i]).collect();
@@ -275,10 +301,10 @@ impl<'a> NativeView<'a> {
         NativeView { n, ordered }
     }
     /// `_hold_refining(refinery, phases, p, f, beneficiate, recovery)`.
-    fn hold(&self, p: f64, f: f64, beneficiate: bool) -> Step<(f64, Option<f64>)> {
+    fn hold(&self, p: f64, f: f64, beneficiate: bool) -> Step<Hold> {
         let r = match &self.n.refinery {
             None => cargo::hold_refining(None, &self.ordered, p, f, beneficiate, self.n.recovery),
-            Some((m, raw)) => {
+            Some((m, raw, rock)) => {
                 // M7: a phase's name is the handle's own string, so its address
                 // finds its rate; any other name scans as before
                 // M10: the knapsack asks for its mix's phases in the order it
@@ -304,10 +330,10 @@ impl<'a> NativeView<'a> {
                     }
                     m.iter().find(|(k, _)| k == name).map(|(_, v)| *v).unwrap_or(0.0)
                 };
-                cargo::hold_refining(Some((&per, *raw)), &self.ordered, p, f, beneficiate, self.n.recovery)
+                cargo::hold_refining(Some((&per, *raw, rock.as_ref())), &self.ordered, p, f, beneficiate, self.n.recovery)
             }
         };
-        Ok(r.filter(|(wh, w)| !wh.is_nan() && !w.is_some_and(|v| v.is_nan())))
+        Ok(r.filter(|h| !h.is_nan()))
     }
     /// `float(optimal_payload_mix(p, f, phases, recovery, want_phase="water"))`.
     fn water(&self, p: f64, f: f64) -> Step<f64> {
@@ -734,23 +760,24 @@ fn call_cargo_water(cb: &Bound<'_, PyAny>, p: f64, f: f64) -> Step<f64> {
     Ok(r.downcast_exact::<PyFloat>().ok().map(|v| v.value()))
 }
 
-fn call_hold_refining(cb: &Bound<'_, PyAny>, p: f64, f: f64) -> Step<(f64, Option<f64>)> {
+fn call_hold_refining(cb: &Bound<'_, PyAny>, p: f64, f: f64) -> Step<Hold> {
     let r = cb.call1((p, f))?;
     let Ok(t) = r.downcast_exact::<PyTuple>() else { return Ok(None) };
-    if t.len() != 2 {
+    if t.len() != 4 {
         return Ok(None);
     }
-    let Ok(wh) = t.get_item(0)?.downcast_exact::<PyFloat>().map(|v| v.value()) else {
+    let num = |i: usize| -> Step<f64> {
+        Ok(t.get_item(i)?.downcast_exact::<PyFloat>().ok().map(|v| v.value()))
+    };
+    let (Some(wh), Some(work_kg), Some(cold_kg)) = (num(0)?, num(2)?, num(3)?) else {
         return Ok(None);
     };
-    let w = t.get_item(1)?;
-    if w.is_none() {
-        return Ok(Some((wh, None)));
-    }
-    match w.downcast_exact::<PyFloat>() {
-        Ok(v) => Ok(Some((wh, Some(v.value())))),
-        Err(_) => Ok(None),
-    }
+    let water = if t.get_item(1)?.is_none() {
+        None
+    } else {
+        match num(1)? { Some(v) => Some(v), None => return Ok(None) }
+    };
+    Ok(Some(Hold { wh, water, work_kg, cold_kg }))
 }
 
 /// The loop, statement for statement.  Comments name the Python line it is.
@@ -951,7 +978,7 @@ fn run_loop(
         }
         let need_cargo_water = bv("model_water_liberation")
             || (bv("model_volatile_containment") && containment_per_kg > 0.0);
-        let (trial_refine_wh, hold_water) = if bv("has_refinery") {
+        let hold = if bv("has_refinery") {
             match native {
                 Some(nv) => {
                     st.knap_native += 1;
@@ -963,8 +990,10 @@ fn run_loop(
                 }
             }
         } else {
-            (0.0, None)   // `_hold_refining(None, ...)` is (0.0, None)
+            // `_hold_refining(None, ...)`
+            Hold { wh: 0.0, water: None, work_kg: trial_payload, cold_kg: 0.0 }
         };
+        let (trial_refine_wh, hold_water) = (hold.wh, hold.water);
         st.hold_water = Some(hold_water);
         let trial_cargo_water = if need_cargo_water {
             match hold_water {
@@ -999,7 +1028,7 @@ fn run_loop(
         let mut new_containment_frac = 0.0;
         if bv("model_volatile_containment") && trial_payload > 0.0 {
             new_containment_frac = containment_per_kg
-                * py_min(1.0, tryf!(py_div(trial_cargo_water, trial_payload)));
+                * py_min(1.0, tryf!(py_div(trial_cargo_water + hold.cold_kg, trial_payload)));
         }
         if trial_dur > 0.0 && bv("model_water_liberation") {
             let mut trial_water = if isru {
@@ -1016,7 +1045,7 @@ fn run_loop(
         let mut new_refinery_kg = 0.0;
         if trial_refine_wh > 0.0 && trial_dur > 0.0 {
             ppw += tryf!(py_div(trial_refine_wh, trial_dur * 365.25 * 24.0));
-            new_refinery_kg = tryf!(refinery_plant_kg(trial_payload, trial_dur,
+            new_refinery_kg = tryf!(refinery_plant_kg(hold.work_kg, trial_dur,
                                                       f(idx!("refinery_rate"))));
         }
         let iproc = f(idx!("isru_process_wh_per_kg"));
@@ -1532,24 +1561,24 @@ impl Ran {
 /// M3c2a: the containment settle's knapsack step at the payload flown --
 /// `_hold_refining`, then `_cargo_water_kg` when the water is needed and the
 /// hold did not answer it -- taken exactly as the loop takes it on each pass.
-/// `(refine_wh, hold_water, cargo_water_kg)`; None hands back.
+/// `(the hold's refining, cargo_water_kg)`; None hands back.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn hold_and_water(
     native: Option<&Native>, hold_cb: &Bound<'_, PyAny>, water_cb: &Bound<'_, PyAny>,
     has_refinery: bool, has_phases: bool, beneficiate: bool, need_cargo_water: bool,
     ice_frac: f64, p: f64, f: f64,
-) -> PyResult<Option<(f64, Option<f64>, f64)>> {
+) -> PyResult<Option<(Hold, f64)>> {
     let view = native.map(NativeView::new);
-    let (refine_wh, hold_water) = if has_refinery {
+    let hold = if has_refinery {
         match view.as_ref() {
             Some(nv) => match nv.hold(p, f, beneficiate)? { Some(v) => v, None => return Ok(None) },
             None => match call_hold_refining(hold_cb, p, f)? { Some(v) => v, None => return Ok(None) },
         }
     } else {
-        (0.0, None)
+        Hold { wh: 0.0, water: None, work_kg: p, cold_kg: 0.0 }
     };
     let cargo_water = if need_cargo_water {
-        match hold_water {
+        match hold.water {
             Some(w) => w,
             None => {
                 if p <= 0.0 {
@@ -1572,7 +1601,7 @@ pub(crate) fn hold_and_water(
     } else {
         0.0
     };
-    Ok(Some((refine_wh, hold_water, cargo_water)))
+    Ok(Some((hold, cargo_water)))
 }
 
 impl Ran {

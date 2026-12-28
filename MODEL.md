@@ -151,6 +151,48 @@ order of USGS's 2024 figures and are approximate. These are samples; see
 [versions.md](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#master-v1380--catalog-v170--mineral_value-v1110--calc-v1240)
 for the full record.
 
+### All of it, by mineral and by element
+
+**On by default since calc v1.52.0** (`model_full_makeup`), with AsteroidCatalog 0.22.0
+and spacevalue 0.12.0. The detailed phases name what might be sold and leave the rest,
+up to 40% of a type, as rock with no name. `comp_makeup` names all of it: 9 to 29
+minerals a type, adding up to the whole asteroid, down to the magnesium and the iron ends
+of its olivine, pyroxene and clay. Every mineral has its elements, so the whole asteroid
+does too:
+
+| type | its minerals, percent by mass | its elements |
+|---|---|---|
+| C, dark and wet | clay 55, water 15, magnetite 11, iron sulfides 9, carbonates 3, carbon 3, organics 1, the rest 3 | oxygen 44, iron 19, silicon 13, magnesium 12, carbon 4, sulfur 3, hydrogen 2 |
+| S, stony | olivine 47, pyroxene 30, plagioclase 10, metal 6, troilite 5, the rest 1 | oxygen 38, iron 20, silicon 19, magnesium 15, sulfur 2, calcium 2, nickel 1 |
+| M, metallic | metal 49, enstatite 34, plagioclase 9, olivine 4, the rest 4 | iron 46, oxygen 23, silicon 13, magnesium 10, nickel 5 |
+
+- **Each mineral is sold as the kind it is.** Stage 2's `sold_as` says which: nobody buys
+  magnesium olivine apart from olivine. So the switch mostly gives names to what had none,
+  and moves the price of what was called rock and is not: a C type has more iron sulfide
+  and magnetite than the older list said, and an S type less carbon.
+- **The result says what is in the asteroid and what of it comes home.** `comp_class` is
+  the asteroid's type, `payload_mix` what the ship loads, and `makeup` in the manifest
+  beside the result lists each type's minerals and what each is made of.
+- **It is the type's makeup, not the asteroid's.** The shares come from the meteorites
+  each type is matched to. Nearly every type is itself read off a spectrum or a
+  brightness, and nobody has been there to check.
+
+### Taking the rock apart
+
+`refine_rock`, **off by default**. Most of an asteroid is rock, and rock is four tenths
+oxygen by mass; the rest is mostly silicon, magnesium, iron and aluminium. With the switch
+on, the mission may carry a plant that melts rock and runs a current through it: each kind
+of rock gives the products Stage 2 lists for it (`rock_products_json`), and the plant and
+its power are paid for all the rock melted, whatever is loaded. Half and all of the rock are
+tried after the best mission that sells rock as rock, and kept only where they beat it.
+
+**It has not paid.** In 328 tries at four destinations no asteroid was better for it at the
+published plant, which makes 7.2 kg a year for each kilogram of itself. One, at two of the
+destinations, was with a plant twice as good. Oxygen from rock sells into the market water
+sells into, and metal from rock into the one native metal does, and both of those only need
+digging. A nearly free plant would make it the best choice for every dry asteroid sold at
+`cislunar`, by a median 28%. So the way to rock is a lighter plant, not a dearer market.
+
 ### What a kilogram is worth
 
 The prices are [spacevalue](https://github.com/loggger101/spacevalue)'s, and

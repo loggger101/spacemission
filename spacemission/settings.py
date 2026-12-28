@@ -276,6 +276,36 @@ class CalcConfig:
     # phases: an older one is refused.  Inert with `model_mineral_phases` off.
     model_detailed_phases:     bool  = True
 
+    # Read what each asteroid is made of in FULL (calc 1.52.0): Stage 1's
+    # `comp_makeup` (AsteroidCatalog 0.22.0), every mineral of its class down to
+    # the magnesium and iron ends of its olivine, pyroxene and clay, adding to
+    # the whole body.  The detailed phases leave up to 40% of a class in an
+    # unnamed rest priced as rock; here it has names, and every mineral has its
+    # elements.  Each is sold as the commodity it is a kind of: "olivine (Mg)" is
+    # olivine.  False reads `comp_phases_detailed`, which is calc 1.51.0 exactly;
+    # so does a catalog without the column, or a price table older than data
+    # contract 1.26.0.  Inert with `model_mineral_phases` off.
+    model_full_makeup:         bool  = True
+
+    # TRY TAKING THE ROCK APART (calc 1.52.0).  Most of an asteroid is rock.
+    # Melted, with a current through it, rock gives up its oxygen and leaves its
+    # metals: about four tenths of it is oxygen, and the rest mostly silicon,
+    # magnesium, iron and aluminium.  The mission carries the plant (7.2 kg of
+    # product a year for each kilogram of it, against the refinery's 100) and the
+    # power (56 kWh a kilogram), both paid for all the rock melted, whatever is
+    # loaded.  The oxygen rides in the cold hold, as water does.  After the best
+    # mission selling rock as rock is known, half and all of the rock are tried
+    # taken apart, from that mission's rig and burn time, and kept only where they
+    # beat it and carry something out of the rock.
+    # Off, because it is a third more work and has never won: in 328 tries at four
+    # places not one asteroid was better for it at the published plant, and one was
+    # at a plant twice as good.  Water and native metal sell into the same markets
+    # as rock's oxygen and metal, and only need digging.  Turn it on with a lighter
+    # plant in the price table, `rock_plant_kg_per_yr_per_kg`: a nearly free one
+    # makes it the best choice for every dry asteroid at a cislunar depot.  Needs
+    # `model_refinery` and `model_full_makeup`.
+    refine_rock:               bool  = False
+
     # FLY THE REFINERY (v1.25.0) instead of taking it out of the price.  Stage 2
     # prices a commodity sold in space as "terrestrial + utility x launch cost
     # avoided - the cost of refining it on site", and that last term is a

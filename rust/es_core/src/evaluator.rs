@@ -492,6 +492,9 @@ pub struct Settle2a {
     pub hold_water: Option<f64>,
     /// `_cargo_water_kg(...)` or the hold's water; 0.0 when not needed
     pub cargo_water_kg: f64,
+    /// `_hold_refining`'s third and fourth: the plant's work, and what else rides sealed
+    pub refine_work_kg: f64,
+    pub cold_kg: f64,
     pub model_volatile_containment: bool,
     pub containment_per_kg: f64,
     pub structure_frac: f64,
@@ -531,7 +534,7 @@ pub fn settle2a(x: &Settle2a) -> Next2 {
     let m_payload = x.m_payload;
     let mut containment_frac = 0.0;
     if x.model_volatile_containment && m_payload > 0.0 {
-        let Some(q) = py_div(x.cargo_water_kg, m_payload) else { return Next2::HandBack("zero_div") };
+        let Some(q) = py_div(x.cargo_water_kg + x.cold_kg, m_payload) else { return Next2::HandBack("zero_div") };
         containment_frac = x.containment_per_kg * py_min(1.0, q);
     }
     let structure_frac_eff = x.structure_frac + containment_frac;
@@ -574,6 +577,7 @@ pub fn settle2a(x: &Settle2a) -> Next2 {
     let isru_water_kg = if x.isru { isru_prop_kg * x.isru_water_per_kg_prop } else { 0.0 };
     Next2::Continue(vec![
         ("cargo_water_kg", x.cargo_water_kg), ("refine_wh", x.refine_wh),
+        ("refine_work_kg", x.refine_work_kg),
         ("containment_frac", containment_frac), ("structure_frac_eff", structure_frac_eff),
         ("m_dry_return", m_dry_return), ("m_containment_kg", m_containment_kg),
         ("carried_ep_kg", carried_ep_kg), ("m_tps", m_tps), ("k_ret_c", x.k_ret),
@@ -610,6 +614,7 @@ pub struct Settle2b {
     pub dig_wh: f64,
     pub benef_wh: f64,
     pub water_wh: f64,
+    pub refine_work_kg: f64,
     pub refinery_rate: f64,
     pub isru_plant_rate: f64,
     pub isru_process_wh_per_kg: f64,
@@ -682,7 +687,7 @@ pub fn settle2b(x: &Settle2b) -> Next2 {
     if x.refine_wh > 0.0 && mining_yr > 0.0 {
         refinery_power_watts = x.refine_wh / hours(mining_yr);
         processing_power_watts += refinery_power_watts;
-        refinery_kg = match crate::sizing::refinery_plant_kg_pub(x.m_payload, mining_yr, x.refinery_rate) {
+        refinery_kg = match crate::sizing::refinery_plant_kg_pub(x.refine_work_kg, mining_yr, x.refinery_rate) {
             Some(v) => v, None => return Next2::HandBack("refinery_plant") };
     }
     let (mut isru_process_power_watts, mut isru_plant_kg) = (0.0, 0.0);

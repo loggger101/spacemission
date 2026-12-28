@@ -15,7 +15,7 @@ from typing import Callable, Dict, List
 import pandas as pd
 
 from . import _runtime, ready
-from .cargo import _DETAILED_COL, _PHASES_COL, _parse_phases
+from .cargo import _DETAILED_COL, _MAKEUP_COL, _PHASES_COL, _parse_phases
 from .loading import _CATALOG_PROVENANCE
 from .settings import CalcConfig
 
@@ -125,12 +125,12 @@ def phase_price_check(catalogs: Dict[str, pd.DataFrame]) -> bool:
     producing a hybrid of the two models that nobody designed.
 
     True when there is nothing to check: no phase column (an older catalog,
-    or `model_mineral_phases` off).  v1.26.0: whichever of the two columns
+    or `model_mineral_phases` off).  v1.26.0: whichever of the columns
     `load_all_catalogs` kept.
     """
     asteroids = catalogs["asteroids"]
-    col = next((c for c in (_DETAILED_COL, _PHASES_COL) if c in asteroids.columns),
-               None)
+    col = next((c for c in (_MAKEUP_COL, _DETAILED_COL, _PHASES_COL)
+                if c in asteroids.columns), None)
     if col is None:
         return True
     names: set = set()
@@ -145,7 +145,12 @@ def phase_price_check(catalogs: Dict[str, pd.DataFrame]) -> bool:
         return True
     print(f"\nFAIL  {len(missing)} mineral phase(s) in the catalog's {col} have "
           f"no Stage 2 price: {missing}")
-    if col == _DETAILED_COL:
+    if col == _MAKEUP_COL:
+        print("     Stage 2 at mineral_value 1.26.0 or later prices them.  Either "
+              "re-run Stage 2 (it installs the pinned price release), or set "
+              "CALC_CONFIG.model_full_makeup = False to read "
+              "comp_phases_detailed.  Aborting.")
+    elif col == _DETAILED_COL:
         print("     Stage 2 at mineral_value 1.12.0 or later prices them.  Either "
               "re-run Stage 2 (it installs the pinned price release), or set "
               "CALC_CONFIG.model_detailed_phases = False to read comp_phases.  "

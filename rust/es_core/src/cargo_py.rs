@@ -233,22 +233,10 @@ fn hold_refining<'py>(
                                      feed_kg.clone(), beneficiate.clone(), recovery.clone()])?;
         slow(py, "_hold_refining", args, None)
     };
-    // (per_phase dict as pairs, raw Wh/kg), or None.
-    let reff: Option<(Vec<(String, f64)>, f64)> = if refinery.is_none() {
+    let reff = if refinery.is_none() {
         None
     } else {
-        let parsed = (|| -> Option<(Vec<(String, f64)>, f64)> {
-            let t = refinery.downcast_exact::<PyTuple>().ok()?;
-            if t.len() != 2 { return None; }
-            let d = t.get_item(0).ok()?;
-            let d = d.downcast_exact::<PyDict>().ok()?;
-            let mut m = Vec::with_capacity(d.len());
-            for (k, v) in d.iter() {
-                m.push((k.downcast_exact::<PyString>().ok()?.to_str().ok()?.to_owned(), exact_f(&v)?));
-            }
-            Some((m, exact_f(&t.get_item(1).ok()?)?))
-        })();
-        match parsed { Some(p) => Some(p), None => return fallback(py) }
+        match crate::sizing::read_refinery(&refinery) { Some(p) => Some(p), None => return fallback(py) }
     };
     let (Some(payload), Some(feed), Some(rec)) = (float_or_int(&payload_kg), float_or_int(&feed_kg), float_or_int(&recovery)) else {
         return fallback(py);
@@ -266,21 +254,22 @@ fn hold_refining<'py>(
     let ordered = cargo::by_price(&ph);
     let r = match &reff {
         None => cargo::hold_refining(None, &ordered, payload, feed, ben, rec),
-        Some((m, raw)) => {
+        Some((m, raw, rock)) => {
             let f = |name: &str| -> f64 { m.iter().find(|(k, _)| k == name).map(|(_, v)| *v).unwrap_or(0.0) };
-            cargo::hold_refining(Some((&f, *raw)), &ordered, payload, feed, ben, rec)
+            cargo::hold_refining(Some((&f, *raw, rock.as_ref())), &ordered, payload, feed, ben, rec)
         }
     };
     let Some(r) = r else { return fallback(py) };
-    if r.0.is_nan() || r.1.is_some_and(|w| w.is_nan()) {
+    if r.is_nan() {
         return fallback(py);
     }
     FAST.fetch_add(1, Relaxed);
-    let water: Bound<'py, PyAny> = match r.1 {
+    let water: Bound<'py, PyAny> = match r.water {
         None => py.None().into_bound(py),
         Some(w) => PyFloat::new(py, w).into_any(),
     };
-    Ok(PyTuple::new(py, [PyFloat::new(py, r.0).into_any(), water])?.into_any())
+    let f = |v: f64| PyFloat::new(py, v).into_any();
+    Ok(PyTuple::new(py, [f(r.wh), water, f(r.work_kg), f(r.cold_kg)])?.into_any())
 }
 
 #[pyfunction]

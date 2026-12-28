@@ -1211,7 +1211,7 @@ fn m3c2a_settle<'py>(
     let Some(containment_per_kg) = lf("containment_per_kg") else { return back("m3a") };
     let need = water_lib || (contain && containment_per_kg > 0.0);
     let native = sizing::native_from(&ex("cargo")?);
-    let Some((refine_wh, hold_water, cargo_water)) = sizing::hold_and_water(
+    let Some((hold, cargo_water)) = sizing::hold_and_water(
         native.as_ref(), &ex("hold_refining")?, &ex("cargo_water")?, has_refinery, has_phases,
         beneficiate, need, ice_frac, m_payload, feed_kg)? else { return back("knapsack") };
     let (k_ret, k_out) = ran.k_ret_out();
@@ -1220,8 +1220,8 @@ fn m3c2a_settle<'py>(
         lf("tps_frac"), lf("tank_frac"), lf("structure_frac"), lf("isru_feed_per_kg_prop"),
         lf("isru_water_per_kg_prop"), lb("separate_ep")) else { return back("m3a") };
     let x2 = evaluator::Settle2a {
-        m_payload, feed_kg, r_ret: df("r_ret"), k_ret, k_out, refine_wh, hold_water,
-        cargo_water_kg: cargo_water, model_volatile_containment: contain, containment_per_kg,
+        m_payload, feed_kg, r_ret: df("r_ret"), k_ret, k_out, refine_wh: hold.wh, hold_water: hold.water,
+        refine_work_kg: hold.work_kg, cold_kg: hold.cold_kg, cargo_water_kg: cargo_water, model_volatile_containment: contain, containment_per_kg,
         structure_frac, return_vehicle_dry_kg: rvd, ep_system_kg: ran.ep_system_kg,
         ep_ret_share: ran.ep_ret_share(), separate_ep, carry_ep_home, tps_frac, tank_frac,
         isru, isru_feed_per_kg_prop: fpp, isru_water_per_kg_prop: wpp,
@@ -1263,6 +1263,7 @@ fn m3c2a_settle<'py>(
             let x3 = evaluator::Settle2b {
                 m_payload, feed_kg, fairing_m3, r_ret: df("r_ret"), r_out: df("r_out"),
                 cargo_water_kg: v2("cargo_water_kg"), refine_wh: v2("refine_wh"),
+                refine_work_kg: v2("refine_work_kg"),
                 structure_frac_eff: v2("structure_frac_eff"), m_dry_return: v2("m_dry_return"),
                 carried_ep_kg: v2("carried_ep_kg"), m_tps: v2("m_tps"), k_ret: v2("k_ret_c"),
                 k_out: v2("k_out_c"), m_return_prop: v2("m_return_prop"),

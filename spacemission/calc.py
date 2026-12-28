@@ -203,6 +203,7 @@ from spacemission.cargo import (  # noqa: E402
     phase_market_key, phase_market_kg, asteroid_phase_table,
     saturation_price_multiplier, _delivery_window_yr, _capped_sale_value,
     optimal_payload_mix, asteroid_best_phase_usd_per_kg, RARE_METAL_ELEMENTS,
+    Rock, rock_apart, rock_refinery, makeup_record, _MAKEUP_COL,
     FRACTION_TO_MINERAL, _INSEPARABLE, _RESIDUAL_PHASE, _PHASE_MARKET_ALIAS,
 )
 
@@ -5697,7 +5698,7 @@ def _evaluate_combo_at_ratio(
         # comes out of the same knapsack the water does, so it is asked once
         # and both are read off it.  With the refinery off this is exactly
         # the call it always was.
-        trial_refine_wh, hold_water = _hold_refining(
+        trial_refine_wh, hold_water, trial_work_kg, trial_cold_kg = _hold_refining(
             refinery, phases, trial_payload, trial_feed, beneficiate,
             config.beneficiation_recovery)
         trial_cargo_water = (
@@ -5712,8 +5713,8 @@ def _evaluate_combo_at_ratio(
         # closed-form solver's algebra untouched.
         new_containment_frac = 0.0
         if config.model_volatile_containment and trial_payload > 0:
-            new_containment_frac = (containment_per_kg
-                                    * min(1.0, trial_cargo_water / trial_payload))
+            new_containment_frac = (containment_per_kg * min(
+                1.0, (trial_cargo_water + trial_cold_kg) / trial_payload))
 
         if trial_dur > 0 and config.model_water_liberation:
             # Baking water out of rock, on top of digging it.  Two sources and
@@ -5746,7 +5747,7 @@ def _evaluate_combo_at_ratio(
             processing_power_watts += (
                 trial_refine_wh / (trial_dur * 365.25 * 24.0)
             )
-            new_refinery_kg = refinery_plant_kg(trial_payload, trial_dur,
+            new_refinery_kg = refinery_plant_kg(trial_work_kg, trial_dur,
                                                 refinery_rate)
         if isru_process_wh_per_kg > 0 and trial_dur > 0:
             # v1.32.0: splitting the water and liquefying the gases, over the
@@ -5953,7 +5954,7 @@ def _evaluate_combo_at_ratio(
     cargo_water_kg = 0.0
     # v1.25.0: the refinery's energy for the hold actually flown, off the same
     # knapsack call as the water, as in the loop.
-    refine_wh, hold_water = _hold_refining(
+    refine_wh, hold_water, refine_work_kg, cold_kg = _hold_refining(
         refinery, phases, m_payload, feed_kg, beneficiate,
         config.beneficiation_recovery)
     if config.model_water_liberation or (config.model_volatile_containment
@@ -5965,7 +5966,8 @@ def _evaluate_combo_at_ratio(
                           ))
     containment_frac = 0.0
     if config.model_volatile_containment and m_payload > 0:
-        containment_frac = containment_per_kg * min(1.0, cargo_water_kg / m_payload)
+        containment_frac = containment_per_kg * min(
+            1.0, (cargo_water_kg + cold_kg) / m_payload)
     structure_frac_eff = structure_frac + containment_frac
     # v1.10.0: the return vehicle grows with what it carries; see
     # return_structure_frac_of_payload.  v1.14.0 adds the sealed shaded hold for
@@ -6061,7 +6063,7 @@ def _evaluate_combo_at_ratio(
     if refine_wh > 0 and mining_yr > 0:
         refinery_power_watts = refine_wh / (mining_yr * 365.25 * 24.0)
         processing_power_watts += refinery_power_watts
-        refinery_kg = refinery_plant_kg(m_payload, mining_yr, refinery_rate)
+        refinery_kg = refinery_plant_kg(refine_work_kg, mining_yr, refinery_rate)
     # v1.32.0: the ISRU plant and its draw, at the propellant actually made.
     isru_process_power_watts = 0.0
     isru_plant_kg = 0.0
@@ -9653,6 +9655,31 @@ class _Supply(NamedTuple):
     ctx:    Any
 
 
+class _Body(NamedTuple):
+    """What a mission finds at the asteroid: the row, and what its ore is worth."""
+    row:      Any
+    bulk:     float
+    phases:   Any
+    refinery: Any
+    best:     float               # the dearest phase, or the bulk without concentrating
+    apart:    float = 0.0         # how much of the rock is taken apart
+
+
+def _body_of(row, minerals, config, apart: float = 0.0, rock=None) -> _Body:
+    """`_Body` for one row; `rock` is what `rock_apart` says of a changed one."""
+    refinery = asteroid_refinery(row, minerals)
+    bulk = asteroid_bulk_value_usd_per_kg(row, minerals)
+    return _Body(row, bulk, asteroid_phase_table(row, minerals),
+                 refinery if rock is None else rock_refinery(refinery, rock),
+                 (asteroid_best_phase_usd_per_kg(row, minerals)
+                  if config.use_beneficiation else bulk), apart)
+
+
+# How much of the rock is tried taken apart, once the best mission that sells it
+# as rock is known.  Half, because the market for rock is worth filling first.
+_ROCK_SHARES = (1.0, 0.5)
+
+
 class _Flown(NamedTuple):
     """One mission the search kept, with all it was priced under."""
     key:    Tuple[float, float]
@@ -9660,6 +9687,55 @@ class _Flown(NamedTuple):
     won:    Any
     config: Any
     supply: _Supply
+    at:     Tuple[int, int, int] = (0, 0, 0)    # its supply, rig and burn time
+    body:   Any = None
+
+
+def _from_rock(mix: Dict[str, float], rock: "Rock") -> float:
+    """How much of a hold came out of rock taken apart, slag included, 0 to 1.
+
+    1.0 without a mix: a raw hold is the body's own proportions, so it has some.
+    """
+    total = sum(mix.values())
+    return sum(kg for name, kg in mix.items() if name in rock.fracs) / total if total else 1.0
+
+
+def _written(f: _Flown, markets, market_mode, key_only: bool):
+    """The row of one mission the search kept, or None where it does not close.
+
+    Under the key-only search the mission is evaluated in full with the arguments
+    `evaluate_combo`'s `solve` passed it, and held to its key.
+    """
+    best = f.best
+    if not key_only:
+        return best
+    (vehicle, propellant, dv_out, dv_ret, dv_aero, isru, dv_apsis,
+     power_mode, dv_capture, dv_tps) = f.won
+    # calc 1.49.16: a key from the native search carries `_link`, the
+    # arguments of the frame that priced it.  A repair solves the candidate
+    # again from the top and hands that answer up as it is, so evaluating
+    # the last frame alone gives the row the whole chain gives.  The one
+    # thing a frame above adds is `volume_fits = False`, the sixth entry.
+    cap, depth, damped, relax, resize, unfit, layout = best.get(
+        "_link", (None, 0, 0, None, True, False, None))
+    body, supply = f.body, f.supply
+    full = _evaluate_combo_at_ratio(
+        body.row, vehicle, propellant, body.bulk,
+        dv_out, dv_ret, supply.ops_df, f.config,
+        best_phase_value_per_kg=body.best,
+        phases=body.phases, target_ratio=best["_target_ratio"],
+        beneficiate=best["_beneficiate"], markets=markets,
+        market_mode=market_mode,
+        aero=dv_aero, isru=isru, rendezvous_apsis=dv_apsis,
+        power_mode=power_mode, ctx=supply.ctx, refinery=body.refinery,
+        dv_capture_m_s=dv_capture, tps_frac=dv_tps,
+        payload_cap_kg=cap, _repair_depth=depth, _damped_steps=damped,
+        _relax=relax, _resize_load=resize, _ep_layout=layout,
+    )
+    if unfit and full is not None:
+        full["volume_fits"] = False
+    _check_winner(best, full, body.row, f.won)
+    return full
 
 
 def _rungs(first: float, low: float, high: float, step: int,
@@ -9790,7 +9866,8 @@ def _supplies(ctx, ops_df, combos, modes, config) -> List[_Supply]:
     return out
 
 
-def _search_settings(search, config, supplies: List[_Supply]) -> List[_Flown]:
+def _search_settings(search, config, supplies: List[_Supply],
+                     start: Optional[_Flown] = None) -> List[_Flown]:
     """The best rig, burn time and power supply for one body: every mission that
     beat all before it, best first.
 
@@ -9810,6 +9887,9 @@ def _search_settings(search, config, supplies: List[_Supply]) -> List[_Flown]:
     time, one of them by 42%; this leaves one of 554, by 1.1%.  Not a walk uphill
     from the first rig: some bodies have two good sizes with a worse one between
     them.
+
+    With `start`, a mission already found for this body, only its own rig, time and
+    supply are flown, and the steps from there if that beats it.
     """
     global _LOOP_GRID, _NATIVE_RUN
     run = _settings_run(config)
@@ -9845,14 +9925,32 @@ def _search_settings(search, config, supplies: List[_Supply]) -> List[_Flown]:
         key, mission, won = search(cfg, supply, best_key)
         if mission is not None:
             best_key, best = key, (p, k, j)
-            found.insert(0, _Flown(key, mission, won, cfg, supply))
+            found.insert(0, _Flown(key, mission, won, cfg, supply, best))
 
     def every_rig(p, j):
         """The coarse sizes at one burn time, nearest the configured one first."""
         for k in near_first(k for k in rigs if k % coarse == 0):
             fly(p, k, j)
 
+    def step_from_best():
+        """One rung either way from the best, while one helps; then half as far."""
+        step = coarse
+        while step:
+            at_ = best                      # all four are of the round's own
+            p, k, j = at_
+            for a, b in ((0, -1), (0, 1), (-step, 0), (step, 0)):
+                fly(p, k + a, j + b)
+            if best == at_:
+                step //= 2
+
     try:
+        if start is not None:
+            best_key, best = start.key, start.at
+            with _tables_of(supplies[best[0]], run):
+                fly(*best)
+                if found:
+                    step_from_best()
+            return found
         for p, supply in enumerate(supplies):
             with _tables_of(supply, run):
                 if p == 0:
@@ -9862,14 +9960,7 @@ def _search_settings(search, config, supplies: List[_Supply]) -> List[_Flown]:
                     every_rig(p, 0)
                 if best is None or best[0] != p:
                     continue                        # the supply before stays better
-                step = coarse
-                while step:
-                    at_ = best                      # all four are of the round's own
-                    _p, k, j = at_
-                    for a, b in ((0, -1), (0, 1), (-step, 0), (step, 0)):
-                        fly(p, k + a, j + b)
-                    if best == at_:
-                        step //= 2
+                step_from_best()
     finally:
         _LOOP_GRID, _NATIVE_RUN = grid, native
     return found
@@ -10093,12 +10184,14 @@ def evaluate_asteroid(
 
     supplies = _supplies(ctx, ops_df, combos, power_modes, config)
 
-    def search(cfg, supply, start_key=(-np.inf, -np.inf)):
+    whole = _Body(asteroid_row, bulk_value, phases, refinery, best_phase_value)
+
+    def search(cfg, supply, start_key=(-np.inf, -np.inf), body=whole):
         """This body's combos under one config and supply, from the best key in hand."""
         return _search_combos(
-            asteroid_row, supply.combos, cfg, dv_resolved, supply.modes, supply.ctx,
-            isru_allowed, bulk_value, supply.ops_df, phases, markets, market_mode,
-            refinery, best_phase_value, start_key)
+            body.row, supply.combos, cfg, dv_resolved, supply.modes, supply.ctx,
+            isru_allowed, body.bulk, supply.ops_df, body.phases, markets, market_mode,
+            body.refinery, body.best, start_key)
 
     key_only = _KEY_ONLY_SEARCH
     # calc 1.52.0: the rig, the burn time and the supply are searched like
@@ -10112,6 +10205,17 @@ def evaluate_asteroid(
         found = [_Flown(key, best, won, config, supplies[0])] if best is not None else []
     if not found:
         return None
+    found = [f._replace(body=whole) for f in found]
+    # calc 1.52.0: the same with the rock taken apart, kept where it is better.
+    if config.refine_rock and refinery is not None:
+        rate = _ops_value(ops_df, "In-space processing plant throughput", default=100.0)
+        for share in _ROCK_SHARES:
+            apart = rock_apart(asteroid_row, minerals, share, rate)
+            if apart is None:
+                break
+            body = _body_of(apart[0], minerals, config, share, apart[1])
+            found[:0] = [f._replace(body=body) for f in _search_settings(
+                functools.partial(search, body=body), config, supplies, found[0])]
     if config.search_load:
         if not key_only:
             raise RuntimeError("search_load needs the key-only search")
@@ -10119,49 +10223,26 @@ def evaluate_asteroid(
         for f in found:
             with _tables_of(f.supply, run):
                 key, best = _search_load(
-                    _candidate_solver(asteroid_row, f.won, f.config, f.supply.ctx,
-                                      bulk_value, f.supply.ops_df, phases, markets,
-                                      market_mode, refinery, best_phase_value),
+                    _candidate_solver(f.body.row, f.won, f.config, f.supply.ctx,
+                                      f.body.bulk, f.supply.ops_df, f.body.phases,
+                                      markets, market_mode, f.body.refinery,
+                                      f.body.best),
                     f.best, f.config)
             polished.append(f._replace(key=key, best=best))
         found = polished
     # the first of equals, which is the order they were found in
-    _key, best, won, config, supply = max(found, key=lambda f: f.key)
-    ctx, ops_df = supply.ctx, supply.ops_df
-
-    load_limit, load_ratio = best.get("_load", (None, None))
-    if key_only:
-        # The winner, evaluated in full with the arguments `evaluate_combo`'s
-        # `solve` passed it, and held to its key.
-        (vehicle, propellant, dv_out, dv_ret, dv_aero, isru, dv_apsis,
-         power_mode, dv_capture, dv_tps) = won
-        #
-        # calc 1.49.16: a key from the native search carries `_link`, the
-        # arguments of the frame that priced it.  A repair solves the candidate
-        # again from the top and hands that answer up as it is, so evaluating
-        # the last frame alone gives the row the whole chain gives.  The one
-        # thing a frame above adds is `volume_fits = False`, the sixth entry.
-        cap, depth, damped, relax, resize, unfit, layout = best.get(
-            "_link", (None, 0, 0, None, True, False, None))
-        full = _evaluate_combo_at_ratio(
-            asteroid_row, vehicle, propellant, bulk_value,
-            dv_out, dv_ret, ops_df, config,
-            best_phase_value_per_kg=best_phase_value,
-            phases=phases, target_ratio=best["_target_ratio"],
-            beneficiate=best["_beneficiate"], markets=markets,
-            market_mode=market_mode,
-            aero=dv_aero, isru=isru, rendezvous_apsis=dv_apsis,
-            power_mode=power_mode, ctx=ctx, refinery=refinery,
-            dv_capture_m_s=dv_capture, tps_frac=dv_tps,
-            payload_cap_kg=cap, _repair_depth=depth, _damped_steps=damped,
-            _relax=relax, _resize_load=resize, _ep_layout=layout,
-        )
-        if unfit and full is not None:
-            full["volume_fits"] = False
-        _check_winner(best, full, asteroid_row, won)
-        if full is None:            # counted, not raised: the gate's plant only
-            return None
-        best = full
+    found.sort(key=lambda f: f.key, reverse=True)
+    best = _written(found[0], markets, market_mode, key_only)
+    # A mission that melts rock and loads next to nothing from it only happened on
+    # a better load of what the body has anyway: the next one is the answer.
+    while (best is not None and found[0].body.apart
+           and _from_rock(best["payload_mix"], found[0].body.refinery[2]) < 0.01):
+        found.pop(0)
+        best = _written(found[0], markets, market_mode, key_only)
+    if best is None:                # counted, not raised: the gate's plant only
+        return None
+    _key, search_best, _won, config, supply, _at, body = found[0]
+    load_limit, load_ratio = search_best.get("_load", (None, None))
     # A key never reaches a CSV.
     assert "vehicle" in best
 
@@ -10204,6 +10285,12 @@ def evaluate_asteroid(
         best["spin_lift_period_h"] = lift_period_h
     # calc 1.52.0: written only where the switch is on, the searches' because the
     # config says it otherwise.
+    if config.model_full_makeup:
+        best["full_makeup"] = (_MAKEUP_COL in asteroid_row
+                               and _row_phases(asteroid_row) is not None)
+        best[ready.CLASS] = asteroid_row.get(ready.CLASS)
+        if config.refine_rock:
+            best["rock_taken_apart"] = body.apart
     if config.land_on_rockets:
         landing = getattr(config, "_landing", None)
         best["landing_stage_kg"] = (0.0 if landing is None
@@ -10781,7 +10868,9 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
 
     writing.report_choices(df, config, _market_mode(config))
 
-    write_result_manifest(out_path, df, read, _ES_CORE)
+    write_result_manifest(out_path, df, read, _ES_CORE,
+                          makeup_record(catalogs["asteroids"], catalogs["minerals"],
+                                        ready.CLASS))
 
     n_viable = int(df["viable"].sum())
     elapsed  = (datetime.now() - t0).total_seconds()
