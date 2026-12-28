@@ -8888,6 +8888,27 @@ class _Combos(list):
     on_reactor: List[Any]
 
 
+def _unbeaten(vehicle_rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The rockets a ship of several launches is worth pricing on: those no other
+    one beats, with as much to LEO, as much room and no higher a price a kilogram.
+
+    A rocket that states no fairing volume counts as having none here.  One launch
+    of it is priced without the limit; parts of a ship need a known room to fit.
+
+    Only the grid is smaller for it: a ship that does not need the better rocket's
+    whole lift flies part-filled, which `_search_load` prices.
+    """
+    def rank(v):
+        room = v.get("fairing_volume_m3")
+        return (float(v.get("payload_leo_kg") or 0.0),
+                0.0 if room is None or pd.isna(room) else float(room),
+                -float(v["usd_per_kg_to_leo"]))
+    ranks = [rank(v) for v in vehicle_rows]
+    return [v for v, a in zip(vehicle_rows, ranks)
+            if a[1] > 0.0 and not any(b != a and all(x >= y for x, y in zip(b, a))
+                                      for b in ranks)]
+
+
 def candidate_combos(
     catalogs: Dict[str, pd.DataFrame],
     config:   CalcConfig,
@@ -8997,9 +9018,10 @@ def candidate_combos(
         # route.  See `_isru_propellant_consts`.
         propellant[_ISRU_CONSTS_KEY] = _isru_propellant_consts(propellant)
     vehicle_rows = [_row_to_dict(v) for _, v in vdf.iterrows()]
-    # calc 1.52.0: the same rocket, filling a ship with one launch, two, four...
-    vehicle_rows = [v if n == 1 else dict(v, launches=n)
-                    for n in launch_counts(config) for v in vehicle_rows]
+    # calc 1.52.0: the same rocket, filling a ship with two launches, four...
+    several = _unbeaten(vehicle_rows)
+    vehicle_rows += [dict(v, launches=n) for n in launch_counts(config) if n > 1
+                     for v in several]
     for vehicle in vehicle_rows:
         vehicle[_VEHICLE_CONSTS_KEY] = _vehicle_consts(vehicle)
     # calc 1.52.0: a nuclear-electric row flies a reactor and nothing else.  Until
