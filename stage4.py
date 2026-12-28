@@ -26,11 +26,14 @@ from spacemission import ready
 # dataclass by tests/test_stage4.py.
 PRESETS = {
     "quick": dict(eval_row_cap=400, use_beneficiation=False,
-                  optimise_programme_scale=False, search_rig_size=False),
+                  optimise_programme_scale=False, search_rig_size=False,
+                  search_burn_time=False, search_load=False),
     "standard": dict(eval_row_cap=20_000, use_beneficiation=False,
-                     optimise_programme_scale=False, search_rig_size=False),
+                     optimise_programme_scale=False, search_rig_size=False,
+                  search_burn_time=False, search_load=False),
     "full": dict(eval_row_cap=0, use_beneficiation=True,
-                 optimise_programme_scale=True, search_rig_size=True),
+                 optimise_programme_scale=True, search_rig_size=True,
+                 search_burn_time=True, search_load=True),
 }
 ASK_ABOVE = 50_000
 
@@ -69,6 +72,10 @@ SWITCHES = (
      "search fleet size and campaigns, or price one mission per body"),
     ("--rig-search", "--no-rig-search", "search_rig_size",
      "find each body's own mining rig, or fly the one size"),
+    ("--burn-search", "--no-burn-search", "search_burn_time",
+     "find how long each body's electric engine should burn, or use the one limit"),
+    ("--load-search", "--no-load-search", "search_load",
+     "try flying home less than the most a ship can carry, or always fill it"),
     ("--surplus-sales", "--no-surplus-sales", "sell_surplus_at_discount",
      "sell or abandon what is past a market ceiling"),
     ("--reliability", "--no-reliability", "model_reliability",

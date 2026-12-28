@@ -35,6 +35,9 @@ inst_es() { python -m pip install -q --force-reinstall --no-deps "$B/$1"/es_core
 SH="rust/es_core/shadow_rust.py"
 BEN="--destination $DEST --beneficiated --search"
 RAW="--destination $DEST --raw --search"
+# The searches of calc 1.52.0 over sizes, off elsewhere: they fly the same frames
+# again for each size, 17 times the work, and most steps price every one in Python.
+SIZES="--rig-search --burn-search --load-search"
 # the cislunar beneficiated winners a repair marks volume_fits = False (calc
 # 1.49.16), which a stride almost never meets; the planted link needs them
 UNFIT="2016 HQ19,2014 GF1,2013 UJ9,162695,280244,523667,2005 DD,279744,2021 UG3,25330,2025 NK497,2025 MU396,2025 MC403,2015 FQ561,2025 NG550,2016 GH370,2025 MD399,2012 DR32,7753,162913"
@@ -154,6 +157,7 @@ $PY rust/es_core/bound_ab.py "$OUT" 40 $BEN < /dev/null 2>&1 | grep -A1 "^BOUND_
 $PY rust/es_core/bound_ab.py "$OUT" 300 $RAW < /dev/null 2>&1 | grep -A1 "^BOUND_AB"; rec bound_shadow_raw 0 ${PIPESTATUS[0]}
 echo "== STEP the combo loop in Rust (calc 1.49.8): native and Python loops, every body"
 $PY rust/es_core/loop_ab.py "$OUT" 150 $BEN < /dev/null 2>&1 | grep -A1 "^LOOP_AB"; rec loop_shadow_benef 0 ${PIPESTATUS[0]}
+$PY rust/es_core/loop_ab.py "$OUT" 15 $BEN $SIZES < /dev/null 2>&1 | grep -A1 "^LOOP_AB"; rec loop_shadow_sizes 0 ${PIPESTATUS[0]}
 $PY rust/es_core/loop_ab.py "$OUT" 60 $BEN --rig-search < /dev/null 2>&1 | grep -A1 "^LOOP_AB"; rec loop_shadow_rigs 0 ${PIPESTATUS[0]}
 $PY rust/es_core/loop_ab.py "$OUT" 200 $RAW --rig-search < /dev/null 2>&1 | grep -A1 "^LOOP_AB"; rec loop_shadow_rigs_raw 0 ${PIPESTATUS[0]}
 $PY rust/es_core/loop_ab.py "$OUT" 400 $RAW < /dev/null 2>&1 | grep -A1 "^LOOP_AB"; rec loop_shadow_raw 0 ${PIPESTATUS[0]}
@@ -183,6 +187,8 @@ $PY rust/es_core/records_ab.py pipeline "$OUT" 2000 $RAW < /dev/null 2>&1 | grep
 
 echo "== STEP shadow benef/search 40"
 $PY $SH "$OUT" 40 $BEN < /dev/null 2>&1 | tail -14; rec shadow_benef 0 ${PIPESTATUS[0]}
+echo "== STEP shadow benef/search, every size of rig, burn and load 3"
+$PY $SH "$OUT" 3 $BEN $SIZES < /dev/null 2>&1 | tail -14; rec shadow_sizes 0 ${PIPESTATUS[0]}
 echo "== STEP shadow raw/search 60"
 $PY $SH "$OUT" 60 $RAW < /dev/null 2>&1 | tail -14; rec shadow_raw 0 ${PIPESTATUS[0]}
 echo "== STEP shadow rel+wacc+learning 12"

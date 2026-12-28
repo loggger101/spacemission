@@ -225,7 +225,8 @@ Check 8 flies every rocket now, on sale or not. Its planted floor was caught by 
 SLS was left out, whose launch alone is dear enough to come near what an empty ship costs.
 `checks/bound_destinations.py` holds at all eight destinations (at `earth_surface` no
 sale it sampled was capped, as in 0.5.0). Rust and Python agree, and skipping agrees with
-not skipping, on samples at all eight. Four of the Rust gate's steps were
+not skipping, on samples at all eight. `stage4.py` has `--burn-search` and `--load-search` beside `--rig-search`, and its quick
+presets leave all three off, as the gate's steps do but for two. Four of the Rust gate's steps were
 repaired, none for a fault in the engine: the pre-filter's planted fault did not reach
 the new stage's floor; no step searched rig sizes, so the planted starting key could not
 show, and two steps now do; and the two faults planted in the last repair are flown on the

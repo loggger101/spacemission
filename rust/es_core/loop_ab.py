@@ -22,7 +22,7 @@ it compared nothing.
 never meets needs its bodies named (`volume_fits` is marked by a repair on 18
 of 803,331 beneficiated cislunar winners, calc 1.49.16).  `--set` moves a
 config field stage4 has no flag for.  Rig sizes are searched under
-`--rig-search`, which stage4 leaves off by default.
+`--rig-search`, `--burn-search` and `--load-search`, which stage4 leaves off by default.
 """
 import math
 import os
@@ -64,7 +64,8 @@ if calc._ES_CORE.planted_defect() != EXPECT:
 for _name, _value in SET:
     if not isinstance(getattr(calc.CONFIG, _name), bool) or _value not in ("True", "False"):
         raise SystemExit("--set takes a switch and True or False: %s=%s" % (_name, _value))
-    if _name in ("use_beneficiation", "optimise_programme_scale", "search_rig_size"):
+    if _name in ("use_beneficiation", "optimise_programme_scale", "search_rig_size",
+                 "search_burn_time", "search_load"):
         raise SystemExit("--set: stage4's own flags write %s after this would" % _name)
     setattr(calc.CONFIG, _name, _value == "True")
 
