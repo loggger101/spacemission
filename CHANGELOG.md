@@ -168,6 +168,9 @@ leaders, and 200 spread over the catalog:
 - **The three limits are scenarios, and the result leans on them.** Of 191 ordinary
   asteroids at `cislunar`, 179 fly all eight launches. With no cost of capital a long
   programme costs nothing extra, so nearly every one takes the 30 years it is given.
+  The hold is still a quarter of one fairing whatever the launches, and it is now what limits
+  half of the leading missions to `cislunar` (149 of 300) and most of those to `geo` (233 of
+  300) and `leo` (199); none is over it.
   The best of 100 leaders with one of them moved, and none is as dear as having no depot:
 
 | | `cislunar` | `mars_orbit` | `lunar_surface` |
