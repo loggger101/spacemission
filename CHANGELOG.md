@@ -171,19 +171,7 @@ leaders, and 200 spread over the catalog:
   With a quarter of one fairing for a hold, whatever the launches, it was the hold that
   limited half of the leading missions to `cislunar` (149 of 300) and most of those to `geo`
   (233 of 300) and `leo` (199), which the next section is about.
-  The best of 100 leaders with one of them moved, and none is as dear as having no depot:
-
-| | `cislunar` | `mars_orbit` | `lunar_surface` |
-|---|---|---|---|
-| as released | 2.8322x | 2.8493x | 4.3803x |
-| at most 2 launches a ship | 2.8322x | 2.8971x | 4.7580x |
-| at most 4, or 16 | 2.8322x | 2.8493x | 4.3803x |
-| a refit at 25% of a new ship | 3.0612x | 3.0281x | the same |
-| a refit at 50% | 3.4297x | 3.3226x | the same |
-| a ship that lasts 15 years | 3.2705x | 3.6212x | the same |
-| 2 years between trips | 2.9188x | 2.9675x | the same |
-| programmes of 15 years | 3.3422x | 3.2726x | 4.4775x |
-| programmes of 10 years | 3.3458x | 3.3109x | 4.4775x |
+  What each does to the best case is at the end of the next section.
 
 ### A hold in pieces
 
@@ -219,6 +207,31 @@ With everything above on, 300 leaders and 300 spread over the catalog:
   cost a tenth more. The best cases would move by about 1% at most. In the middle a leader
   with a hold in pieces fills 95% to 100% of its rockets.
 - It takes about 1.6 times as long.
+
+The scenarios again, now with all of it on: 100 leaders with one thing moved at a time, the
+best case and the median leader's change.
+
+| | `cislunar` | | `mars_orbit` | |
+|---|---|---|---|---|
+| as released | 2.5688x | | 2.6492x | |
+| no depot: one launch, one trip | 4.1522x | +59% | 4.1135x | +58% |
+| a hold in one piece | 2.8322x | +8% | 2.8493x | +9% |
+| at most 2 launches a ship | 2.8322x | +13% | 2.8903x | +18% |
+| at most 4 | 2.6020x | +3% | 2.6647x | +6% |
+| at most 16 | the same | 0 | the same | 0 |
+| a piece takes 15%, 35% or 50% of a fairing | the same | 0 | the same | 0 |
+| **a hold of 25% of the cargo's mass, not 15%** | 3.0834x | +20% | 3.1371x | +22% |
+| a refit at 25% of a new ship | 2.7591x | +5% | 2.8209x | +4% |
+| a refit at 50% | 3.0764x | +14% | 3.0715x | +10% |
+| a ship that lasts 15 years | 3.0355x | +22% | 3.3659x | +15% |
+| 2 years between trips | 2.6694x | +4% | 2.7286x | 0 |
+| programmes of 15 years | 3.1101x | +15% | 3.0647x | +13% |
+| programmes of 10 years | 3.1101x | +16% | 3.1127x | +16% |
+
+`hold_fairing_share` was a guess that mattered, and does not any more: a ship short of room
+takes another piece. What a hold weighs (`return_structure_frac_of_payload`) is now the
+softest number under the leaders: joined holds a tenth of the cargo heavier would cost more
+than joining them gains.
 
 ### What the asteroid is made of
 

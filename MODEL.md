@@ -417,7 +417,9 @@ with `model_reliability` on each has to arrive.
 - Only in orbit, and only without air braking. A ship that lands, or brakes in the air,
   needs its hold whole behind one shield, so it keeps one piece.
 - `hold_fairing_share` (0.25) is the share of a fairing one piece may take. It is a
-  judgement with no source, and was a number typed in the code since calc 1.0.
+  judgement with no source, and was a number typed in the code since calc 1.0. It no longer
+  matters: at 0.15 to 0.50 the best cases to `cislunar` and `mars_orbit` are the same, because
+  a ship short of room takes another piece.
 - A hold of fabric that unfolds in space, as the Keck Institute's asteroid study has one
   (2012, p. 27 and p. 35), was tried on top at 300 and 1,000 m3 a launch and is not in the
   model: at 100 leading asteroids each to `cislunar` and `leo` the median did not move and
@@ -425,7 +427,9 @@ with `model_reliability` on each has to arrive.
 
 What it does not see: a joint weighs and costs nothing beyond the handover each launch
 pays, and the hold's own mass is the share of the cargo it always was
-(`return_structure_frac_of_payload`), whether it is one piece or eight. And a
+(`return_structure_frac_of_payload`), whether it is one piece or eight. That share matters:
+at 0.25 instead of 0.15 the best case to `cislunar` is 3.08x, dearer than the 2.83x of a
+light hold in one piece. And a
 launch is paid by the kilogram, so one that only brings up a piece of hold is cheaper than
 the rocket it takes: 44 of 2,984 missions fly any. With every rocket paid whole the best
 cases would move by about 1% at most, and one of the best ten to `cislunar` by a tenth.
