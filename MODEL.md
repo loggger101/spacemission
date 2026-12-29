@@ -402,6 +402,27 @@ and with `model_reliability` on each has to arrive. `launches_per_ship` is how m
 flew. Eight is a scenario: nobody has done it at this size, and NASA's plan for people on
 Mars puts 7 to 12 heavy launches together (SP-2009-566).
 
+**The hold comes up in pieces too** (`hold_in_pieces`). Filling the ship from several
+launches left one limit where it was: the hold was a quarter of one fairing, however many
+launches the ship took. So a ship that stays in orbit now has its hold in as many pieces
+as it has launches, one from each, joined there as the space station's modules were. The
+search tries 1, 2, 4 and 8 pieces and then loads as much as pays. `hold_pieces` is how
+many the cargo fills. A launch is counted for each of them, however light the ship is, and
+with `model_reliability` on each has to arrive.
+
+- Only in orbit, and only without air braking. A ship that lands, or brakes in the air,
+  needs its hold whole behind one shield, so it keeps one piece.
+- `hold_fairing_share` (0.25) is the share of a fairing one piece may take. It is a
+  judgement with no source, and was a number typed in the code since calc 1.0.
+- `hold_bag_m3` (0, off) is a hold of fabric that unfolds in space. The Keck Institute's
+  asteroid study has one 10 m long and 15 m across, and says one for 1,000 m3 of loose
+  rock is too big for any fairing unless it is folded (2012, p. 27 and p. 35). In 2025 a
+  bag 1 m across was opened on the space station. So it is a scenario.
+
+What it does not see: a joint weighs and costs nothing beyond the handover each launch
+pays, and the hold's own mass is the share of the cargo it always was
+(`return_structure_frac_of_payload`), whether it is one piece or eight.
+
 **The ship flies again** (`reuse_ships`). At a depot in orbit it hands over its cargo, is
 refitted and refuelled, and leaves for the next load. What it saves is the ship, the
 largest line of a leading mission; what it costs is the freight:

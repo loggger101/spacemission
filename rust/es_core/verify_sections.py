@@ -79,6 +79,7 @@ def handles(a):
     wh = propellant.get("isru_processing_wh_per_kg")
     combo = dict(
         leo_cap=vconsts[1], launches=calc._launches_of(vehicle),
+        **calc._hold_dict(vehicle, vconsts[0], config),
         dv_penalty=sc[0], thruster_eff_row=sc[1],
         thruster_kg_per_n_row=sc[2], tank_frac=sc[3], isp_s_val=sc[4], boiloff_pct=sc[5],
         isru_ratio=None if ratio is None else float(ratio),

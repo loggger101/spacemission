@@ -501,8 +501,10 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
     let (Some(isru), Some(beneficiate), Some(models_boiloff), Some(target_ratio)) =
         (lb(3, "isru"), lb(4, "beneficiate"), lb(1, "models_boiloff"), lf(25, "target_ratio")) else { return Ok(Err("m3a")) };
     let Some(flown_stage) = lb(2, "is_electric").map(|e| e && p.flown) else { return Ok(Err("m3a")) };
+    let (piece_m3, hold_most) = p.c.hold(x0.aero.unwrap_or(p.r.uses_tps));
+    let usable_return_m3 = piece_m3 * hold_most as f64;
     let x1 = evaluator::Settle1 {
-        density_gcm3: p.density_gcm3, fairing_m3: p.fairing_m3, throughput_cap_kg: a.throughput_cap_kg,
+        density_gcm3: p.density_gcm3, fairing_m3: p.fairing_m3, usable_return_m3, throughput_cap_kg: a.throughput_cap_kg,
         mineable_kg: a.mineable_kg, isru, beneficiate, target_ratio, models_boiloff, flown_stage, payload_cap: a.payload_cap,
         repair_depth: a.repair_depth, damped_steps: a.damped_steps, resize_load: a.resize_load,
         model_isru_feed_budget: p.feed_budget, reclose_volume_capped_hold: p.reclose,
@@ -651,6 +653,14 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
     let (Some(launches), Some(pieces)) = (cost::launches_for(v3("m_launch"), leo_cap, launches_most),
                                           cost::launches_for(bare, leo_cap, launches_most))
         else { return Ok(Err("launches")) };
+    // and a launch for every piece of the hold, light as it is
+    let Some(hold_pieces) = sf("return_volume_m3").and_then(|v| cost::launches_for(v, usable_return_m3, hold_most))
+        else { return Ok(Err("hold")) };
+    if hold_pieces <= p.c.hold_over {
+        return Ok(Ok(None));
+    }
+    let (launches, pieces) = if cfg!(feature = "planted_hold_defect") { (launches, pieces) }
+        else { (launches.max(hold_pieces), pieces.max(hold_pieces)) };
 
     // M3e: the cost prologue, the programme choice and the key
     let Some(rig) = sh.rig_trips else { return Ok(Err("rig_trips")) };
@@ -1520,7 +1530,23 @@ impl Parsed {
             Some(d) if d > 0.0 => d,
             _ => 2.0,
         };
-        let payload_ub = crate::py_min(crate::py_min(casc_payload, bd.mineable_kg), 0.25 * p.fairing_m3 * 1000.0 * density);
+        let (piece_m3, hold_most) = c.hold(x.aero == Some(true));
+        if c.hold_over > 0 {
+            // all it could load, at its lightest, in no more pieces than are refused
+            let mut lightest = density;
+            if p.cargo_vol {
+                for ph in p.phases5.iter() {
+                    if let Some((_, d)) = p.dens5.iter().find(|(n, _)| *n == ph.0) {
+                        lightest = crate::py_min(lightest, *d);
+                    }
+                }
+            }
+            let most_m3 = crate::py_min(casc_payload, bd.mineable_kg) / lightest / 1000.0 * (1.0 + p.bound_rel);
+            if most_m3 <= piece_m3 * c.hold_over as f64 {
+                return Some(NO_RESULT);
+            }
+        }
+        let payload_ub = crate::py_min(crate::py_min(casc_payload, bd.mineable_kg), piece_m3 * hold_most as f64 * 1000.0 * density);
         let bulk = p.bulk_value;
         let prices: Vec<f64> = p.phases5.iter().map(|ph| ph.2).collect();
         let mut gross_ub;
