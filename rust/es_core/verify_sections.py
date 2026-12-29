@@ -1055,7 +1055,9 @@ def m3d(argv):
     the cost prologue's first line must hold every local Rust computed there
     (the mix, the sale terms and the rig trips included); a refusal returns
     None before it; the cargo-volume refit starts the next child with the
-    requested arguments."""
+    requested arguments.  A mission whose hold a combo with fewer pieces already
+    has (`_hold_over`) returns None there too: the shape says which those are, by
+    the model's own rule, and no other settled frame may."""
     expect = "--expect-defect" in argv
     argv = [x for x in argv if x != "--expect-defect"]
     if es_core.planted_defect() != expect:
@@ -1074,7 +1076,7 @@ def m3d(argv):
     cont_line = next(s[2] for s in secs if s[0].startswith("Delivered"))
     plant_line = next(s[2] for s in secs if s[0].startswith("v1.17.2: the cost cascade"))
     rs_loop = calc._rust_sizing_loop(es_core)
-    n = dict(frames=0, skipped=0, settled=0, refuse=0, recurse=0, match=0, differ=0, names=0)
+    n = dict(frames=0, skipped=0, settled=0, refuse=0, recurse=0, smaller=0, match=0, differ=0, names=0)
     back, shown, stack = {}, [], []
     mon = sys.monitoring
     tool = mon.PROFILER_ID
@@ -1099,7 +1101,8 @@ def m3d(argv):
     def on_line(code, line):
         if line == cont_line:
             if stack:
-                stack[-1]["cont"] = True
+                loc = sys._getframe(1).f_locals
+                stack[-1].update(cont=True, hold=(loc["usable_return_m3"], loc["hold_most"]))
             return None
         if line == plant_line:
             if stack and stack[-1]["plant"] is None and stack[-1]["next"] is not None:
@@ -1131,7 +1134,11 @@ def m3d(argv):
         else:
             n["settled"] += 1
             got = fr["plant"]
-            if got is None:
+            pieces = calc._launches_for(dict(nx[1])["return_volume_m3"], *fr["hold"])
+            if pieces <= calc._hold_over(fr["a"]["vehicle"]):
+                n["smaller"] += 1
+                ok = got is None and ret is None and not fr["children"]
+            elif got is None:
                 ok = False
             else:
                 want = dict(nx[1])
@@ -1235,8 +1242,8 @@ def m3d(argv):
     print()
     print("M3D     %(frames)d frames reached the delivered value (%(skipped)d skipped: "
           "an earlier repair answered): %(settled)d reached the cost prologue (%(names)d "
-          "locals compared), %(refuse)d refused, %(recurse)d repaired; %(match)d as Python "
-          "did, %(differ)d not" % n)
+          "locals compared), %(smaller)d left to a smaller hold, %(refuse)d refused, "
+          "%(recurse)d repaired; %(match)d as Python did, %(differ)d not" % n)
     print("BACK    " + (", ".join("%s %d" % kv for kv in sorted(back.items())) or "none"))
     for s_ in shown:
         print("   ", "; ".join(s_))
