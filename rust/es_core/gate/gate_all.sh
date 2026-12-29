@@ -49,6 +49,10 @@ UNFIT="2016 HQ19,2014 GF1,2013 UJ9,162695,280244,523667,2005 DD,279744,2021 UG3,
 # a mission.  These eight, on three launchers, change with its two searches on
 # and with them off; about 3% of a cislunar sample does.
 OPTIONAL="109548,148964,209287,456267,877853,335690,38668,2025 PK3"
+# three whose best mission, once its sizes are searched, has more pieces of hold than
+# its weight has launches (calc 1.52.0); 9 of 300 cislunar leaders do, and no other
+# frame prices a launch by its piece
+LIGHT="2005 RK3,778852,225312"
 # With the stage sized on the fuel flown (calc 1.52.0) the last repair almost
 # never decides a mission: its planted aim moved 1 of 6,787 cislunar bodies and
 # the optional one none.  Both are tested on the stage before that.
@@ -169,6 +173,7 @@ $PY rust/es_core/loop_ab.py "$OUT" 200 $RAW --rig-search < /dev/null 2>&1 | grep
 $PY rust/es_core/loop_ab.py "$OUT" 400 $RAW < /dev/null 2>&1 | grep -A1 "^LOOP_AB"; rec loop_shadow_raw 0 ${PIPESTATUS[0]}
 $PY rust/es_core/loop_ab.py --bodies "$UNFIT" "$OUT" 1000 --destination cislunar --beneficiated --no-search < /dev/null 2>&1 | grep -A1 "^LOOP_AB"; rec loop_unfit 0 ${PIPESTATUS[0]}
 $PY rust/es_core/loop_ab.py --bodies "$UNFIT" "$OUT" 1000 --destination cislunar --beneficiated --search < /dev/null 2>&1 | grep -A1 "^LOOP_AB"; rec loop_unfit_search 0 ${PIPESTATUS[0]}
+$PY rust/es_core/loop_ab.py --bodies "$LIGHT" "$OUT" 1000 $BEN $SIZES < /dev/null 2>&1 | grep -A1 "^LOOP_AB"; rec loop_light 0 ${PIPESTATUS[0]}
 
 echo "== STEP a body's handle derived from the run's (calc 1.49.17): every field against one built from its dicts"
 $PY rust/es_core/body_ab.py "$OUT" 3000 $BEN < /dev/null 2>&1 | grep -A3 "^BODY_AB"; rec body_benef 0 ${PIPESTATUS[0]}
@@ -253,7 +258,7 @@ inst_es planted_sec_m3f
 $PY $VS --m3f "$OUT" 3 --expect-defect $BEN < /dev/null 2>&1 | grep -E "^M3F|^PLANT"; rec plant_m3f 0 ${PIPESTATUS[0]}
 echo "== STEP plant: planted_hold_defect (a piece of the hold comes up on no launch, calc 1.52.0)"
 inst_es planted_hold_defect
-$PY $VS --m3f "$OUT" 3 --expect-defect $BEN < /dev/null 2>&1 | grep -E "^M3F|^PLANT"; rec plant_hold 0 ${PIPESTATUS[0]}
+$PY rust/es_core/loop_ab.py --expect-defect --bodies "$LIGHT" "$OUT" 1000 $BEN $SIZES < /dev/null 2>&1 | grep -E "^LOOP_AB|^PLANT"; rec plant_hold 0 ${PIPESTATUS[0]}
 echo "== STEP plant: planted_search_defect (one bit of the ratio refinement's half step)"
 inst_es planted_search_defect
 $PY rust/es_core/frame_ab.py --m4 --expect-defect "$OUT" 12 $BEN < /dev/null 2>&1 | grep -E "^M4_AB|^PLANT"; rec plant_m4 0 ${PIPESTATUS[0]}
