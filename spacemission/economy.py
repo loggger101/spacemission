@@ -47,6 +47,10 @@ from . import calc
 Pool = Tuple[str, str]          # (where it is bought, the market's id)
 Offer = Tuple[str, str]         # (the hub, the asteroid's designation)
 EARTH = "earth"
+# How many offers are priced again at once.  Not the number of processes: a search now and
+# then finds a better mission in a smaller market, so how many are asked shows in what is
+# picked, and a run must come out the same on any computer.
+AT_ONCE = 8
 DEVELOPMENT = ("Spacecraft development (NRE)", "Autonomous mining control & AI (NRE)")
 
 
@@ -296,7 +300,7 @@ def fly(hubs: Dict[str, Hub], programmes: int, workers: int = 1,
         say("%d offers priced, %d of them can be flown" % (len(offers), len(heap)))
         while heap and len(picked) < programmes:
             if heap[0][2] != len(picked):   # priced before the last pick: price the top again
-                old = [heapq.heappop(heap) for _ in range(min(max(1, workers), len(heap)))]
+                old = [heapq.heappop(heap) for _ in range(min(AT_ONCE, len(heap)))]
                 stale = [entry[1] for entry in old if entry[2] != len(picked)]
                 for entry in old:
                     if entry[2] == len(picked):

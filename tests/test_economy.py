@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """calc 1.52.0: programmes to every destination at once, in one set of markets."""
+import concurrent.futures
 import dataclasses
 import math
 
@@ -241,6 +242,25 @@ def test_an_offer_nobody_could_fly_is_asked_again_once_the_hub_has_grown(worlds,
     out = economy.fly(grown(worlds(**offers), 0.2), 9).programmes
     assert [round(cost) for cost in out["total_cost_usd"]] == [4005, 105, 4005, 105]
     assert out["ratio"][1] < out["ratio"][0]
+
+
+def test_how_many_processes_there_are_changes_nothing(worlds, monkeypatch):
+    """Even where an offer does better in a smaller market, as a search now and then does."""
+    once = calc.evaluate_asteroid
+
+    def lucky(target, catalogs, config, combos):
+        """`late` is found a far cheaper mission once a market is not whole."""
+        row = once(target, catalogs, config, combos)
+        if row and target["designation"] == "late" and row["gross_value_usd"] < 1001.0:
+            row["total_cost_usd"] = 1.0
+        return row
+    monkeypatch.setattr(calc, "evaluate_asteroid", lucky)
+    monkeypatch.setattr(economy.concurrent.futures, "ProcessPoolExecutor",
+                        lambda _n, **how: concurrent.futures.ThreadPoolExecutor(1, **how))
+    offers = dict(a=4000.0, b=4100.0, c=4200.0, late=8400.0)   # to Mars just behind `a` to the Moon
+    runs = [economy.fly(worlds(**offers), 8, workers).programmes for workers in (1, 2, 5)]
+    for other in runs[1:]:
+        pd.testing.assert_frame_equal(runs[0], other)
 
 
 def test_growth_below_nothing_is_refused():
