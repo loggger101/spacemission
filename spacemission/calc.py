@@ -80,6 +80,7 @@ from . import _runtime
 # ─────────────────────────────────────────────────────────────────────────────
 import contextlib
 import copy
+import dataclasses
 import functools
 import math
 import multiprocessing as mp
@@ -97,7 +98,7 @@ import pandas as pd
 from . import ready, trajectory, writing
 from .checking import (_WARNINGS, _warn, destination_check, integrity_check,
                        market_config_check, phase_price_check)
-from .loading import load_all_catalogs
+from .loading import load_all_catalogs, load_prices
 from .settings import CalcConfig
 from .trajectory import (A_MARS_AU, asteroid_transfer_options_km_s,
                          earth_entry_speed_km_s)
@@ -857,6 +858,14 @@ DELIVERY_ARCHITECTURES: Dict[str, dict] = {
 # in v1.18.0 phasing its launch windows against Earth because the test that
 # picked Mars named `mars_surface` and nothing else.  A destination that forgets
 # to declare this now fails loudly on the way in, next to the table it forgot.
+# Every place in space that buys, and all of them at once as one economy (economy.py):
+# what `delivery_destination` may be.  Nothing is delivered to "solar_system" itself,
+# so it has no architecture; a run of it is a run to each hub.
+HUBS = tuple(name for name, arch in DELIVERY_ARCHITECTURES.items()
+             if not arch["returns_to_earth"])
+SOLAR_SYSTEM = ready.SOLAR_SYSTEM
+DESTINATIONS = (*DELIVERY_ARCHITECTURES, SOLAR_SYSTEM)
+
 assert all("window_phasing_au" in a for a in DELIVERY_ARCHITECTURES.values()), (
     "DELIVERY_ARCHITECTURES entries missing window_phasing_au: %s"
     % sorted(k for k, a in DELIVERY_ARCHITECTURES.items()
@@ -10353,15 +10362,13 @@ def _native_loop_applies() -> bool:
 # __main__.  Which module that is depends on how the pipeline was launched, and
 # one of the three launch paths is actively hostile; see _spawn_environment.
 
+# Where a run flies to: one place, or each hub of the solar system.
+# (its tables, its config, its vehicle x propellant combinations)
+Site = Tuple[Dict[str, pd.DataFrame], CalcConfig, List[Tuple[Dict[str, Any], Dict[str, Any]]]]
 _WORKER_CTX: Dict[str, Any] = {}
 
 
-def _worker_init(
-    minerals: pd.DataFrame,
-    ops:      pd.DataFrame,
-    combos:   List[Tuple[Dict[str, Any], Dict[str, Any]]],
-    config:   CalcConfig,
-) -> None:
+def _worker_init(sites: List[Site]) -> None:
     """Seed one worker with the read-only state every chunk needs.
 
     Sent once per worker rather than once per chunk.  Only two of the upstream
@@ -10370,9 +10377,39 @@ def _worker_init(
     catalog is never shipped whole; a worker only ever receives the block it is
     about to evaluate.
     """
-    _WORKER_CTX["catalogs"] = {"minerals": minerals, "ops": ops}
-    _WORKER_CTX["combos"]   = combos
-    _WORKER_CTX["config"]   = config
+    _WORKER_CTX["sites"] = sites
+
+
+RATIO_AT = "ratio_at_%s"        # a solar system run's column for each hub
+
+
+def _evaluate_rows(rows, sites: List[Site]):
+    """Each asteroid's best mission, or None; at the best hub where there are several.
+
+    A hub at a time, because what a run works out once is kept for one config.  A
+    solar system row is the row a run to that hub writes, and beside it what the
+    asteroid came to at every hub: cost over revenue, blank where it cannot be flown.
+    """
+    if len(sites) == 1:
+        (catalogs, config, combos), = sites
+        for row in rows:
+            yield evaluate_asteroid(row, catalogs, config, combos)
+        return
+    rows = list(rows)
+    on_profit = _selects_on_profit(sites[0][1].selection_objective)
+    found = [[evaluate_asteroid(row, *site) for row in rows] for site in sites]
+    for missions in zip(*found):
+        ratios = [math.nan if m is None else m["total_cost_usd"] / m["gross_value_usd"]
+                  if m["gross_value_usd"] > 0.0 else math.inf for m in missions]
+        flown = [(-m["profit_usd"] if on_profit else ratio, n)
+                 for n, (m, ratio) in enumerate(zip(missions, ratios)) if m is not None]
+        if not flown:
+            yield None
+            continue
+        best = dict(missions[min(flown)[1]])
+        best.update((RATIO_AT % site[1].delivery_destination, ratio)
+                    for site, ratio in zip(sites, ratios))
+        yield best
 
 
 # Rows are handed to the search a BLOCK at a time, not one at a time (v1.17.4).
@@ -10457,16 +10494,9 @@ def _evaluate_chunk(chunk: pd.DataFrame) -> List[dict]:
     and both paths hand `evaluate_asteroid` identical input because both go
     through `_iter_row_dicts`.
     """
-    catalogs = _WORKER_CTX["catalogs"]
-    combos   = _WORKER_CTX["combos"]
-    config   = _WORKER_CTX["config"]
-
     before = _rust_counters()
-    out: List[dict] = []
-    for row in _iter_row_dicts(chunk):
-        result = evaluate_asteroid(row, catalogs, config, combos)
-        if result is not None:
-            out.append(result)
+    out = [result for result in _evaluate_rows(_iter_row_dicts(chunk), _WORKER_CTX["sites"])
+           if result is not None]
     if before is None:
         return out
     # Rust mode: the chunk's counters travel back with its rows (a worker's
@@ -10592,9 +10622,7 @@ def _spawn_environment():
 
 def _evaluate_in_parallel(
     work_df:     pd.DataFrame,
-    catalogs:    Dict[str, pd.DataFrame],
-    config:      CalcConfig,
-    combos:      List[Tuple[Dict[str, Any], Dict[str, Any]]],
+    sites:       List[Site],
     n_workers:   int,
     on_progress,
     rust_totals: Optional[List[int]] = None,
@@ -10618,15 +10646,16 @@ def _evaluate_in_parallel(
     """
     chunks = _chunk_frame(work_df, n_workers)
     # A worker is sent no propellant table, so the landing stage is worked out here.
-    config = depot_config(landing_config(config, catalogs), catalogs)
+    sites = [({"minerals": catalogs["minerals"], "ops": catalogs["ops"]},
+              depot_config(landing_config(config, catalogs), catalogs), combos)
+             for catalogs, config, combos in sites]
 
     with _spawn_environment():
         try:
             pool = mp.get_context("spawn").Pool(
                 processes   = n_workers,
                 initializer = _worker_init,
-                initargs    = (catalogs["minerals"], catalogs["ops"],
-                               combos, config),
+                initargs    = (sites,),
             )
         except (OSError, ValueError, RuntimeError, ImportError) as exc:
             _warn("no_workers",
@@ -10682,16 +10711,25 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
     print("=" * 75)
 
     # ── Step 1, Load catalogs ───────────────────────────────────────────────
+    # One place, or every hub of the solar system, which differ in their prices only.
     _WARNINGS.clear()
-    catalogs = load_all_catalogs(config)
+    solar = str(config.delivery_destination).strip().lower() == SOLAR_SYSTEM
+    if solar:
+        from . import economy
+        economy.config_check(config)
+    places = ([dataclasses.replace(config, delivery_destination=hub) for hub in HUBS]
+              if solar else [config])
+    catalogs = load_all_catalogs(places[0])
+    tables = [catalogs] + [{**catalogs, "minerals": load_prices(place)} for place in places[1:]]
     read = ready.record(config)
 
     # ── Step 2, Integrity checks ────────────────────────────────────────────
-    integrity_check(catalogs, config)
-    destination_check(catalogs, config, delivery_architecture)
+    integrity_check(catalogs, places[0])
     market_config_check(config)
-    if not phase_price_check(catalogs):
-        return pd.DataFrame()
+    for theirs, place in zip(tables, places):
+        destination_check(theirs, place, delivery_architecture)
+        if not phase_price_check(theirs):
+            return pd.DataFrame()
 
     # ── Step 3, Iterate asteroids ───────────────────────────────────────────
     asteroids = catalogs["asteroids"]
@@ -10735,12 +10773,14 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
 
     # Candidate (vehicle × propellant) grid is config-driven, not asteroid-
     # driven, build it once and hand it to every evaluation.
-    combos = candidate_combos(catalogs, config)
-    if not combos:
+    sites = [(theirs, place, candidate_combos(theirs, place))
+             for theirs, place in zip(tables, places)]
+    if not all(combos for _theirs, _place, combos in sites):
         print("\nFAIL  No candidate vehicle x propellant combinations after "
               "filtering - check operational_vehicles_only / candidate_* in CalcConfig.")
         return pd.DataFrame()
-    print(f"       {len(combos):,} vehicle x propellant combinations per asteroid")
+    print(f"       {sum(len(site[2]) for site in sites):,} vehicle x propellant "
+          f"combinations per asteroid" + (f", {len(sites)} hubs" if solar else ""))
 
     # ── How much the pre-filter is actually removing (v1.14.1) ───────────────
     # Probed rather than tallied.  A running count would have to come back from
@@ -10759,12 +10799,13 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
             .round().astype(int)
         )
         seen = past_first = kept = 0
-        for prow in _iter_row_dicts(work_df.iloc[probe_idx]):
-            seen_row, first_row, kept_row = _prefilter_probe(
-                prow, combos, catalogs["ops"], config)
-            seen += seen_row
-            past_first += first_row
-            kept += kept_row
+        for theirs, place, combos in sites:
+            for prow in _iter_row_dicts(work_df.iloc[probe_idx]):
+                seen_row, first_row, kept_row = _prefilter_probe(
+                    prow, combos, theirs["ops"], place)
+                seen += seen_row
+                past_first += first_row
+                kept += kept_row
         if seen:
             print(f"        Pre-filter keeps {kept / seen * 100:.1f}% of "
                   f"candidates ({seen - kept:,} of {seen:,} pruned on a "
@@ -10815,13 +10856,13 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
     # are added at the end.
     rust_totals = [0] * len(_RUST_COUNTER_NAMES) if _ES_CORE is not None else None
     print(f"       Rust: {_RUST_STATUS}")
-    n_workers = _resolve_worker_count(config, n)
+    n_workers = _resolve_worker_count(config, n * len(sites))
     if n_workers > 1:
         print(f"       {n_workers} worker processes "
               f"({os.cpu_count()} logical CPUs, parallel_workers="
               f"{config.parallel_workers or 'auto'})")
         results = _evaluate_in_parallel(
-            work_df, catalogs, config, combos, n_workers, report, rust_totals,
+            work_df, sites, n_workers, report, rust_totals,
         )
         if results is None and rust_totals is not None:
             rust_totals = [0] * len(_RUST_COUNTER_NAMES)
@@ -10829,11 +10870,12 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
     if results is None:                       # serial path, or no pool started
         progress["done"] = progress["pct"] = 0
         results = []
-        for asteroid in _iter_row_dicts(work_df):
-            result = evaluate_asteroid(asteroid, catalogs, config, combos)
-            if result is not None:
-                results.append(result)
-            report(1)
+        block = _ROW_DICT_BLOCK if solar else n         # a hub at a time, a block at a time
+        for i in range(0, n, max(1, block)):
+            for result in _evaluate_rows(_iter_row_dicts(work_df.iloc[i:i + block]), sites):
+                if result is not None:
+                    results.append(result)
+                report(1)
 
     if rust_totals is not None:
         # everything this process answered itself (probe, serial search)
@@ -10867,10 +10909,11 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
     print(f"\n       Profitability catalog -> {out_path}  ({len(df):,} rows)")
 
     writing.report_choices(df, config, _market_mode(config))
+    flown = economy.of_run(df, sites, work_df, config) if solar else None
 
     write_result_manifest(out_path, df, read, _ES_CORE,
                           makeup_record(catalogs["asteroids"], catalogs["minerals"],
-                                        ready.CLASS))
+                                        ready.CLASS), flown)
 
     n_viable = int(df["viable"].sum())
     elapsed  = (datetime.now() - t0).total_seconds()

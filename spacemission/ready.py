@@ -193,19 +193,33 @@ def unusable(config, stages=()):
     return out
 
 
+# The destination that is all of them at once, and the name of a price table that
+# has more than one place's rows.  spacevalue calls it the same.
+SOLAR_SYSTEM = "solar_system"
+
+
+def _places(config):
+    """Every destination the price table has rows for, in its order."""
+    path = os.path.join(config.input_dir, config.mineral_catalog_file)
+    said = ((row.get("delivery_destination") or "").strip().lower() for row in _rows(path))
+    return list(dict.fromkeys(filter(None, said)))
+
+
 def priced_for(config):
     """The destination the price table is for, or None where it does not say
     (before mineral_value 1.3.0): the model warns of that one and goes on."""
-    path = os.path.join(config.input_dir, config.mineral_catalog_file)
-    row = next(_rows(path), None) or {}
-    return (row.get("delivery_destination") or "").strip().lower() or None
+    places = _places(config)
+    return SOLAR_SYSTEM if len(places) > 1 else places[0] if places else None
 
 
 def mismatch(config):
-    """The destination the prices are for, where a run would fly to another."""
-    stamped = priced_for(config)
+    """The destination the prices are for, where a run would fly to another.
+
+    The solar system's table is every hub's too, so a run to one of them can read it.
+    """
+    places, stamped = _places(config), priced_for(config)
     flown = str(config.delivery_destination).strip().lower()
-    return stamped if stamped and stamped != flown else None
+    return None if flown == stamped or flown in places else stamped
 
 
 def gaps(config):

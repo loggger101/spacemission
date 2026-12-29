@@ -1,6 +1,7 @@
 """The solar system as one economy: eight places that buy, and what is flown between them.
 
-    py -m spacemission.economy --help
+    py stage4.py --destination solar_system ...     # a run that ends in it
+    py -m spacemission.economy --help                # from results already there
 
 Every row of a results file is priced as the only programme there is.  Two rows that
 both sell water at the same depot each get the whole of that depot's market, and each
@@ -28,6 +29,7 @@ the list are priced again.
 """
 import argparse
 import concurrent.futures
+import hashlib
 import copy
 import dataclasses
 import heapq
@@ -77,6 +79,16 @@ def open_hub(config: Any, designations: List[str]) -> Hub:
     rows = rows[rows["designation"].astype(str).isin(set(map(str, designations)))]
     return Hub(config, catalogs, combos,
                {str(r["designation"]): r for r in rows.to_dict("records")})
+
+
+def config_check(config: Any) -> None:
+    """Refuse what the economy cannot answer, before hours are spent on its offers."""
+    if config.apply_wacc_compounding:
+        raise ValueError("development paid once has no interest charged on it: "
+                         "turn apply_wacc_compounding off")
+    if config.economy_programmes < 1 or config.economy_offers < 1:
+        raise ValueError("economy_programmes and economy_offers must be 1 or more, not %r and %r"
+                         % (config.economy_programmes, config.economy_offers))
 
 
 def developed(hub: Hub) -> Tuple[Hub, float]:
@@ -205,9 +217,8 @@ def fly(hubs: Dict[str, Hub], programmes: int, workers: int = 1,
     `economy_revenue_usd` and `economy_ratio`, everything flown so far with the
     development once.  An asteroid supplies a hub once.
     """
-    if any(hub.config.apply_wacc_compounding for hub in hubs.values()):
-        raise ValueError("development paid once has no interest charged on it: "
-                         "turn apply_wacc_compounding off")
+    for hub in hubs.values():
+        config_check(hub.config)
     paid = {place: developed(hub) for place, hub in hubs.items()}
     ready = {place: hub for place, (hub, _usd) in paid.items()}
     cost = max((usd for _hub, usd in paid.values()), default=0.0)
@@ -305,6 +316,57 @@ def ledger(hubs: Dict[str, Hub], taken: Dict[Pool, float]) -> pd.DataFrame:
     return pd.DataFrame(out)
 
 
+FILES = ("programmes", "hubs", "goods")
+
+
+def write(economy: Economy, folder: str) -> Dict[str, dict]:
+    """The economy's three tables as files; what each is, for a manifest."""
+    os.makedirs(folder, exist_ok=True)
+    out = {}
+    for name in FILES:
+        path, table = os.path.join(folder, "economy_%s.csv" % name), getattr(economy, name)
+        table.to_csv(path, index=False, lineterminator="\r\n")
+        with open(path, "rb") as fh:
+            out[name] = {"name": os.path.basename(path), "rows": len(table),
+                         "sha256": hashlib.sha256(fh.read()).hexdigest()}
+    return out
+
+
+def of_run(results: pd.DataFrame, sites: list, asteroids: pd.DataFrame,
+           config: Any) -> Optional[dict]:
+    """Fly the economy a solar system run found the offers for, and write it down.
+
+    `results` are the run's rows, with what each asteroid came to at every hub, and
+    `sites` what it flew them on.  Returns the manifest's word on it, or None where
+    nobody can fly.
+    """
+    hubs, names = {}, asteroids["designation"].astype(str)
+    for catalogs, place, combos in sites:
+        ratios = results[calc.RATIO_AT % place.delivery_destination]
+        ratios = ratios[ratios < math.inf].sort_values(kind="stable")
+        offered = set(results.loc[ratios.index[:config.economy_offers], "designation"].astype(str))
+        hubs[place.delivery_destination] = Hub(
+            place, {name: table for name, table in catalogs.items() if name != "asteroids"},
+            combos, {str(row["designation"]): row for row in calc._iter_row_dicts(
+                asteroids[names.isin(offered)])})
+    # a rung is priced in milliseconds without the programme search, and a pool costs seconds
+    workers = 1 if not config.optimise_programme_scale else (
+        config.parallel_workers or max(1, (os.cpu_count() or 2) - 1))
+    print("\n  THE SOLAR SYSTEM AS ONE ECONOMY: up to %d programmes to %d hubs"
+          % (config.economy_programmes, len(hubs)))
+    with calc._spawn_environment():
+        flown = fly(hubs, config.economy_programmes, workers, say=lambda text: print("    " + text))
+    if flown.programmes.empty:
+        print("    nobody can fly")
+        return None
+    best = flown.best()
+    row = flown.programmes.iloc[best - 1]
+    print("  OK  best with %d programmes: cost over revenue %.4f all together"
+          % (best, row["economy_ratio"]))
+    return {"hubs": list(hubs), "programmes": len(flown.programmes), "best_programmes": best,
+            "best_ratio": float(row["economy_ratio"]), "files": write(flown, config.output_dir)}
+
+
 def best_of(results: pd.DataFrame, count: int) -> List[str]:
     """The `count` asteroids of a results file with the lowest cost over revenue."""
     rows = results[results["gross_value_usd"] > 0.0]
@@ -324,9 +386,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                      help="Stage 4's results, one a destination, {} for its name: "
                           "where the offers come from")
     ask.add_argument("--hubs", nargs="+", metavar="NAME",
-                     default=sorted(set(calc.DELIVERY_ARCHITECTURES) - {"earth_surface"}))
-    ask.add_argument("--offers", type=int, default=30, help="asteroids offered to each hub")
-    ask.add_argument("--programmes", type=int, default=30, help="how many to fly")
+                     default=sorted(calc.HUBS))
+    ask.add_argument("--offers", type=int, default=calc.CONFIG.economy_offers,
+                     help="asteroids offered to each hub")
+    ask.add_argument("--programmes", type=int, default=calc.CONFIG.economy_programmes,
+                     help="how many to fly")
     ask.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     ask.add_argument("--output", required=True, help="the folder to write into")
     args = ask.parse_args(argv)
@@ -338,10 +402,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                                      mineral_catalog_file=os.path.abspath(args.prices.format(place)))
         hubs[place] = open_hub(config, best_of(results, args.offers))
     economy = fly(hubs, args.programmes, args.workers, say=print)
-    os.makedirs(args.output, exist_ok=True)
-    for name in ("programmes", "hubs", "goods"):
-        getattr(economy, name).to_csv(os.path.join(args.output, "economy_%s.csv" % name),
-                                      index=False, lineterminator="\r\n")
+    write(economy, args.output)
     flown = economy.best()
     print("\nBest with %d programmes: cost over revenue %.3f"
           % (flown, economy.programmes["economy_ratio"].min()))

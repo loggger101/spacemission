@@ -176,7 +176,7 @@ def write_csv(df: pd.DataFrame, out_path: str, es_core: Any) -> str:
 
 
 def write_result_manifest(csv_path: str, df: pd.DataFrame, read: dict, es_core: Any,
-                          makeup: Any = None) -> str:
+                          makeup: Any = None, economy: Any = None) -> str:
     """Write the identifiers a quoted Stage 4 result needs, beside its CSV.
 
     CITATIONS.md, "Citing a result": a result is reproducible from `pipeline_version`
@@ -187,7 +187,9 @@ def write_result_manifest(csv_path: str, df: pd.DataFrame, read: dict, es_core: 
     `warnings` is everything `_warn` has said since, so this is written last.
     `engine_*` is this package; `rust_engine` is the `es_core` that ran, with the
     fingerprint of its source, or null when the Python did.  `makeup` is
-    `cargo.makeup_record`'s, where the asteroids' full makeup was read.
+    `cargo.makeup_record`'s, where the asteroids' full makeup was read, and
+    `economy` is `economy.of_run`'s, where every hub was flown to: the only thing
+    that says the economy's files beside the CSV are this run's.
     """
     import hashlib  # noqa: PLC0415  (only here)
     h = hashlib.sha256()
@@ -211,6 +213,8 @@ def write_result_manifest(csv_path: str, df: pd.DataFrame, read: dict, es_core: 
     }
     if makeup:
         manifest["makeup"] = makeup
+    if economy:
+        manifest["economy"] = economy
     if "note" in src:
         manifest["git_note"] = src["note"]
     path = result_manifest_path(csv_path)

@@ -94,8 +94,9 @@ def build_parser():
     p.add_argument("--preset", choices=sorted(PRESETS), default="quick",
                    help="starting point for rows, ore and search (default: quick)")
     p.add_argument("--stages", default="4", help="accepted for run_pipeline.py's sake; 4 only")
-    p.add_argument("--destination", choices=sorted(calc.DELIVERY_ARCHITECTURES),
-                   help="where the material is sold; must be what the prices are for")
+    p.add_argument("--destination", choices=sorted(calc.DESTINATIONS),
+                   help="where the material is sold; must be what the prices are for "
+                        "(solar_system: every hub at once)")
     p.add_argument("--inputs", help="folder of tables to read (default: --output)")
     p.add_argument("--output", required=True, help="folder for the result")
     for flag, field, read, text in VALUES:

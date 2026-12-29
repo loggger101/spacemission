@@ -24,7 +24,7 @@ PATHS = ("input_dir", "output_dir", "transportation_subdir", "asteroid_catalog_f
 # The settings with a fixed set of values.  None: the values are not here to
 # list, and the comment says who has them.
 CHOICES = {
-    "delivery_destination": None,          # the keys of calc.DELIVERY_ARCHITECTURES
+    "delivery_destination": None,          # calc.DESTINATIONS
     "vehicle_access": ["any", "on_sale", "open"],
     "market_model": None,                  # calc.MARKET_MODELS
     "selection_objective": ["cost_revenue_ratio", "profit"],
@@ -95,6 +95,8 @@ BOUNDS = {
     "isru_processing_usd_per_kg":        (0.0, 100_000.0, 10.0),
     "rtg_max_power_w":                   (0.0, 1_000_000.0, 500.0),
     "nre_amortization_missions":         (1, 1_000, 1),
+    "economy_programmes":                (1, 200, 1),
+    "economy_offers":                    (1, 500, 5),
     "max_fleet_ships":                   (1, 500, 1),
     "programme_search_steps":            (2, 40, 1),
     "nre_recurring_overlap_fraction":    (0.0, 1.0, 0.05),

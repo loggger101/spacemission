@@ -1018,7 +1018,20 @@ class CalcConfig:
     #                     $60k/kg.  Aerocapture available.
     #
     # See DELIVERY_ARCHITECTURES for what each one actually changes.
+    #
+    #   "solar_system"  - every one of them but Earth's surface, in one run (calc
+    #                     1.52.0).  Each asteroid is tried at each hub and its row
+    #                     is its best, with what it came to at the others; then
+    #                     programmes are flown to all the hubs at once, in markets
+    #                     they share (`economy.py`).  Reads Stage 2's
+    #                     `solar_system` table, which has every hub's prices.
     delivery_destination:      str   = "earth_surface"
+    # How many programmes the solar system flies, one after another, each the best
+    # of what the ones before it left.  Read at `solar_system` only.  The best ratio
+    # comes after a few; the rest show what each hub does as its market fills.
+    economy_programmes:        int   = 40
+    # How many asteroids each hub is offered: its best.  Read at `solar_system` only.
+    economy_offers:            int   = 30
 
     # ─── WHAT THE PER-ASTEROID SEARCH OPTIMISES  (v1.10.0) ───────────────────
     # Every search in this module, concentration ratio, vehicle, propellant,
