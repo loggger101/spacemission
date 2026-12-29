@@ -98,6 +98,7 @@ BOUNDS = {
     "nre_amortization_missions":         (1, 1_000, 1),
     "economy_programmes":                (1, 200, 1),
     "economy_offers":                    (1, 500, 5),
+    "hub_growth_per_yr":                 (0.0, 0.5, 0.005),
     "max_fleet_ships":                   (1, 500, 1),
     "programme_search_steps":            (2, 40, 1),
     "nre_recurring_overlap_fraction":    (0.0, 1.0, 0.05),

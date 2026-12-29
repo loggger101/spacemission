@@ -13,6 +13,8 @@ two of them are flown.  Here they are flown together:
   spot, whichever is less (Stage 2's table).  Earth is one more, for what is flown home.
 - **A programme fills part of a hub's market for good.**  It takes the kilograms a year
   it sells, and the next one finds only what is left.  Nothing is given back.
+- **A hub that is supplied grows** (`hub_growth_per_yr`), and wants more of everything:
+  `hub_size` says how many times what it wanted at first.
 - **An asteroid may supply several hubs,** a programme for each, out of one body of rock.
 - **The ship and the mining software are developed once,** by whoever flies first.
 
@@ -23,9 +25,10 @@ another fleet or another asteroid.  After each it writes down what the whole eco
 cost and earned so far, so `best` is how many programmes to fly for the best ratio.
 
 All programmes run at the same time, which is the strict reading: a real schedule would
-let some follow others.  A market or a body of rock only ever shrinks, so what an offer
-was worth earlier is a bound on what it is worth now, and only the offers at the top of
-the list are priced again.
+let some follow others.  A body of rock only ever shrinks, and so does the market of a hub
+that did not grow, so what an offer was worth earlier is a bound on what it is worth now,
+and only the offers at the top of the list are priced again.  A hub that did grow has all
+of its offers priced again.
 """
 import argparse
 import concurrent.futures
@@ -35,7 +38,7 @@ import dataclasses
 import heapq
 import math
 import os
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
 
 import pandas as pd
 
@@ -89,6 +92,8 @@ def config_check(config: Any) -> None:
     if config.economy_programmes < 1 or config.economy_offers < 1:
         raise ValueError("economy_programmes and economy_offers must be 1 or more, not %r and %r"
                          % (config.economy_programmes, config.economy_offers))
+    if not 0.0 <= config.hub_growth_per_yr < math.inf:
+        raise ValueError("hub_growth_per_yr must be 0 or more, not %r" % config.hub_growth_per_yr)
 
 
 def developed(hub: Hub) -> Tuple[Hub, float]:
@@ -164,13 +169,58 @@ def sold_kg_per_yr(row: Dict[str, Any], minerals: pd.DataFrame, destination: str
     return out
 
 
-def _left(minerals: pd.DataFrame, pools: List[Pool], taken: Dict[Pool, float]) -> pd.DataFrame:
-    """A price table with what has been sold taken out of its ceilings."""
+def wants(minerals: pd.DataFrame, destination: str) -> Dict[Pool, float]:
+    """The kilograms a year a hub wants in each of its own markets before it has grown."""
+    out: Dict[Pool, float] = {}
+    for pool, kg in zip(market_pools(minerals, destination), minerals["annual_market_kg"]):
+        if pool[0] != EARTH and 0.0 < kg < math.inf:
+            out[pool] = max(out.get(pool, 0.0), float(kg))
+    return out
+
+
+def hub_size(minerals: pd.DataFrame, destination: str, taken: Dict[Pool, float],
+             config: Any) -> float:
+    """How many times what it wanted at first a hub wants, for what asteroids bring it.
+
+    `hub_growth_per_yr` is what it grows by a year if they bring everything, by mass, and
+    a share of it brings that share of the rate.  The size is the average of the years
+    programmes fly in, the first of them 1.  A larger hub is less well supplied by the same
+    cargo, so the share and the size are found together.
+    """
+    rate, years = config.hub_growth_per_yr, config.programme_launch_years
+    wanted = wants(minerals, destination)
+    brought = sum(taken.get(pool, 0.0) for pool in wanted)
+    if not (rate > 0.0 and years > 0.0 and brought > 0.0):
+        return 1.0
+
+    def average(share: float) -> float:
+        """Its size over the years at one share."""
+        return math.expm1(years * math.log1p(rate * share)) / (rate * share * years)
+
+    low, high, all_of_it = 0.0, 1.0, sum(wanted.values())
+    for _ in range(60):
+        share = 0.5 * (low + high)
+        low, high = (share, high) if share * average(share) * all_of_it < brought else (low, share)
+    return max(1.0, average(high))
+
+
+def _left(minerals: pd.DataFrame, pools: List[Pool], taken: Dict[Pool, float],
+          size: float = 1.0) -> pd.DataFrame:
+    """A price table of a hub grown to `size`, with what has been sold out of its ceilings."""
     out = minerals.copy()
+    wanted = [kg if pool[0] == EARTH else kg * size
+              for kg, pool in zip(minerals["annual_market_kg"], pools)]
     out["annual_market_kg"] = [
         kg if pool not in taken else max(0.0, float(kg) - taken[pool])
-        for kg, pool in zip(minerals["annual_market_kg"], pools)]
+        for kg, pool in zip(wanted, pools)]
     return out
+
+
+def _now(hub: Hub, place: str, taken: Dict[Pool, float]) -> pd.DataFrame:
+    """A hub's price table as the programmes so far leave it."""
+    minerals = hub.catalogs["minerals"]
+    return _left(minerals, market_pools(minerals, place), taken,
+                 hub_size(minerals, place, taken, hub.config))
 
 
 class _Now:
@@ -192,8 +242,7 @@ def _price(offer: Offer, at: int, taken: Dict[Pool, float], dug: Dict[str, float
         _Now.at, _Now.tables = at, {}
     hub = _Now.hubs[place]
     if place not in _Now.tables:
-        minerals = hub.catalogs["minerals"]
-        _Now.tables[place] = _left(minerals, market_pools(minerals, place), taken)
+        _Now.tables[place] = _now(hub, place, taken)
     target = hub.targets[name]
     if name in dug:
         target = {**target, "estimated_mass_kg": float(target["estimated_mass_kg"]) - dug[name]}
@@ -211,10 +260,10 @@ def fly(hubs: Dict[str, Hub], programmes: int, workers: int = 1,
     """The best `programmes` programmes over every hub, in the order picked.
 
     Each row of `Economy.programmes` is the model's own, with `picked`, `alone_ratio`
-    (what the offer was worth with every market empty) and `ratio` (after the ones
-    before it), both with development paid for by others; `programme_cost_usd` and
+    (what the offer was worth with every market empty and no hub grown) and `ratio` (after
+    the ones before it), both with development paid for by others; `programme_cost_usd` and
     `programme_revenue_usd` over all its missions, and `revenue_usd_per_yr` while it
-    flies; and `economy_cost_usd`, `economy_revenue_usd` and `economy_ratio`, everything
+    flies; `hub_size`, how large its hub is once it is supplied too; and `economy_cost_usd`, `economy_revenue_usd` and `economy_ratio`, everything
     flown so far with the development once.  An asteroid supplies a hub once.
     """
     for hub in hubs.values():
@@ -226,6 +275,7 @@ def fly(hubs: Dict[str, Hub], programmes: int, workers: int = 1,
     taken: Dict[Pool, float] = {}
     dug: Dict[str, float] = {}
     picked: List[dict] = []
+    flown: Set[Offer] = set()
     goods: List[dict] = []
     _enter(ready)
     pool = concurrent.futures.ProcessPoolExecutor(workers, initializer=_enter, initargs=(ready,)) \
@@ -257,12 +307,12 @@ def fly(hubs: Dict[str, Hub], programmes: int, workers: int = 1,
                 continue
             ratio, (place, name), _at, row = heapq.heappop(heap)
             hub, flights = ready[place], float(row["programme_missions"])
-            minerals = _left(hub.catalogs["minerals"],
-                             market_pools(hub.catalogs["minerals"], place), taken)
-            target = hub.targets[name]
+            minerals, target = _now(hub, place, taken), hub.targets[name]
+            before = hub_size(hub.catalogs["minerals"], place, taken, hub.config)
             sold = sold_kg_per_yr(row, minerals, place, target)
             for where, kg in sold.items():
                 taken[where] = taken.get(where, 0.0) + kg
+            size = hub_size(hub.catalogs["minerals"], place, taken, hub.config)
             dug[name] = dug.get(name, 0.0) + flights * (
                 float(row["feed_processed_kg"]) + float(row["isru_feed_kg"] or 0.0))
             cost += flights * row["total_cost_usd"]
@@ -275,11 +325,17 @@ def fly(hubs: Dict[str, Hub], programmes: int, workers: int = 1,
                 "picked": len(picked) + 1, "alone_ratio": alone[place, name], "ratio": ratio,
                 "programme_cost_usd": flights * row["total_cost_usd"],
                 "programme_revenue_usd": flights * row["gross_value_usd"],
-                "revenue_usd_per_yr": row["gross_value_usd"] / window,
+                "revenue_usd_per_yr": row["gross_value_usd"] / window, "hub_size": size,
                 "economy_cost_usd": cost, "economy_revenue_usd": revenue,
                 "economy_ratio": cost / revenue, **row})
             say("%3d  %-13s %-12s %7.3f alone, %7.3f now, %7.3f all together"
                 % (len(picked), place, name, alone[place, name], ratio, cost / revenue))
+            flown.add((place, name))
+            if size > before:       # no bound holds here any more, so all of it is asked again
+                heap = [entry for entry in heap if entry[1][0] != place] + [
+                    (0.0, (place, other), -1, None) for other in hub.targets
+                    if (place, other) not in flown]
+                heapq.heapify(heap)
     finally:
         if pool is not None:
             pool.shutdown(cancel_futures=True)
@@ -290,7 +346,8 @@ def fly(hubs: Dict[str, Hub], programmes: int, workers: int = 1,
 def ledger(hubs: Dict[str, Hub], taken: Dict[Pool, float]) -> pd.DataFrame:
     """What each hub buys a year, what it pays, and how much of it asteroids bring.
 
-    One row a market: `wanted_kg_per_yr` is how much of it is wanted, `useful` how much
+    One row a market: `wanted_kg_per_yr` is how much of it is wanted by a hub that has
+    grown to `hub_size` times what it was, `useful` how much
     of the freight from Earth a buyer there pays for it (0 to 1), `price_usd_per_kg` what
     the dearest good in it fetches, `from_asteroids` the share of it supplied, which is how
     abundant it has become, and `otherwise_from` who brings the rest.  Wanted times price
@@ -300,6 +357,7 @@ def ledger(hubs: Dict[str, Hub], taken: Dict[Pool, float]) -> pd.DataFrame:
     out = []
     for place, hub in hubs.items():
         table = hub.catalogs["minerals"]
+        size = hub_size(table, place, taken, hub.config)
         table = table.assign(pool=market_pools(table, place))
         for (where, market), rows in table.groupby("pool", sort=False):
             wanted = float(rows["annual_market_kg"].max())
@@ -311,7 +369,8 @@ def ledger(hubs: Dict[str, Hub], taken: Dict[Pool, float]) -> pd.DataFrame:
                 top["local_supply_usd_per_kg"]
                 <= top.get("price_before_processing_usd_per_kg", top["price_usd_per_kg"]) * 1.000001)
             supplied = taken.get((where, market), 0.0)
-            out.append(dict(hub=place, market=market, wanted_kg_per_yr=wanted,
+            wanted *= size
+            out.append(dict(hub=place, market=market, hub_size=size, wanted_kg_per_yr=wanted,
                             useful=top.get("in_space_utility"),
                             price_usd_per_kg=top["price_usd_per_kg"], dearest_good=top["name"],
                             supplied_kg_per_yr=supplied, from_asteroids=supplied / wanted,
@@ -394,6 +453,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                      help="asteroids offered to each hub")
     ask.add_argument("--programmes", type=int, default=calc.CONFIG.economy_programmes,
                      help="how many to fly")
+    ask.add_argument("--growth", type=float, default=calc.CONFIG.hub_growth_per_yr,
+                     help="how much a hub grows a year while it gets all it wants: 0.05 is 5%%")
     ask.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     ask.add_argument("--output", required=True, help="the folder to write into")
     args = ask.parse_args(argv)
@@ -402,7 +463,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         results = pd.read_csv(args.results.format(place), dtype={"designation": str},
                               usecols=["designation", "total_cost_usd", "gross_value_usd"])
         config = dataclasses.replace(calc.CONFIG, delivery_destination=place, input_dir=args.inputs,
-                                     mineral_catalog_file=os.path.abspath(args.prices.format(place)))
+                                     mineral_catalog_file=os.path.abspath(args.prices.format(place)),
+                                     hub_growth_per_yr=args.growth)
         hubs[place] = open_hub(config, best_of(results, args.offers))
     economy = fly(hubs, args.programmes, args.workers, say=print)
     write(economy, args.output)

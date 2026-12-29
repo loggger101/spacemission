@@ -10,7 +10,7 @@ from spacemission import calc, economy
 
 OPS = pd.DataFrame({"category": list(economy.DEVELOPMENT) + ["Other"], "value": [800.0, 200.0, 5.0]})
 SETTINGS = dataclasses.replace(calc.CONFIG, nre_recurring_overlap_fraction=0.25,
-                               contingency_fraction=0.2)
+                               contingency_fraction=0.2, hub_growth_per_yr=0.0)
 
 
 def prices(route="shipped to Earth", local=None):
@@ -165,6 +165,84 @@ def test_the_ledger_says_who_supplies_a_hub(worlds):
     assert (goods["hub"], goods["good"], goods["kg_per_yr"]) == ("mars_surface", "water", 1000.0)
     made = economy.Hub(SETTINGS, {"minerals": prices(local=70.0)}, [], {})
     assert economy.ledger({"lunar_surface": made}, {})["otherwise_from"].tolist() == ["its own base"]
+
+
+# ---------------------------------------------------------------- hubs that grow
+MARS = ("mars_surface", "in-space propellant")
+
+
+def growing(rate, years=30.0):
+    return dataclasses.replace(SETTINGS, hub_growth_per_yr=rate, programme_launch_years=years)
+
+
+def test_a_hub_that_gets_all_it_wants_grows_by_the_rate_every_year():
+    """And wants, over the years, the average of the first year's and the last's."""
+    for rate, years in ((0.05, 30), (0.09, 10)):
+        average = sum((1.0 + rate) ** year for year in range(years)) / years
+        full = {MARS: 1000.0 * average}
+        assert economy.hub_size(prices(), "mars_surface", full, growing(rate, years)
+                                ) == pytest.approx(average)
+
+
+def test_half_supplied_grows_at_half_the_rate():
+    average = sum(1.025 ** year for year in range(30)) / 30
+    half = {MARS: 0.5 * 1000.0 * average}
+    assert economy.hub_size(prices(), "mars_surface", half, growing(0.05)) == pytest.approx(average)
+
+
+def test_nobody_supplies_it_so_it_stays_as_it_is():
+    for taken in ({}, {("lunar_surface", "in-space propellant"): 900.0}, {("earth", "platinum"): 9.0}):
+        assert economy.hub_size(prices(), "mars_surface", taken, growing(0.05)) == 1.0
+    for config in (growing(0.0), growing(0.05, years=0.0)):
+        assert economy.hub_size(prices(), "mars_surface", {MARS: 1000.0}, config) == 1.0
+
+
+def test_what_is_flown_home_neither_grows_a_hub_nor_grows_with_it():
+    pools = economy.market_pools(prices(), "mars_surface")
+    left = economy._left(prices(), pools, {MARS: 1000.0, ("earth", "platinum"): 10.0}, 1.5)
+    assert list(left["annual_market_kg"]) == [500.0, 40.0]
+
+
+def grown(hubs, rate=0.05):
+    return {place: hub._replace(config=dataclasses.replace(hub.config, hub_growth_per_yr=rate))
+            for place, hub in hubs.items()}
+
+
+def test_a_hub_that_was_supplied_wants_more(worlds):
+    """Both were full after two; now the third finds what Mars has grown by."""
+    flat = economy.fly(worlds(x=4000.0, y=4400.0), 3)
+    out = economy.fly(grown(worlds(x=4000.0, y=4400.0)), 3)
+    assert list(out.programmes["where"]) == ["mars_surface", "mars_surface", "lunar_surface"]
+    assert list(out.programmes["ratio"])[:1] == list(flat.programmes["ratio"])[:1]
+    assert flat.programmes["ratio"][2] > out.programmes["ratio"][2]
+    assert list(flat.programmes["hub_size"]) == [1.0, 1.0, 1.0]
+    assert 1.0 < out.programmes["hub_size"][0] < out.programmes["hub_size"][1]
+    book, before = out.hubs.set_index("hub"), flat.hubs.set_index("hub")
+    size = out.programmes["hub_size"][1]
+    assert book.loc["mars_surface", "hub_size"] == size
+    assert book.loc["mars_surface", "wanted_kg_per_yr"] == pytest.approx(1000.0 * size)
+    assert before.loc["mars_surface", ["hub_size", "wanted_kg_per_yr"]].tolist() == [1.0, 1000.0]
+    assert (book["supplied_kg_per_yr"] <= book["wanted_kg_per_yr"] * (1 + 1e-12)).all()
+
+
+def test_an_offer_nobody_could_fly_is_asked_again_once_the_hub_has_grown(worlds, monkeypatch):
+    """A market can only shrink, until it grows: then what was dropped may do."""
+    once = calc.evaluate_asteroid
+
+    def picky(target, catalogs, config, combos):
+        """`big` will not fly to a full market."""
+        left = catalogs["minerals"]["annual_market_kg"].iloc[0]
+        if target["designation"] == "big" and left < 300.0:
+            return None
+        return once(target, catalogs, config, combos)
+    monkeypatch.setattr(calc, "evaluate_asteroid", picky)
+    assert len(economy.fly(worlds(small=4000.0, big=4100.0), 9).programmes) == 2
+    assert len(economy.fly(grown(worlds(small=4000.0, big=4100.0)), 9).programmes) == 4
+
+
+def test_growth_below_nothing_is_refused():
+    with pytest.raises(ValueError, match="hub_growth_per_yr"):
+        economy.config_check(growing(-0.01))
 
 
 def test_interest_is_refused(worlds):

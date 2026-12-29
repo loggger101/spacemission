@@ -1034,6 +1034,18 @@ class CalcConfig:
     economy_programmes:        int   = 40
     # How many asteroids each hub is offered: its best.  Read at `solar_system` only.
     economy_offers:            int   = 30
+    # How much a hub grows a year while asteroids bring it all it wants: 0.05 is 5%.
+    # One that gets half of it grows at half the rate, one that gets nothing stays as
+    # it is, and a hub twice the size wants twice of everything.  It is averaged over
+    # `programme_launch_years`, because all programmes fly in the same years, and what
+    # one programme makes a hub grow by is there for the next one.  0 is a hub that
+    # never grows.  An assumption, not a measurement: a hub pays the same whoever
+    # brings a good, so no price makes it grow.  It lies between the US space economy
+    # of 2012 to 2023, 1.3% a year after inflation (BEA, Survey of Current Business,
+    # March 2025, table 1), and a forecast from $630 billion in 2023 to $1.8 trillion
+    # in 2035, about 9% (World Economic Forum and McKinsey, 2024).  Read at
+    # `solar_system` only.
+    hub_growth_per_yr:         float = 0.05
 
     # ─── WHAT THE PER-ASTEROID SEARCH OPTIMISES  (v1.10.0) ───────────────────
     # Every search in this module, concentration ratio, vehicle, propellant,
