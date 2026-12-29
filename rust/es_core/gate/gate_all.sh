@@ -39,7 +39,9 @@ RAW="--destination $DEST --raw --search"
 # again for each size, 17 times the work, and most steps price every one in Python.
 SIZES="--rig-search --burn-search --load-search"
 # the cislunar beneficiated winners a repair marks volume_fits = False (calc
-# 1.49.16), which a stride almost never meets; the planted link needs them
+# 1.49.16), which a stride almost never meets; the planted link needs them.  With
+# ships of several launches (calc 1.52.0) none does without the programme search
+# and 15 of the 20 do with it
 UNFIT="2016 HQ19,2014 GF1,2013 UJ9,162695,280244,523667,2005 DD,279744,2021 UG3,25330,2025 NK497,2025 MU396,2025 MC403,2015 FQ561,2025 NG550,2016 GH370,2025 MD399,2012 DR32,7753,162913"
 # cislunar bodies whose flown mission a repair it can do without would change,
 # were that repair given the last one too (calc 1.50.0, `_may_finish`).  They
@@ -276,7 +278,7 @@ inst_es planted_prep_defect
 $PY rust/es_core/loop_ab.py --expect-defect "$OUT" 40 $BEN < /dev/null 2>&1 | grep -E "^LOOP_AB|^PLANT"; rec plant_prep 0 ${PIPESTATUS[0]}
 echo "== STEP plant: planted_link_defect (the winner's last frame evaluated without its volume_fits mark)"
 inst_es planted_link_defect
-$PY rust/es_core/loop_ab.py --expect-defect --bodies "$UNFIT" "$OUT" 1000 --destination cislunar --beneficiated --no-search < /dev/null 2>&1 | grep -E "^LOOP_AB|^PLANT"; rec plant_link 0 ${PIPESTATUS[0]}
+$PY rust/es_core/loop_ab.py --expect-defect --bodies "$UNFIT" "$OUT" 1000 --destination cislunar --beneficiated --search < /dev/null 2>&1 | grep -E "^LOOP_AB|^PLANT"; rec plant_link 0 ${PIPESTATUS[0]}
 echo "== STEP plant: planted_layout_defect (the native split never tries a unit per leg, calc 1.50.0)"
 inst_es planted_layout_defect
 $PY $VS --m3f "$OUT" 6 --expect-defect $BEN < /dev/null 2>&1 | grep -E "^M3F|^PLANT"; rec plant_layout 0 ${PIPESTATUS[0]}
