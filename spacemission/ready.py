@@ -26,7 +26,7 @@ READS = {
         eccentricity semi_major_axis_au inclination_deg estimated_mass_kg
         density_gcm3 comp_group comp_minerals comp_metal_fraction
         comp_silicate_fraction comp_carbon_fraction comp_ice_fraction comp_phases
-        comp_phases_detailed comp_makeup comp_pgm_enrichment catalog_date
+        comp_phases_detailed comp_pgm_enrichment comp_makeup catalog_date
         pipeline_version
         """.split(),
     "mineral_catalog_file": """
