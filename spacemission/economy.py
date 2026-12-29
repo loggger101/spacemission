@@ -266,9 +266,10 @@ def fly(hubs: Dict[str, Hub], programmes: int, workers: int = 1,
     Each row of `Economy.programmes` is the model's own, with `picked`, `alone_ratio`
     (what the offer was worth with every market empty and no hub grown) and `ratio` (after
     the ones before it), both with development paid for by others; `programme_cost_usd` and
-    `programme_revenue_usd` over all its missions, and `revenue_usd_per_yr` while it
-    flies; `hub_size`, how large its hub is once it is supplied too; and `economy_cost_usd`, `economy_revenue_usd` and `economy_ratio`, everything
-    flown so far with the development once.  An asteroid supplies a hub once.
+    `programme_revenue_usd` over all its missions, and `revenue_usd_per_yr` while it flies;
+    `hub_size`, how large its hub is once it is supplied too; and `economy_cost_usd`,
+    `economy_revenue_usd` and `economy_ratio`, everything flown so far with the development
+    once.  An asteroid supplies a hub once.  It comes out the same for any `workers`.
     """
     for hub in hubs.values():
         config_check(hub.config)
