@@ -55,6 +55,8 @@ BOUNDS = {
     "rig_size_narrowing_rounds":         (0, 5, 1),
     "load_search_rounds":                (0, 8, 1),
     "max_launches_per_ship":             (1, 32, 1),
+    "hold_fairing_share":                (0.0, 1.0, 0.01),
+    "hold_bag_m3":                       (0.0, 2_000.0, 10.0),
     "ship_life_yr":                      (0.0, 100.0, 1.0),
     "ship_refit_fraction":               (0.0, 1.0, 0.01),
     "ship_turnaround_yr":                (0.0, 10.0, 0.1),
@@ -197,7 +199,8 @@ GROUPS = [
     (
         "Fuel depots, and ships that fly again",
         "Since calc v1.52.0. A ship can be put together and filled in low orbit "
-        "by several launches, so it leaves heavier than one rocket can lift. "
+        "by several launches, so it leaves heavier than one rocket can lift, "
+        "with a hold in as many pieces. "
         "Where the cargo is sold in orbit, the ship is refitted and refuelled "
         "there and flies again, and its fuel pays what any goods from Earth pay "
         "to get there. And a programme goes on when its first rig wears out: the "
@@ -205,10 +208,14 @@ GROUPS = [
         "interest charged on money tied up for decades, longer always looks "
         "better, so `programme_launch_years` is a limit and not an optimum. The "
         "ship's life, the cost of a refit and its length are scenarios. For the "
-        "model before all this set the first and the last to 1 and 0, and turn "
+        "model before all this set `max_launches_per_ship` and "
+        "`programme_launch_years` to 1 and 0, and turn "
         "`reuse_ships` off.",
         [
             "max_launches_per_ship",
+            "hold_in_pieces",
+            "hold_fairing_share",
+            "hold_bag_m3",
             "reuse_ships",
             "ship_life_yr",
             "ship_refit_fraction",

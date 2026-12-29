@@ -59,6 +59,13 @@ pub struct Combo {
     pub leo_cap: f64,
     /// how many launches lift `leo_cap` together (calc 1.52.0)
     pub launches: i64,
+    /// m3 of cargo a piece of the hold takes, and how many pieces there may be
+    pub hold_piece_m3: f64,
+    pub hold_most: i64,
+    /// the same behind a heat shield, which is one piece
+    pub hold_entry_m3: f64,
+    /// a mission with no more pieces than this is another row's (`_hold_over`)
+    pub hold_over: i64,
     pub dv_penalty: f64,
     pub thruster_eff_row: Option<f64>,
     pub thruster_kg_per_n_row: Option<f64>,
@@ -71,6 +78,13 @@ pub struct Combo {
     pub isru_water_per_kg_prop: f64,
     /// `float(propellant["isru_processing_wh_per_kg"])` when the row states one
     pub isru_processing_wh: Option<f64>,
+}
+
+impl Combo {
+    /// `_hold`: (m3 a piece, how many pieces) for a return that is `aero` or not
+    pub fn hold(&self, aero: bool) -> (f64, i64) {
+        if aero { (self.hold_entry_m3, 1) } else { (self.hold_piece_m3, self.hold_most) }
+    }
 }
 
 /// The candidate: the evaluator's own arguments.
@@ -344,6 +358,8 @@ pub struct Settle1 {
     pub density_gcm3: Option<f64>,
     /// `vconsts[0]`
     pub fairing_m3: f64,
+    /// `_hold`'s piece times its pieces
+    pub usable_return_m3: f64,
     pub throughput_cap_kg: f64,
     pub mineable_kg: f64,
     pub isru: bool,
@@ -395,7 +411,7 @@ pub fn settle1(x: &Settle1) -> Next1 {
     };
     let bulk_density_kg_per_L = d;
     let fairing_m3 = x.fairing_m3;
-    let usable_return_m3 = 0.25 * fairing_m3;
+    let usable_return_m3 = x.usable_return_m3;
     let volume_capacity_kg = usable_return_m3 * 1000.0 * bulk_density_kg_per_L;
     let ore_throughput_kg = py_max(0.0, x.throughput_cap_kg - x.isru_feed_kg);
     let ore_mineable_kg = py_max(0.0, x.mineable_kg - x.isru_feed_kg);

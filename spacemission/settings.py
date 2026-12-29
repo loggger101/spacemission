@@ -1330,6 +1330,20 @@ class CalcConfig:
     # (SP-2009-566).  Only rockets no other one beats are used for this, one that
     # lifts as much, has the room and costs no more a kilogram.
     max_launches_per_ship:     int   = 8
+    # A ship filled by several launches has a hold in as many pieces, one from each,
+    # joined in orbit as the space station's modules were.  Off, the hold comes up in
+    # one piece whatever the ship weighs.  Only a ship that stays in orbit: one that
+    # lands, or brakes in the air, needs its hold whole behind one shield.
+    hold_in_pieces:            bool  = True
+    # How much of a rocket's fairing a piece of the hold may take, beside the ship.
+    # A JUDGEMENT with no source, the model's since calc 1.0.
+    hold_fairing_share:        float = 0.25
+    # A hold of fabric that unfolds in space, m3 from each launch, where that is more
+    # than its piece of the fairing.  0 is none.  The Keck Institute's study of 2012
+    # (p. 35) has one for 1,000 m3 of loose rock, over 10 m across and too big for any
+    # fairing unless it is folded.  A 1 m bag has been opened on the space station and
+    # a 10 m one is being built (TransAstra), so this is a SCENARIO, and off.
+    hold_bag_m3:               float = 0.0
     # A depot where the cargo is delivered.  The ship is refitted and refuelled
     # there and flies again, instead of a new one being built for every trip.  Its
     # fuel, tanks, engine and arrays are bought new and pay what goods from Earth pay

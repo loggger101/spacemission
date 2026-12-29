@@ -1752,8 +1752,8 @@ def _vehicle_consts(vehicle: Row) -> Tuple[float, float, bool]:
                if fairing_m3 is not None and not pd.isna(fairing_m3)
                else DEFAULT_FAIRING_VOLUME_M3)
     leo_cap = float(vehicle.get("payload_leo_kg", 0) or 0)
-    # calc 1.52.0: what a ship filled by several launches may weigh.  The hold still
-    # comes up in one piece, so the fairing stays one rocket's.
+    # calc 1.52.0: what a ship filled by several launches may weigh.  The fairing stays
+    # one rocket's, and `_hold` says how many of them the hold comes up in.
     leo_cap *= _launches_of(vehicle)
     return fairing, leo_cap, (math.isfinite(leo_cap) and leo_cap > 0)
 
@@ -1761,6 +1761,33 @@ def _vehicle_consts(vehicle: Row) -> Tuple[float, float, bool]:
 def _launches_of(vehicle: Row) -> int:
     """How many launches this row fills a ship with, 1 for a Stage 3 row."""
     return int(vehicle.get("launches") or 1)
+
+
+def _hold(vehicle: Row, fairing_m3: float, config: CalcConfig, aero: bool) -> Tuple[float, int]:
+    """(m3 of cargo a piece of the hold takes, how many pieces there may be).
+
+    One piece, a share of one fairing, on a ship that lands or brakes in the air.
+    One that stays in orbit is joined there from a piece a launch, and may unfold.
+    `_hold_over` says what a row with a hold in pieces leaves to the row before it.
+    """
+    piece_m3 = config.hold_fairing_share * fairing_m3
+    arch = delivery_architecture(config.delivery_destination)
+    if aero or arch["returns_to_earth"] or arch.get("needs_lander"):
+        return piece_m3, 1
+    return max(piece_m3, float(config.hold_bag_m3)), int(vehicle.get("hold_pieces") or 1)
+
+
+def _hold_over(vehicle: Row) -> int:
+    """A mission this row answers has more pieces of hold than this: with no more, it
+    is the mission of the row with a smaller hold."""
+    return int(vehicle.get("hold_over") or 0)
+
+
+def _hold_dict(vehicle: Row, fairing_m3: float, config: CalcConfig) -> Dict[str, Any]:
+    """`_hold` as es_core's combo has it: in orbit, and behind a heat shield."""
+    piece_m3, most = _hold(vehicle, fairing_m3, config, False)
+    return dict(hold_piece_m3=piece_m3, hold_most=most, hold_over=_hold_over(vehicle),
+                hold_entry_m3=_hold(vehicle, fairing_m3, config, True)[0])
 
 
 def _prefilter_propellant_consts(
@@ -5850,8 +5877,8 @@ def _evaluate_combo_at_ratio(
     # Cargo volume = payload mass / bulk density.  Asteroid bulk density
     # (Module 1) is a fair proxy for the mined material's packing density
     # since the user spec'd "uniform composition".  A return capsule occupies
-    # a fraction of the fairing, say 25%, when sharing the vehicle with
-    # mission hardware and propellant tanks.
+    # a fraction of the fairing, `hold_fairing_share`, when sharing the vehicle
+    # with mission hardware and propellant tanks.
     #
     # This rarely binds (a tonne of metal is < 0.2 m³ against an ~80 m³
     # fairing floor) but it is the constraint that keeps the mission physical
@@ -5872,7 +5899,8 @@ def _evaluate_combo_at_ratio(
     if vconsts is None:
         vconsts = vehicle[_VEHICLE_CONSTS_KEY] = _vehicle_consts(vehicle)
     fairing_m3 = vconsts[0]
-    usable_return_m3   = 0.25 * fairing_m3
+    piece_m3, hold_most = _hold(vehicle, fairing_m3, config, aero)
+    usable_return_m3   = piece_m3 * hold_most
     volume_capacity_kg = usable_return_m3 * 1000.0 * bulk_density_kg_per_L
 
     # `volume_fits` keeps its original sense; False means the payload the
@@ -6238,6 +6266,12 @@ def _evaluate_combo_at_ratio(
                 refit["volume_fits"] = False
             return refit
 
+    # calc 1.52.0: a launch for every piece of the hold, light as it is.
+    hold_pieces = _launches_for(return_volume_m3, usable_return_m3, hold_most)
+    if hold_pieces <= _hold_over(vehicle):
+        return None
+    actual_cascade["launches"] = max(actual_cascade["launches"], hold_pieces)
+
     # Time is charged on the FEED, not the product: the rig has to dig all
     # of it, and that stay time flows into ops cost and WACC.  ISRU feed counts,
     # propellant made on site is rock the same rig had to move.
@@ -6385,9 +6419,9 @@ def _evaluate_combo_at_ratio(
         # calc 1.52.0: a ship too heavy to come up in one piece needs each of its
         # pieces to arrive.  A tank of fuel that is lost is sent again.
         one_launch = p_launch
-        for _ in range(_launches_for(
+        for _ in range(max(hold_pieces, _launches_for(
                 m_launch - m_outbound_prop - (0.0 if isru else m_return_prop),
-                leo_cap, ship_launches) - 1):
+                leo_cap, ship_launches)) - 1):
             p_launch *= one_launch
 
     gross_base           = gross_value
@@ -7095,6 +7129,7 @@ def _evaluate_combo_at_ratio(
         # (`evaluate_asteroid`)
         "_rigs_in_a_row":           best_g,
         "_launches_per_ship":       actual_cascade["launches"],
+        "_hold_pieces":             hold_pieces,
         "_ships_built":             cost["ships_built"],
         "_reflown_share":           cost["reflown_share"],
         "trips_per_ship":           float(trips_per_ship),
@@ -8076,8 +8111,20 @@ def _combo_key_bound(
         density = math.nan
     if not density > 0:                              # NaN fails this too
         density = 2.0
+    piece_m3, hold_most = _hold(vehicle, fairing_m3, config, aero)
+    over = _hold_over(vehicle)
+    if over:
+        # All it could load, at its lightest, in no more pieces than are refused.
+        lightest = density
+        if config.model_cargo_volume and ctx.phase_density_kg_per_L:
+            lightest = min([density] + [ctx.phase_density_kg_per_L.get(n, density)
+                                        for n, _f, _p in (phases or [])])
+        most_m3 = (min(float(cascade["max_payload_kg"]), ctx.mineable_kg)
+                   / lightest / 1000.0 * (1.0 + _BOUND_REL))
+        if most_m3 <= piece_m3 * over:
+            return (_NO_RESULT_KEY, 0.0, 0.0, math.inf)
     payload_ub = min(float(cascade["max_payload_kg"]), ctx.mineable_kg,
-                     0.25 * fairing_m3 * 1000.0 * density)
+                     piece_m3 * hold_most * 1000.0 * density)
     bulk = float(bulk_value_per_kg)
     prices = [float(p) for _n, _f, p in (phases or [])]
     if bulk < 0 or not all(p >= 0 for p in prices):
@@ -8405,7 +8452,7 @@ def _m3f_combo_static(vehicle: Row, propellant: Row,
              else WATER_KG_PER_KG_HYDROLOX if material is None else 0.0)
     wh = propellant.get("isru_processing_wh_per_kg")
     combo = dict(
-        leo_cap=vconsts[1], launches=_launches_of(vehicle),
+        leo_cap=vconsts[1], launches=_launches_of(vehicle), **_hold_dict(vehicle, vconsts[0], config),
         dv_penalty=sc[0], thruster_eff_row=sc[1],
         thruster_kg_per_n_row=sc[2], tank_frac=sc[3], isp_s_val=sc[4], boiloff_pct=sc[5],
         isru_ratio=None,
@@ -8894,9 +8941,11 @@ _UNWEIGHED_ENGINES = ("nuclear_thermal", "solar_thermal")
 
 class _Combos(list):
     """The (vehicle, propellant) pairs of a run, and in `on_reactor` those a mission
-    with a reactor may fly.  A plain list flies the same pairs on either."""
+    with a reactor may fly.  A plain list flies the same pairs on either.  `joined`
+    has the pairs whose hold comes up in two pieces, those in four, and so on."""
 
     on_reactor: List[Any]
+    joined: List["_Combos"]
 
 
 def _unbeaten(vehicle_rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -9031,16 +9080,29 @@ def candidate_combos(
         propellant[_ISRU_CONSTS_KEY] = _isru_propellant_consts(propellant)
     vehicle_rows = [_row_to_dict(v) for _, v in vdf.iterrows()]
     # calc 1.52.0: the same rocket, filling a ship with two launches, four...
-    several = _unbeaten(vehicle_rows)
-    vehicle_rows += [dict(v, launches=n) for n in launch_counts(config) if n > 1
-                     for v in several]
-    for vehicle in vehicle_rows:
-        vehicle[_VEHICLE_CONSTS_KEY] = _vehicle_consts(vehicle)
-    # calc 1.52.0: a nuclear-electric row flies a reactor and nothing else.  Until
-    # then it was given a solar array, a flattering one: the array is lighter.
-    out = _Combos((v, p) for v in vehicle_rows for p in propellant_rows
-                  if p.get("type") != "nuclear_electric")
-    out.on_reactor = [(v, p) for v in vehicle_rows for p in propellant_rows]
+    several, counts = _unbeaten(vehicle_rows), launch_counts(config)
+    vehicle_rows += [dict(v, launches=n) for n in counts if n > 1 for v in several]
+
+    def pairs(rows):
+        """`rows` with every propellant.  A nuclear-electric one flies a reactor and
+        nothing else: until calc 1.52.0 it was given a solar array, a flattering
+        one, since the array is lighter."""
+        for vehicle in rows:
+            vehicle[_VEHICLE_CONSTS_KEY] = _vehicle_consts(vehicle)
+        out = _Combos((v, p) for v in rows for p in propellant_rows
+                      if p.get("type") != "nuclear_electric")
+        out.on_reactor = [(v, p) for v in rows for p in propellant_rows]
+        out.joined = []
+        return out
+
+    out = pairs(vehicle_rows)
+    # and with a hold in two pieces, four..., where the ship stays in orbit
+    arch = delivery_architecture(config.delivery_destination)
+    if (config.hold_in_pieces and len(counts) > 1 and not arch["returns_to_earth"]
+            and not arch.get("needs_lander")):
+        out.joined = [pairs([dict(v, launches=n, hold_pieces=h, hold_over=fewer)
+                             for n in counts if n >= h for v in several])
+                      for fewer, h in zip(counts, counts[1:])]
     return out
 
 
@@ -9876,7 +9938,7 @@ def _supplies(ctx, ops_df, combos, modes, config) -> List[_Supply]:
 
 
 def _search_settings(search, config, supplies: List[_Supply],
-                     start: Optional[_Flown] = None) -> List[_Flown]:
+                     start: Optional[_Flown] = None, joined: int = 0) -> List[_Flown]:
     """The best rig, burn time and power supply for one body: every mission that
     beat all before it, best first.
 
@@ -9899,6 +9961,9 @@ def _search_settings(search, config, supplies: List[_Supply],
 
     With `start`, a mission already found for this body, only its own rig, time and
     supply are flown, and the steps from there if that beats it.
+
+    `joined` says which of `_Combos.joined` the supplies carry, 0 for none: each has
+    tables of its own.
     """
     global _LOOP_GRID, _NATIVE_RUN
     run = _settings_run(config)
@@ -9918,15 +9983,15 @@ def _search_settings(search, config, supplies: List[_Supply],
         if k not in rigs or j not in times or (p, k, j) in tried:
             return
         tried.add((p, k, j))
-        if (p, k, j) == (0, 0, 0):
+        if (p, k, j) == (0, 0, 0) and not joined:
             cfg, _LOOP_GRID, _NATIVE_RUN = config, grid, native
         else:
-            held = at.get((p, k, j))
+            held = at.get((p, k, j, joined))
             if held is None:
                 cfg = reactor_config(config) if p else copy.copy(config)
                 cfg.mining_hardware_kg = rigs[k]
                 cfg.ep_target_thrust_yr = times[j]
-                held = at[p, k, j] = (cfg, {}, {})
+                held = at[p, k, j, joined] = (cfg, {}, {})
             cfg, _LOOP_GRID, _NATIVE_RUN = held
         supply = supplies[p]
         supply = supply._replace(ctx=supply.ctx._replace(
@@ -10225,6 +10290,16 @@ def evaluate_asteroid(
             body = _body_of(apart[0], minerals, config, share, apart[1])
             found[:0] = [f._replace(body=body) for f in _search_settings(
                 functools.partial(search, body=body), config, supplies, found[0])]
+    # calc 1.52.0: and with a hold in two pieces, in four...  Each from nothing and not
+    # from the best so far: a bigger hold often wants less in it, which only the load
+    # search below finds, and that one may use as few pieces as it likes.
+    body = found[0].body
+    for i, joined in enumerate(getattr(combos, "joined", ()), 1):
+        found += [f._replace(body=body, won=(dict(f.won[0], hold_over=0), *f.won[1:]))
+                  for f in _search_settings(
+                      functools.partial(search, body=body), config,
+                      [s._replace(combos=joined if s.name == "solar" else joined.on_reactor)
+                       for s in supplies], joined=i)]
     if config.search_load:
         if not key_only:
             raise RuntimeError("search_load needs the key-only search")
@@ -10304,10 +10379,13 @@ def evaluate_asteroid(
         landing = getattr(config, "_landing", None)
         best["landing_stage_kg"] = (0.0 if landing is None
                                     else landing.kg(float(best["max_payload_kg"])))
-    launches, rows, ships, reflown = (best.pop(k) for k in (
-        "_launches_per_ship", "_rigs_in_a_row", "_ships_built", "_reflown_share"))
+    launches, pieces, rows, ships, reflown = (best.pop(k) for k in (
+        "_launches_per_ship", "_hold_pieces", "_rigs_in_a_row", "_ships_built",
+        "_reflown_share"))
     if config.max_launches_per_ship > 1:
         best["launches_per_ship"] = float(launches)
+        if config.hold_in_pieces:
+            best["hold_pieces"] = float(pieces)
     if config.programme_launch_years > 0.0:
         best["rigs_in_a_row"] = float(rows)
     if config.reuse_ships:

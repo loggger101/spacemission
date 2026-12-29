@@ -65,6 +65,8 @@ planted_helper_defect = []
 planted_sec_m3e = []
 # ...and in M3f's end-to-end key (one ulp of the key's payload).
 planted_sec_m3f = []
+# ...and in calc 1.52.0's hold in pieces: no launch is counted for a piece.
+planted_hold_defect = []
 planted_search_defect = []
 # ...and in calc 1.51.0's two finer searches: one bit of each narrowing ratio,
 # and the top fleet size of each bracket never priced.

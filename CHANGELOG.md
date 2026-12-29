@@ -261,13 +261,14 @@ mission. spacesheet's worksheet derives the best mission at each destination to 
 `rig_size_narrowing_rounds`, `search_burn_time`, `burn_time_min_yr`, `burn_time_max_yr`,
 `search_load`, `load_search_rounds`, `surplus_price_curve`, `allow_development_hardware`,
 `reactor_fixed_kg`, `reactor_kg_per_kw`, `reactor_usd_per_w`, `vehicle_access`, `land_on_rockets`, `mars_landed_fraction`,
-`mars_entry_system_usd_per_kg`, `max_launches_per_ship`, `reuse_ships`, `ship_life_yr`,
+`mars_entry_system_usd_per_kg`, `max_launches_per_ship`, `hold_in_pieces`,
+`hold_fairing_share`, `hold_bag_m3`, `reuse_ships`, `ship_life_yr`,
 `ship_refit_fraction`, `ship_turnaround_yr`, `programme_launch_years`, `model_full_makeup`,
 `refine_rock`.
 **Output columns added:** `mining_rig_kg`, the rig the mission flies; `ep_burn_limit_yr`,
 the burn time its stage is sized for; `load_limit_kg` and `load_limit_ratio`, the smaller
 load the search settled on, blank where there is none; `landing_stage_kg`, inside
-`m_dry_return_kg`; `launches_per_ship`, `rigs_in_a_row`, `ships_built` and `reflown_share`,
+`m_dry_return_kg`; `launches_per_ship`, `hold_pieces`, `rigs_in_a_row`, `ships_built` and `reflown_share`,
 how the ships were filled and flown again; `full_makeup`, `comp_class` and
 `rock_taken_apart`, what the asteroid was read as. `power_source` can say `fission`, and the
 manifest beside a result has `makeup`, what each type is made of.

@@ -867,10 +867,15 @@ pub(crate) fn read_combo<'py>(combo: &Bound<'py, PyDict>) -> PyResult<Option<eva
     let fx = |v: &Bound<'py, PyAny>| v.downcast_exact::<PyFloat>().ok().map(|f| f.value());
     macro_rules! f { ($d:expr, $n:expr) => { match fx(&item($d, $n)?) { Some(v) => v, None => return Ok(None) } } }
     macro_rules! fo { ($d:expr, $n:expr) => { { let v = item($d, $n)?; if v.is_none() { None } else { match fx(&v) { Some(x) => Some(x), None => return Ok(None) } } } } }
-    let Some(launches) = item(combo, "launches")?.downcast_exact::<PyInt>().ok().and_then(|n| n.extract::<i64>().ok())
-        .filter(|n| n.abs() < (1i64 << 53)) else { return Ok(None) };
+    let ix = |n: &str| -> PyResult<Option<i64>> {
+        Ok(item(combo, n)?.downcast_exact::<PyInt>().ok().and_then(|n| n.extract::<i64>().ok())
+            .filter(|n| n.abs() < (1i64 << 53)))
+    };
+    let (Some(launches), Some(hold_most), Some(hold_over)) = (ix("launches")?, ix("hold_most")?, ix("hold_over")?)
+        else { return Ok(None) };
     Ok(Some(evaluator::Combo {
         leo_cap: f!(combo, "leo_cap"), launches, dv_penalty: f!(combo, "dv_penalty"),
+        hold_piece_m3: f!(combo, "hold_piece_m3"), hold_most, hold_entry_m3: f!(combo, "hold_entry_m3"), hold_over,
         thruster_eff_row: fo!(combo, "thruster_eff_row"),
         thruster_kg_per_n_row: fo!(combo, "thruster_kg_per_n_row"),
         tank_frac: f!(combo, "tank_frac"), isp_s_val: f!(combo, "isp_s_val"),
@@ -878,6 +883,15 @@ pub(crate) fn read_combo<'py>(combo: &Bound<'py, PyDict>) -> PyResult<Option<eva
         isru_water_per_kg_prop: f!(combo, "isru_water_per_kg_prop"),
         isru_processing_wh: fo!(combo, "isru_processing_wh"),
     }))
+}
+
+/// The whole hold, m3: `_hold`'s piece times its pieces for this candidate.
+/// Read once `m3b_core` has read the same dicts, so NaN is never the answer.
+fn hold_m3<'py>(run: &Bound<'py, PyDict>, combo: &Bound<'py, PyDict>, cand: &Bound<'py, PyDict>) -> PyResult<f64> {
+    let uses_tps = match run.get_item("uses_tps")? { Some(v) => v.is_truthy()?, None => return Ok(f64::NAN) };
+    let (Some(c), Some(x)) = (read_combo(combo)?, read_cand(cand)?) else { return Ok(f64::NAN) };
+    let (piece_m3, most) = c.hold(x.aero.unwrap_or(uses_tps));
+    Ok(piece_m3 * most as f64)
 }
 
 #[pyfunction]
@@ -1107,7 +1121,7 @@ fn m3c1_settle<'py>(
             let target_ratio = match fx(&get("target_ratio")?) { Some(v) => v, None => return back("not_exact") };
             let Some(flown_stage) = flown_stage(&li, &extra)? else { return back("not_exact") };
             let x = evaluator::Settle1 {
-                density_gcm3, fairing_m3, throughput_cap_kg: a.throughput_cap_kg,
+                density_gcm3, fairing_m3, usable_return_m3: hold_m3(&run, &combo, &cand)?, throughput_cap_kg: a.throughput_cap_kg,
                 mineable_kg: a.mineable_kg, isru, beneficiate, target_ratio, models_boiloff, flown_stage,
                 payload_cap: a.payload_cap, repair_depth: a.repair_depth,
                 damped_steps: a.damped_steps, resize_load: a.resize_load,
@@ -1180,7 +1194,8 @@ fn m3c2a_settle<'py>(
         (lb("isru"), lb("beneficiate"), lb("models_boiloff"), lf("target_ratio")) else { return back("m3a") };
     let Some(flown_stage) = flown_stage(&li, &extra)? else { return back("not_exact") };
     let x1 = evaluator::Settle1 {
-        density_gcm3, fairing_m3, throughput_cap_kg: a.throughput_cap_kg, mineable_kg: a.mineable_kg,
+        density_gcm3, fairing_m3, usable_return_m3: hold_m3(&run, &combo, &cand)?,
+        throughput_cap_kg: a.throughput_cap_kg, mineable_kg: a.mineable_kg,
         isru, beneficiate, target_ratio, models_boiloff, flown_stage, payload_cap: a.payload_cap,
         repair_depth: a.repair_depth, damped_steps: a.damped_steps, resize_load: a.resize_load,
         model_isru_feed_budget: feed_budget, reclose_volume_capped_hold: reclose,
