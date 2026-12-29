@@ -649,9 +649,9 @@ two things:
    says how many programmes made the best ratio.
 
 The first takes as long as the seven runs do. The second takes an hour or two whatever the
-catalog, since every pick prices many asteroids again: 105 minutes with seven processes on
-a computer busy with other work. Fewer `economy_programmes` take less: the last ones take the
-most. It can also be flown from results that are there already:
+catalog, since every pick prices many asteroids again: about 75 minutes for 40 programmes
+with eight processes, on a computer busy with another run. Fewer `economy_programmes` take
+less. It comes out the same however many processes there are. It can also be flown from results that are there already:
 
 ```
 python -m spacemission.economy --inputs TABLES --prices "PRICES/{}.csv" --results "OUT/{}.csv" --output ECONOMY
@@ -663,6 +663,13 @@ python -m spacemission.economy --inputs TABLES --prices "PRICES/{}.csv" --result
 - **What one programme sells, the next one cannot.** It takes its kilograms a year out of
   the hub's market for good. Its asteroid is smaller by the rock it dug, and may supply
   other hubs with what is left.
+- **A hub that is supplied grows** (`hub_growth_per_yr`, 5%). One that gets everything it
+  wants from asteroids, by mass, grows by that much a year; one that gets a share of it, by
+  that share of the rate; one that gets nothing stays as it is. It then wants more of every
+  good alike, on average over the `programme_launch_years` all programmes fly in: at 5% and
+  30 years a hub that gets everything wants 2.21 times what it did. What one programme makes
+  it grow by is there for the next one. `hub_size` in the tables is how many times. 0 turns
+  it off.
 - **The ship and the mining software are developed once.** `ratio`, a programme's own,
   leaves that out, and `economy_ratio`, everything flown so far, has it: so the first
   programme by itself reads higher in the second.
@@ -674,27 +681,47 @@ It writes three tables: the programmes in the order they fly, with what the econ
 cost and earned so far; what each hub wanted, what it is worth there, how much of it
 asteroids bring and who brings the rest; and every good that was carried.
 
-**Thirty-five programmes for seven hubs**, each hub offered its 30 best asteroids, on
-spacevalue 0.12.0's prices. After those nobody has anything left to sell:
+**Hubs that grow, and hubs that do not**, each offered its 30 best asteroids, on
+spacevalue 0.12.0's prices:
 
-| programmes | cost over revenue | what they add |
-|---|---|---|
-| **1** | **2.569x** | water and metal for `cislunar`; the best there is |
-| 2 | 2.573x | the first to `mars_orbit` |
-| 4 | 2.692x | the first to the Moon |
-| 7 | 3.364x | every hub but `leo` has had one |
-| 9 | 3.995x | every hub has had one |
-| 14 | 5.563x | five more to `leo`, which wants the most and pays the least |
-| 35 | 9.939x | the scraps: from the fifteenth on each costs over ten times what it earns |
+| programmes | hubs that grow | sold a year | hubs that do not | sold a year |
+|---|---|---|---|---|
+| 1 | 2.569x | $0.45 bn | **2.569x** | $0.45 bn |
+| 2 | **2.544x** | $0.62 bn | 2.573x | $0.85 bn |
+| 4 | 2.626x | $1.28 bn | 2.692x | $1.16 bn |
+| 8 | 2.813x | $1.89 bn | 3.421x | $1.80 bn |
+| 18 | 3.413x | $2.75 bn | 5.998x | $2.85 bn |
+| 34 | 3.966x | $3.45 bn | 9.879x | $3.15 bn |
+| 80 | 6.638x | $5.51 bn | nothing left to sell after 35 | |
 
-- **One programme is the best ratio, and it is small because the markets are.** It earns
-  0.4 billion dollars a year, nine earn 2.0 and all of them 3.1. One programme brings
-  `cislunar` all the fuel it wants, and nothing after the second sells into an empty market
-  at so good a price.
-- **Asteroids can bring everything the hubs want**, at four times what it is worth for the
-  first of each and ten for all of it. Water and native metal do most of it.
-- With a hold in one piece the best was two programmes, 2.774x, and thirteen reached every
-  hub at 4.093x.
+- **Growth does not make anything pay.** The best is two programmes, both to `cislunar`,
+  1% better than one by itself: the second sells into what the first made it grow by.
+- **It makes room.** At about 3.4 times what it earns the economy that grows is 18 programmes
+  and 2.75 billion dollars a year, the other 8 and 1.80.
+- **The hubs near the top grow and the dear ones wait.** `cislunar` and `mars_orbit` more
+  than double. `leo` gets nothing until the 35th programme, the ninth where nothing grows,
+  because there is always something better to do first: every hub has had one at 4.237x, or
+  at 3.995x where nothing grows.
+- **Asteroids can bring everything the hubs want** where they do not grow, at ten times what
+  it is worth: 3.15 billion dollars a year, mostly water and native metal. Where they grow,
+  80 programmes bring 1,315 of the 1,611 tonnes a year they come to want.
+- **The rate is an assumption, and no price in the model stands behind it.** A hub pays the
+  same whoever brings a good, so asteroids do not make it cheaper to live there. 5% lies
+  between the space economy of the United States from 2012 to 2023, 1.3% a year after
+  inflation ([BEA](https://apps.bea.gov/scb/issues/2025/03-march/0325-space-economy.htm),
+  table 1), and a [forecast](https://www.arabnews.pk/node/2489981) of the world's from $630
+  billion in 2023 to $1.8 trillion in 2035, which is 9% a year.
+
+  | growth a year | the best | 8 programmes | 16 programmes |
+  |---|---|---|---|
+  | 0 | 2.569x with 1 | 3.421x, $1.80 bn | 5.687x, $2.79 bn |
+  | 1.3% | 2.569x with 1 | 3.168x, $1.69 bn | 3.805x, $2.14 bn |
+  | 3% | 2.565x with 2 | 2.951x, $1.74 bn | 3.613x, $2.46 bn |
+  | **5%** | 2.544x with 2 | 2.813x, $1.89 bn | 3.340x, $2.66 bn |
+  | 9% | 2.519x with 2 | 2.662x, $2.38 bn | 2.936x, $3.43 bn |
+
+- With a hold in one piece and hubs that do not grow the best was two programmes, 2.774x, and
+  thirteen reached every hub at 4.093x.
 - **Trade between hubs does not pay.** Of 1,656 pairs of a good and a route, 97 gain
   anything, nearly all of them metal or oxygen out of `gto`, which hardly wants either: the
   asteroid's ship could have gone to the better hub itself. Water from `leo` to `cislunar`
@@ -702,8 +729,9 @@ spacevalue 0.12.0's prices. After those nobody has anything left to sell:
 
 What it does not see: all programmes fly at the same time, which is the strict reading,
 since some could follow others. A ship calls at one hub. A hub's demand is a limit a year
-that somebody judged, does not grow with what it is supplied, and `useful` in the table is
-the judgement behind its price. The offers are the best asteroids alone, so one that only
+that somebody judged, and `useful` in the table is the judgement behind its price. What a
+programme makes its hub grow by is not counted when it is picked, and a hub that grew does
+not pay less or make more for itself. The offers are the best asteroids alone, so one that only
 does well in what is left may be missing.
 
 ## What the model charges for

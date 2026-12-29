@@ -277,8 +277,12 @@ and a price of its own. The furthest is one at `lunar_surface`, 28% dearer.
 - **Then programmes to all of the hubs, in markets they share** (`spacemission.economy`):
   each hub buys so much a year, and the programmes are picked one at a time in what the
   others left. New: `economy_programmes` (40), `economy_offers` (30) and three tables,
-  `economy_programmes.csv`, `economy_hubs.csv` and `economy_goods.csv`. The best ratio is
-  one programme's, 2.569x, and nine reach every hub at 3.995x; MODEL.md has the table.
+  `economy_programmes.csv`, `economy_hubs.csv` and `economy_goods.csv`.
+- **A hub that asteroids supply grows, and wants more of everything** (`hub_growth_per_yr`,
+  5% a year for one that gets all it wants; 0 turns it off). An assumption between a measured
+  1.3% and a forecast 9%. The best is two programmes, 2.544x, against one, 2.569x, and at
+  about 3.4x the economy sells 2.75 billion dollars a year, against 1.80; MODEL.md has the
+  table. With it off all 7,327 cells of the three tables are what they were without it.
 - `DESTINATIONS` and `HUBS` name them; `DELIVERY_ARCHITECTURES` still has eight rows, since
   nothing is delivered to the solar system itself.
 
