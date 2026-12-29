@@ -193,24 +193,31 @@ leaders, and 200 spread over the catalog:
   cargo fills, and each is a launch.
 - **`hold_fairing_share`** (0.25) is the share of a fairing one piece takes, until now a
   number in the code.
+- **`rig_size_max_kg` is 32,000 now**, first 16,000 in this release. A ship with more hold
+  wants more of a rig: at 16,000 kg the limit held 47 of 100 leaders to `cislunar`, 53 to
+  `gto` and 28 to `leo`; at 32,000 it holds 3, 1 and none, and at 64,000 nothing moves
+  again. The best case is the same at all three, and up to 6% is gained by one below it.
 
 With everything above on, 300 leaders and 300 spread over the catalog:
 
 | destination | best case | median leader | best ordinary one | ordinary ones that gain |
 |---|---|---|---|---|
-| `cislunar` | 2.8322x to 2.5688x | -7.0% | 5.9985x, the same | 73 of 289 |
+| `cislunar` | 2.8322x to 2.5688x | -7.8% | 5.9985x, the same | 80 of 289 |
 | `mars_orbit` | 2.8348x to 2.6492x | -8.0% | 3.9462x to 3.7338x | 162 of 298 |
 | `geo` | 4.1254x, the same | -0.4% | 8.8401x, the same | 4 of 299 |
-| `gto` | 5.2994x to 4.7057x | -7.6% | 10.9994x to 10.7975x | 56 of 299 |
-| `leo` | 9.1806x to 8.7186x | -1.6% | 18.3792x, the same | 2 of 299 |
+| `gto` | 5.2994x to 4.7057x | -7.8% | 10.9994x to 10.8535x | 57 of 299 |
+| `leo` | 9.1806x to 8.7186x | -1.6% | 18.3792x to 18.2220x | 35 of 299 |
 
-- No mission of the 2,984 is dearer for it. The three other destinations have one piece and
-  do not move.
-- **What limits a leader is no longer the hold**: 25 of 300 at `cislunar`, 38 at `geo`, 37 at
+- No mission of the 2,984 is dearer than with one piece and rigs to 16,000 kg. The larger
+  rigs by themselves cost 11 of them up to 1.4%, where the search went another way and
+  stopped beside the best; 276 gain by them. The three other destinations have one piece.
+- **What limits a leader is no longer the hold**: 24 of 300 at `cislunar`, 38 at `geo`, 39 at
   `leo`. Two or three pieces are what most take, and five at `leo`.
-- **The launches are full all the same.** Of the missions looked at one by one, one flew a
-  launch its weight did not need, and those with a hold in pieces filled their rockets nine
-  tenths or better in the middle. So paying for a launch by the kilogram flatters none.
+- **Nearly all of the launches are full.** 44 missions of the 2,984 fly launches that only
+  their hold needs, all of them leaders. A launch is paid by the kilogram, so those are
+  flattered: with the whole of every rocket paid, one of the best ten at `cislunar` would
+  cost a tenth more. The best cases would move by about 1% at most. In the middle a leader
+  with a hold in pieces fills 95% to 100% of its rockets.
 - It takes about 1.6 times as long.
 
 ### What the asteroid is made of
@@ -257,8 +264,8 @@ and a price of its own. The furthest is one at `lunar_surface`, 28% dearer.
 - **Then programmes to all of the hubs, in markets they share** (`spacemission.economy`):
   each hub buys so much a year, and the programmes are picked one at a time in what the
   others left. New: `economy_programmes` (40), `economy_offers` (30) and three tables,
-  `economy_programmes.csv`, `economy_hubs.csv` and `economy_goods.csv`. The best ratio is at
-  two programmes, 2.774x; MODEL.md has the forty.
+  `economy_programmes.csv`, `economy_hubs.csv` and `economy_goods.csv`. The best ratio is
+  one programme's, 2.569x, and nine reach every hub at 3.995x; MODEL.md has the table.
 - `DESTINATIONS` and `HUBS` name them; `DELIVERY_ARCHITECTURES` still has eight rows, since
   nothing is delivered to the solar system itself.
 

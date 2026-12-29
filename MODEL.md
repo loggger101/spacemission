@@ -425,7 +425,10 @@ with `model_reliability` on each has to arrive.
 
 What it does not see: a joint weighs and costs nothing beyond the handover each launch
 pays, and the hold's own mass is the share of the cargo it always was
-(`return_structure_frac_of_payload`), whether it is one piece or eight.
+(`return_structure_frac_of_payload`), whether it is one piece or eight. And a
+launch is paid by the kilogram, so one that only brings up a piece of hold is cheaper than
+the rocket it takes: 44 of 2,984 missions fly any. With every rocket paid whole the best
+cases would move by about 1% at most, and one of the best ten to `cislunar` by a tenth.
 
 **The ship flies again** (`reuse_ships`). At a depot in orbit it hands over its cargo, is
 refitted and refuelled, and leaves for the next load. What it saves is the ship, the
@@ -641,8 +644,10 @@ two things:
    `economy_programmes.csv`, `economy_hubs.csv` and `economy_goods.csv`, and the manifest
    says how many programmes made the best ratio.
 
-The first takes as long as the seven runs do. The second takes minutes, the same for a
-small catalog and a big one. It can also be flown from results that are there already:
+The first takes as long as the seven runs do. The second takes an hour or two whatever the
+catalog, since every pick prices many asteroids again: 105 minutes with seven processes on
+a computer busy with other work. Fewer `economy_programmes` take less: the last ones take the
+most. It can also be flown from results that are there already:
 
 ```
 python -m spacemission.economy --inputs TABLES --prices "PRICES/{}.csv" --results "OUT/{}.csv" --output ECONOMY
@@ -665,24 +670,27 @@ It writes three tables: the programmes in the order they fly, with what the econ
 cost and earned so far; what each hub wanted, what it is worth there, how much of it
 asteroids bring and who brings the rest; and every good that was carried.
 
-**Forty programmes for seven hubs**, each hub offered its 40 best asteroids, on spacevalue
-0.12.0's prices:
+**Thirty-five programmes for seven hubs**, each hub offered its 30 best asteroids, on
+spacevalue 0.12.0's prices. After those nobody has anything left to sell:
 
 | programmes | cost over revenue | what they add |
 |---|---|---|
-| 1 | 2.861x | metal and water for `cislunar` |
-| **2** | **2.774x** | the first to `mars_orbit`; the best there is |
-| 6 | 3.020x | `cislunar` and `mars_orbit` nearly full, the first to the Moon |
-| 13 | 4.093x | every hub has had at least one |
-| 26 | 6.269x | thirteen of them to `leo`, which wants the most and pays the least |
-| 40 | 9.054x | the scraps |
+| **1** | **2.569x** | water and metal for `cislunar`; the best there is |
+| 2 | 2.573x | the first to `mars_orbit` |
+| 4 | 2.692x | the first to the Moon |
+| 7 | 3.364x | every hub but `leo` has had one |
+| 9 | 3.995x | every hub has had one |
+| 14 | 5.563x | five more to `leo`, which wants the most and pays the least |
+| 35 | 9.939x | the scraps: from the fifteenth on each costs over ten times what it earns |
 
-- **Two programmes is the best ratio, and it is small because the markets are.** The seven
-  hubs together want 4.3 billion dollars of goods a year. One ship at a time fills
-  `cislunar`'s market for fuel, and nothing after the first pair sells into an empty one
+- **One programme is the best ratio, and it is small because the markets are.** It earns
+  0.4 billion dollars a year, nine earn 2.0 and all of them 3.1. One programme brings
+  `cislunar` all the fuel it wants, and nothing after the second sells into an empty market
   at so good a price.
-- **Asteroids could bring 98% of what the hubs want**, by value, at three times to nine
-  times what it is worth. Water and native metal do most of it.
+- **Asteroids can bring everything the hubs want**, at four times what it is worth for the
+  first of each and ten for all of it. Water and native metal do most of it.
+- With a hold in one piece the best was two programmes, 2.774x, and thirteen reached every
+  hub at 4.093x.
 - **Trade between hubs does not pay.** Of 1,656 pairs of a good and a route, 97 gain
   anything, nearly all of them metal or oxygen out of `gto`, which hardly wants either: the
   asteroid's ship could have gone to the better hub itself. Water from `leo` to `cislunar`

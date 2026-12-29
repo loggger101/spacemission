@@ -131,6 +131,15 @@ def test_one_asteroid_supplies_two_hubs_while_its_rock_lasts(worlds):
     assert len(economy.fly(worlds(mass=1000.0, x=4000.0), 5).programmes) == 1  # 600 of 1,000 kg gone
 
 
+def test_a_programme_says_what_it_earns_a_year(worlds, monkeypatch):
+    once = calc.evaluate_asteroid
+    monkeypatch.setattr(calc, "evaluate_asteroid", lambda *a: (
+        lambda row: row and dict(row, programme_missions=6, missions_per_ship=3,
+                                 mission_duration_yr=4.0, campaign_cadence_yr=2.0))(once(*a)))
+    rows = economy.fly(worlds(x=4000.0), 1).programmes      # 4 years, then 2 more and 2 more
+    assert list(rows["revenue_usd_per_yr"]) == [pytest.approx(rows["programme_revenue_usd"][0] / 8.0)]
+
+
 def test_the_economy_pays_for_development_once(worlds):
     """And the best number of programmes is where the ratio of all of it is lowest."""
     out = economy.fly(worlds(x=4000.0, y=4400.0, z=90000.0), 9)

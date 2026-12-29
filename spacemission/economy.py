@@ -213,9 +213,9 @@ def fly(hubs: Dict[str, Hub], programmes: int, workers: int = 1,
     Each row of `Economy.programmes` is the model's own, with `picked`, `alone_ratio`
     (what the offer was worth with every market empty) and `ratio` (after the ones
     before it), both with development paid for by others; `programme_cost_usd` and
-    `programme_revenue_usd` over all its missions; and `economy_cost_usd`,
-    `economy_revenue_usd` and `economy_ratio`, everything flown so far with the
-    development once.  An asteroid supplies a hub once.
+    `programme_revenue_usd` over all its missions, and `revenue_usd_per_yr` while it
+    flies; and `economy_cost_usd`, `economy_revenue_usd` and `economy_ratio`, everything
+    flown so far with the development once.  An asteroid supplies a hub once.
     """
     for hub in hubs.values():
         config_check(hub.config)
@@ -275,6 +275,7 @@ def fly(hubs: Dict[str, Hub], programmes: int, workers: int = 1,
                 "picked": len(picked) + 1, "alone_ratio": alone[place, name], "ratio": ratio,
                 "programme_cost_usd": flights * row["total_cost_usd"],
                 "programme_revenue_usd": flights * row["gross_value_usd"],
+                "revenue_usd_per_yr": row["gross_value_usd"] / window,
                 "economy_cost_usd": cost, "economy_revenue_usd": revenue,
                 "economy_ratio": cost / revenue, **row})
             say("%3d  %-13s %-12s %7.3f alone, %7.3f now, %7.3f all together"
@@ -292,7 +293,9 @@ def ledger(hubs: Dict[str, Hub], taken: Dict[Pool, float]) -> pd.DataFrame:
     One row a market: `wanted_kg_per_yr` is how much of it is wanted, `useful` how much
     of the freight from Earth a buyer there pays for it (0 to 1), `price_usd_per_kg` what
     the dearest good in it fetches, `from_asteroids` the share of it supplied, which is how
-    abundant it has become, and `otherwise_from` who brings the rest.
+    abundant it has become, and `otherwise_from` who brings the rest.  Wanted times price
+    is the most a market could be worth, not what it pays: a good that a base makes for
+    itself sells at the base's price.  `revenue_usd_per_yr` of `fly` is what is paid.
     """
     out = []
     for place, hub in hubs.items():
