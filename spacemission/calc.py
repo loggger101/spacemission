@@ -1767,14 +1767,13 @@ def _hold(vehicle: Row, fairing_m3: float, config: CalcConfig, aero: bool) -> Tu
     """(m3 of cargo a piece of the hold takes, how many pieces there may be).
 
     One piece, a share of one fairing, on a ship that lands or brakes in the air.
-    One that stays in orbit is joined there from a piece a launch, and may unfold.
-    `_hold_over` says what a row with a hold in pieces leaves to the row before it.
+    One that stays in orbit is joined there from a piece a launch.  `_hold_over` says
+    what a row with a hold in pieces leaves to the row before it.
     """
-    piece_m3 = config.hold_fairing_share * fairing_m3
     arch = delivery_architecture(config.delivery_destination)
-    if aero or arch["returns_to_earth"] or arch.get("needs_lander"):
-        return piece_m3, 1
-    return max(piece_m3, float(config.hold_bag_m3)), int(vehicle.get("hold_pieces") or 1)
+    whole = aero or arch["returns_to_earth"] or arch.get("needs_lander")
+    return (config.hold_fairing_share * fairing_m3,
+            1 if whole else int(vehicle.get("hold_pieces") or 1))
 
 
 def _hold_over(vehicle: Row) -> int:
@@ -1784,10 +1783,9 @@ def _hold_over(vehicle: Row) -> int:
 
 
 def _hold_dict(vehicle: Row, fairing_m3: float, config: CalcConfig) -> Dict[str, Any]:
-    """`_hold` as es_core's combo has it: in orbit, and behind a heat shield."""
+    """`_hold` as es_core's combo has it, which knows for itself what `aero` does."""
     piece_m3, most = _hold(vehicle, fairing_m3, config, False)
-    return dict(hold_piece_m3=piece_m3, hold_most=most, hold_over=_hold_over(vehicle),
-                hold_entry_m3=_hold(vehicle, fairing_m3, config, True)[0])
+    return dict(hold_piece_m3=piece_m3, hold_most=most, hold_over=_hold_over(vehicle))
 
 
 def _prefilter_propellant_consts(

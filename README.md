@@ -114,7 +114,6 @@ its dashboard shows every one there is.
 | `max_launches_per_ship` | `8` | How many launches may fill one ship at a depot in low orbit. **Default since calc v1.52.0**; `1` is one launch a ship. See [Fuel depots](MODEL.md#fuel-depots-and-ships-that-fly-again) |
 | `hold_in_pieces` | `True` | Give a ship filled by several launches a hold in as many pieces, joined in orbit. Orbits only. **Default since calc v1.52.0**; `False` keeps it to one fairing |
 | `hold_fairing_share` | `0.25` | How much of a rocket's fairing a piece of the hold may take. A judgement with no source |
-| `hold_bag_m3` | `0.0` | A hold of fabric that unfolds in space, m3 a launch. `0` is none. A scenario: 1 m across is the largest that has flown |
 | `reuse_ships` | `True` | Refit and refuel the ship where it sells its cargo, and fly it again. Orbits only. **Default since calc v1.52.0**; `False` builds a ship for every trip |
 | `programme_launch_years` | `30.0` | How many years a programme may go on launching, with a new rig when the last wears out. **Default since calc v1.52.0**; `0` ends it with its first rigs |
 | `mining_rate_kg_per_day_per_kg_rig` | `0.10` | Extraction throughput per kg of rig; caps payload and sets time at the asteroid |

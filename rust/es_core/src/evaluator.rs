@@ -62,8 +62,6 @@ pub struct Combo {
     /// m3 of cargo a piece of the hold takes, and how many pieces there may be
     pub hold_piece_m3: f64,
     pub hold_most: i64,
-    /// the same behind a heat shield, which is one piece
-    pub hold_entry_m3: f64,
     /// a mission with no more pieces than this is another row's (`_hold_over`)
     pub hold_over: i64,
     pub dv_penalty: f64,
@@ -83,7 +81,7 @@ pub struct Combo {
 impl Combo {
     /// `_hold`: (m3 a piece, how many pieces) for a return that is `aero` or not
     pub fn hold(&self, aero: bool) -> (f64, i64) {
-        if aero { (self.hold_entry_m3, 1) } else { (self.hold_piece_m3, self.hold_most) }
+        (self.hold_piece_m3, if aero { 1 } else { self.hold_most })
     }
 }
 

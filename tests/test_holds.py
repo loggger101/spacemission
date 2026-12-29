@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """calc 1.52.0: a hold that comes up in as many pieces as the ship has launches."""
 import dataclasses
-import math
 import pickle
 
 import pandas as pd
@@ -42,17 +41,14 @@ def test_it_is_a_switch_and_needs_a_second_launch():
     assert grids(at("leo", max_launches_per_ship=1)) == [[(1, 1, 0)]]
 
 
-@pytest.mark.parametrize("destination, aero, bag, want", [
-    ("leo", False, 0.0, (100.0, 4)),
-    ("leo", False, 60.0, (100.0, 4)),            # smaller than the fairing's share
-    ("leo", False, 1000.0, (1000.0, 4)),
-    ("leo", True, 1000.0, (100.0, 1)),           # whole, behind one shield
-    ("earth_surface", False, 1000.0, (100.0, 1)),
-    ("lunar_surface", False, 1000.0, (100.0, 1)),
+@pytest.mark.parametrize("destination, aero, want", [
+    ("leo", False, (100.0, 4)),
+    ("leo", True, (100.0, 1)),                   # whole, behind one shield
+    ("earth_surface", False, (100.0, 1)),
+    ("lunar_surface", False, (100.0, 1)),
 ])
-def test_what_a_piece_takes_and_how_many(destination, aero, bag, want):
-    config = at(destination, hold_bag_m3=bag)
-    assert calc._hold(dict(launches=4, hold_pieces=4), 400.0, config, aero) == want
+def test_what_a_piece_takes_and_how_many(destination, aero, want):
+    assert calc._hold(dict(launches=4, hold_pieces=4), 400.0, at(destination), aero) == want
 
 
 def test_a_piece_is_the_share_of_the_fairing_that_is_set():
@@ -66,7 +62,5 @@ def test_the_pieces_it_brings_are_the_ones_it_fills():
 
 
 def test_the_engine_is_told_the_same():
-    config = at("leo", hold_bag_m3=150.0)
-    told = calc._hold_dict(dict(launches=8, hold_pieces=4, hold_over=2), 400.0, config)
-    assert told == dict(hold_piece_m3=150.0, hold_most=4, hold_over=2, hold_entry_m3=100.0)
-    assert math.isclose(told["hold_entry_m3"], calc._hold({}, 400.0, config, True)[0])
+    told = calc._hold_dict(dict(launches=8, hold_pieces=4, hold_over=2), 400.0, at("leo"))
+    assert told == dict(hold_piece_m3=100.0, hold_most=4, hold_over=2)

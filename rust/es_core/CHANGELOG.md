@@ -33,10 +33,10 @@ For spacemission 0.7.0.
   `freight`, `k_ret`, `r_ret`, `p_ship_back` and the three `ship_*` settings, for a ship
   that flies again from a depot, and the ladder `launch_slots`, for rigs that follow one
   another. One launch, no freight and no slots is as before.
-- A hold may come up in pieces. The combo takes `hold_piece_m3`, `hold_most`,
-  `hold_entry_m3` and `hold_over`: what a piece takes, how many there may be, what it is
-  behind a heat shield, and how many pieces another combo already answers for. Each piece
-  is a launch, and has to arrive. One piece and nothing over is as before.
+- A hold may come up in pieces. The combo takes `hold_piece_m3`, `hold_most` and
+  `hold_over`: what a piece takes, how many there may be, and how many another combo
+  already answers for. Each piece is a launch, and has to arrive. One piece and nothing
+  over is as before.
 - `planted_hold_defect`, the gate's fault in it.
 - The hold's refining answers the kilograms the plant works on and the water in the cargo
   besides its energy, which is what lets rock go through it.

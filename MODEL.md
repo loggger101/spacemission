@@ -418,10 +418,10 @@ with `model_reliability` on each has to arrive.
   needs its hold whole behind one shield, so it keeps one piece.
 - `hold_fairing_share` (0.25) is the share of a fairing one piece may take. It is a
   judgement with no source, and was a number typed in the code since calc 1.0.
-- `hold_bag_m3` (0, off) is a hold of fabric that unfolds in space. The Keck Institute's
-  asteroid study has one 10 m long and 15 m across, and says one for 1,000 m3 of loose
-  rock is too big for any fairing unless it is folded (2012, p. 27 and p. 35). In 2025 a
-  bag 1 m across was opened on the space station. So it is a scenario.
+- A hold of fabric that unfolds in space, as the Keck Institute's asteroid study has one
+  (2012, p. 27 and p. 35), was tried on top at 300 and 1,000 m3 a launch and is not in the
+  model: at 100 leading asteroids each to `cislunar` and `leo` the median did not move and
+  the best moved by half a percent, one way or the other. Pieces are room enough.
 
 What it does not see: a joint weighs and costs nothing beyond the handover each launch
 pays, and the hold's own mass is the share of the cargo it always was

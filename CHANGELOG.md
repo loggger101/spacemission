@@ -262,7 +262,7 @@ mission. spacesheet's worksheet derives the best mission at each destination to 
 `search_load`, `load_search_rounds`, `surplus_price_curve`, `allow_development_hardware`,
 `reactor_fixed_kg`, `reactor_kg_per_kw`, `reactor_usd_per_w`, `vehicle_access`, `land_on_rockets`, `mars_landed_fraction`,
 `mars_entry_system_usd_per_kg`, `max_launches_per_ship`, `hold_in_pieces`,
-`hold_fairing_share`, `hold_bag_m3`, `reuse_ships`, `ship_life_yr`,
+`hold_fairing_share`, `reuse_ships`, `ship_life_yr`,
 `ship_refit_fraction`, `ship_turnaround_yr`, `programme_launch_years`, `model_full_makeup`,
 `refine_rock`.
 **Output columns added:** `mining_rig_kg`, the rig the mission flies; `ep_burn_limit_yr`,

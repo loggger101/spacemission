@@ -295,7 +295,8 @@ RESET_FIELDS = (
     "search_load", "load_search_rounds", "surplus_price_curve", "vehicle_access",
     "search_burn_time", "burn_time_min_yr", "burn_time_max_yr", "ep_target_thrust_yr",
     "allow_development_hardware", "land_on_rockets", "mars_landed_fraction",
-    "max_launches_per_ship", "reuse_ships", "ship_life_yr", "ship_refit_fraction",
+    "max_launches_per_ship", "hold_in_pieces", "hold_fairing_share",
+    "reuse_ships", "ship_life_yr", "ship_refit_fraction",
     "ship_turnaround_yr", "programme_launch_years",
     "model_full_makeup", "refine_rock",
 )
@@ -526,13 +527,13 @@ EVERY_SIZE = dict.fromkeys(ONE_SIZE, True)
 
 
 def check_never_worse(m) -> bool:
-    """The invariants: beneficiated <= raw, searched <= N = 1, and searched
-    sizes <= the one size.
+    """The invariants: beneficiated <= raw, searched <= N = 1, searched sizes <=
+    the one size, and a hold in pieces <= a hold in one.
 
     The first two are promises AT ONE SIZE, so their cells fly one: a size that
     only one side's rounds happened to price can put that side ahead (calc
-    v1.52.0).  The third has no such exception, because the one size is the
-    first the search prices, and it may lose no body either.
+    v1.52.0).  The others have no such exception, because the one size, and the
+    hold in one piece, are priced first, and they may lose no body either.
 
     "median improvement" is median(1 - searched/unsearched) -- the fractional
     REDUCTION in the ratio.  median(1/r - 1) is a different number for the same
@@ -544,13 +545,15 @@ def check_never_worse(m) -> bool:
             for name in ("raw", "benef", "raw+search", "benef+search")}
     for name in ("raw+search", "benef+search"):
         side[name + "+sizes"] = run_cell(m, name, **EVERY_SIZE, **cap)
+    side["one piece+sizes"] = run_cell(m, name, hold_in_pieces=False, **EVERY_SIZE, **cap)
 
     ok = True
     pairs = (("benef",            "raw",          "benef <= raw"),
              ("raw+search",       "raw",          "search <= N=1"),
              ("benef+search",     "benef",        "search <= N=1 (benef)"),
              ("raw+search+sizes",   "raw+search",   "sizes <= one"),
-             ("benef+search+sizes", "benef+search", "sizes <= one (benef)"))
+             ("benef+search+sizes", "benef+search", "sizes <= one (benef)"),
+             ("benef+search+sizes", "one piece+sizes", "pieces <= one piece"))
     for lo, hi, label in pairs:
         a, b = side[hi], side[lo]
         if a.empty or b.empty:

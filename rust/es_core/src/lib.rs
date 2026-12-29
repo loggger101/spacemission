@@ -875,7 +875,7 @@ pub(crate) fn read_combo<'py>(combo: &Bound<'py, PyDict>) -> PyResult<Option<eva
         else { return Ok(None) };
     Ok(Some(evaluator::Combo {
         leo_cap: f!(combo, "leo_cap"), launches, dv_penalty: f!(combo, "dv_penalty"),
-        hold_piece_m3: f!(combo, "hold_piece_m3"), hold_most, hold_entry_m3: f!(combo, "hold_entry_m3"), hold_over,
+        hold_piece_m3: f!(combo, "hold_piece_m3"), hold_most, hold_over,
         thruster_eff_row: fo!(combo, "thruster_eff_row"),
         thruster_kg_per_n_row: fo!(combo, "thruster_kg_per_n_row"),
         tank_frac: f!(combo, "tank_frac"), isp_s_val: f!(combo, "isp_s_val"),
