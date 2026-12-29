@@ -64,3 +64,9 @@ def test_the_pieces_it_brings_are_the_ones_it_fills():
 def test_the_engine_is_told_the_same():
     told = calc._hold_dict(dict(launches=8, hold_pieces=4, hold_over=2), 400.0, at("leo"))
     assert told == dict(hold_piece_m3=100.0, hold_most=4, hold_over=2)
+
+
+def test_a_winner_is_free_of_its_pieces_and_one_priced_in_full_has_none():
+    assert calc._any_pieces(({"hold_over": 2, "launches": 4}, "fuel", 3)) == (
+        {"hold_over": 0, "launches": 4}, "fuel", 3)
+    assert calc._any_pieces(None) is None

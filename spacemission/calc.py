@@ -10129,6 +10129,13 @@ def _candidate_solver(asteroid_row, won, config, ctx, bulk_value, ops_df,
     return solve
 
 
+def _any_pieces(won):
+    """A winner's vehicle, free to use as few pieces of hold as it likes from here on.
+
+    None where the search priced every candidate in full: nothing is left to fly again."""
+    return won and (dict(won[0], hold_over=0), *won[1:])
+
+
 def evaluate_asteroid(
     asteroid_row: Row,
     catalogs:     Dict[str, pd.DataFrame],
@@ -10293,7 +10300,7 @@ def evaluate_asteroid(
     # search below finds, and that one may use as few pieces as it likes.
     body = found[0].body
     for i, joined in enumerate(getattr(combos, "joined", ()), 1):
-        found += [f._replace(body=body, won=(dict(f.won[0], hold_over=0), *f.won[1:]))
+        found += [f._replace(body=body, won=_any_pieces(f.won))
                   for f in _search_settings(
                       functools.partial(search, body=body), config,
                       [s._replace(combos=joined if s.name == "solar" else joined.on_reactor)
