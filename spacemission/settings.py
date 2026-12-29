@@ -67,8 +67,10 @@ class CalcConfig:
     # its structure as well as the digger, and those do not shrink much, so this
     # is a judgement and it matters: ordinary asteroids want small rigs.
     rig_size_min_kg:           float = 500.0
-    # The largest.  Nothing checks a rig's own volume against the rocket's fairing.
-    rig_size_max_kg:           float = 16_000.0
+    # The largest.  A ship with a hold in several pieces wants more of a rig: 16 tonnes
+    # was too little for 56% of the leading missions to `cislunar`, and 32 is for 3%.
+    # Nothing checks a rig's own volume against the rocket's fairing.
+    rig_size_max_kg:           float = 32_000.0
     # Rounds that close in on the best size after the doublings and halvings.
     # Each halves the spacing, so two leave the sizes a fifth apart.
     rig_size_narrowing_rounds: int   = 2

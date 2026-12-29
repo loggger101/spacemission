@@ -101,7 +101,7 @@ its dashboard shows every one there is.
 | `search_rig_size` | `True` | Give each asteroid the mining rig that makes its best mission, between `rig_size_min_kg` and `rig_size_max_kg`, instead of `mining_hardware_kg` for all. Several times the run time. **Default since calc v1.52.0**; `False` flies the one size. See [The size of the rig](MODEL.md#the-size-of-the-rig-is-searched) |
 | `mining_hardware_kg` | `2_000` | The rig's mass, and with the search on the size it tries first |
 | `rig_size_min_kg` | `500.0` | The smallest rig the search may pick. A judgement, and ordinary asteroids feel it |
-| `rig_size_max_kg` | `16_000.0` | The largest |
+| `rig_size_max_kg` | `32_000.0` | The largest |
 | `size_ep_on_flown_load` | `True` | Size the electric stage on the fuel the mission burns. **Default since calc v1.52.0**; `False` is the earlier model, whose engine is far too small wherever the return fuel is made at the asteroid. See [Low-thrust trip time](MODEL.md#gaps-in-what-the-model-charged-for) |
 | `search_burn_time` | `True` | Give each asteroid the burn time that makes its best mission, between `burn_time_min_yr` and `burn_time_max_yr`, instead of `ep_target_thrust_yr` for all. **Default since calc v1.52.0**; `False` burns the one time. See [the searches](MODEL.md#so-are-the-burn-time-the-power-supply-and-the-load) |
 | `ep_target_thrust_yr` | `3.0` | How long an electric stage may burn, and with the search on the time it tries first |

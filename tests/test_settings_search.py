@@ -68,11 +68,11 @@ def rigs(cost, **settings):
     return (best and best[0]), [a[0] for a in asked]
 
 
-@pytest.mark.parametrize("at", [500, 760, 2000, 2500, 5100, 9000, 16000])
+@pytest.mark.parametrize("at", [500, 760, 2000, 2500, 5100, 9000, 16000, 32000])
 def test_it_ends_near_the_best_size_and_tries_each_once(at):
     best, asked = rigs(lambda kg: 2.0 + math.log(kg / at) ** 2)
-    assert asked[:6] == [2000, 4000, 1000, 8000, 500, 16000]
-    assert len(asked) <= 10
+    assert asked[:7] == [2000, 4000, 1000, 8000, 500, 16000, 32000]
+    assert len(asked) <= 11
     assert abs(math.log2(best / at)) <= 0.13
 
 
@@ -99,7 +99,7 @@ def test_the_limits_and_the_configured_size_hold():
     # a first size outside the limits is still the first
     _best, asked = rigs(lambda kg: 2.0, mining_hardware_kg=300.0,
                         rig_size_narrowing_rounds=0)
-    assert asked[0] == 300 and all(500 <= kg <= 16000 for kg in asked[1:])
+    assert asked[0] == 300 and all(500 <= kg <= 32000 for kg in asked[1:])
 
 
 def test_a_search_held_to_one_size_prices_that_one():
@@ -124,7 +124,7 @@ def test_rig_and_burn_time_are_found_together(kg, yr):
     best, asked = search(lambda k, y, _s: 2.0 + math.log(k / kg) ** 2 + math.log(y / yr) ** 2
                          + 0.5 * math.log(k / kg) * math.log(y / yr))
     assert abs(math.log2(best[0] / kg)) <= 0.26 and best[1] == yr
-    assert len(asked) <= 24
+    assert len(asked) <= 25
 
 
 def test_a_body_only_a_longer_burn_can_reach_is_found():
@@ -140,7 +140,7 @@ def test_a_reactor_is_kept_only_where_it_is_better():
     best, asked = search(lambda k, y, s: 9.0 if s == "fission" else 2.0, ("solar", "fission"))
     assert best == (2000, 3.0, "solar")
     # one round of sizes says so; nothing closes in on a loser
-    assert sum(s == "fission" for _k, _y, s in asked) == 6
+    assert sum(s == "fission" for _k, _y, s in asked) == 7
 
 
 def test_the_rig_is_chosen_at_the_burn_that_wins():

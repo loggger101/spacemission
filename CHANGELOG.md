@@ -41,8 +41,8 @@ places to sell.
     step and goes on, to 156 passes at most.
 - **A mission whose stage would burn more than 1% past `ep_target_thrust_yr` is refused.**
 - **`search_rig_size`** (True; False flies `mining_hardware_kg` for all, as calc 1.51.0).
-  The 2,000 kg rig first, then 4,000, 1,000, 8,000, 500 and 16,000, then
-  `rig_size_narrowing_rounds` (2) rounds of the sizes between, ten at most, each a whole
+  The 2,000 kg rig first, then 4,000, 1,000, 8,000, 500, 16,000 and 32,000, then
+  `rig_size_narrowing_rounds` (2) rounds of the sizes between, eleven at most, each a whole
   search. A rig costs and digs in proportion to its mass, so this is also the search over
   how many rigs a ship carries. No body gets worse.
 - **The pre-filter and the combo bound know the lightest stage a mission can carry**, so
@@ -77,7 +77,7 @@ of the last full run:
   of capital is charged. It is not moved.
 - **Small rigs suit ordinary bodies, and the smallest is a judgement.** 28% to 51% of the
   sampled bodies end at `rig_size_min_kg`, 500 kg. One of the 2,400 leaders does.
-  Ten end at 16,000, all at `earth_surface`. With 1,000 kg as the smallest,
+  Ten end at 16,000, the largest it could then be, all at `earth_surface`. With 1,000 kg as the smallest,
   `mars_surface`'s best case is 1.5190x and the other seven are the same.
 - No mission is viable.
 - **Time:** 3.2 to 4.7 times the processor time of 0.6.0 on the same 20,000 (the stage
@@ -168,9 +168,9 @@ leaders, and 200 spread over the catalog:
 - **The three limits are scenarios, and the result leans on them.** Of 191 ordinary
   asteroids at `cislunar`, 179 fly all eight launches. With no cost of capital a long
   programme costs nothing extra, so nearly every one takes the 30 years it is given.
-  The hold is still a quarter of one fairing whatever the launches, and it is now what limits
-  half of the leading missions to `cislunar` (149 of 300) and most of those to `geo` (233 of
-  300) and `leo` (199); none is over it.
+  With a quarter of one fairing for a hold, whatever the launches, it was the hold that
+  limited half of the leading missions to `cislunar` (149 of 300) and most of those to `geo`
+  (233 of 300) and `leo` (199), which the next section is about.
   The best of 100 leaders with one of them moved, and none is as dear as having no depot:
 
 | | `cislunar` | `mars_orbit` | `lunar_surface` |
@@ -184,6 +184,34 @@ leaders, and 200 spread over the catalog:
 | 2 years between trips | 2.9188x | 2.9675x | the same |
 | programmes of 15 years | 3.3422x | 3.2726x | 4.4775x |
 | programmes of 10 years | 3.3458x | 3.3109x | 4.4775x |
+
+### A hold in pieces
+
+- **`hold_in_pieces`** (True; False is one piece). A ship that stays in orbit has its hold in
+  as many pieces as it has launches, joined there. The search flies 1, 2, 4 and 8 pieces
+  after one another and the load search then takes what pays; `hold_pieces` is how many the
+  cargo fills, and each is a launch.
+- **`hold_fairing_share`** (0.25) is the share of a fairing one piece takes, until now a
+  number in the code.
+
+With everything above on, 300 leaders and 300 spread over the catalog:
+
+| destination | best case | median leader | best ordinary one | ordinary ones that gain |
+|---|---|---|---|---|
+| `cislunar` | 2.8322x to 2.5688x | -7.0% | 5.9985x, the same | 73 of 289 |
+| `mars_orbit` | 2.8348x to 2.6492x | -8.0% | 3.9462x to 3.7338x | 162 of 298 |
+| `geo` | 4.1254x, the same | -0.4% | 8.8401x, the same | 4 of 299 |
+| `gto` | 5.2994x to 4.7057x | -7.6% | 10.9994x to 10.7975x | 56 of 299 |
+| `leo` | 9.1806x to 8.7186x | -1.6% | 18.3792x, the same | 2 of 299 |
+
+- No mission of the 2,984 is dearer for it. The three other destinations have one piece and
+  do not move.
+- **What limits a leader is no longer the hold**: 25 of 300 at `cislunar`, 38 at `geo`, 37 at
+  `leo`. Two or three pieces are what most take, and five at `leo`.
+- **The launches are full all the same.** Of the missions looked at one by one, one flew a
+  launch its weight did not need, and those with a hold in pieces filled their rockets nine
+  tenths or better in the middle. So paying for a launch by the kilogram flatters none.
+- It takes about 1.6 times as long.
 
 ### What the asteroid is made of
 
@@ -209,10 +237,10 @@ spread over the catalog:
 | `earth_surface` | 4646x to 4646x | +0.01% | 7014x to 7014x | -14.0% |
 
 **With everything on**, the best of all 300 leaders (400 of the surfaces' 1,183):
-`cislunar` 2.8322x, `mars_orbit` 2.8348x, `lunar_surface` 4.0351x, `geo` 4.1254x, `gto`
-5.2994x, `mars_surface` 6.6631x, `leo` 9.1806x. No mission is viable.
+`cislunar` 2.5688x, `mars_orbit` 2.6492x, `lunar_surface` 4.0351x, `geo` 4.1254x, `gto`
+4.7057x, `mars_surface` 6.6631x, `leo` 8.7186x. No mission is viable.
 
-With `allow_development_hardware` off six of those seven are the same: one of the 2,300
+With a hold in one piece and `allow_development_hardware` off six of the seven were the same: one of the 2,300
 leaders flies any. At `mars_surface` one leader does 1.6% better without it, 6.6305x, because
 the search went another way and stopped beside the best. More to choose from can cost a body
 that much.
