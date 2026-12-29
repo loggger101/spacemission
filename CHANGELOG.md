@@ -220,11 +220,19 @@ that much.
 Most asteroids move by a few percent either way, because what was called rock now has a name
 and a price of its own. The furthest is one at `lunar_surface`, 28% dearer.
 
-### Programmes that share the markets
+### A ninth destination: the solar system
 
-- **`spacemission.economy`**, which no run calls: every destination a hub that buys so much a
-  year, and programmes to all of them picked one at a time in what the others left. The best
-  ratio is at two programmes, 2.774x; MODEL.md has the forty.
+- **`delivery_destination` takes `solar_system`**, with spacevalue's table of the same name.
+  Every asteroid is tried at the seven hubs in space and its row is the best one's, with
+  seven columns more, `ratio_at_leo` to `ratio_at_mars_surface`. Held to the seven runs by
+  themselves: 2,827 asteroids, 455,387 cells, none different.
+- **Then programmes to all of the hubs, in markets they share** (`spacemission.economy`):
+  each hub buys so much a year, and the programmes are picked one at a time in what the
+  others left. New: `economy_programmes` (40), `economy_offers` (30) and three tables,
+  `economy_programmes.csv`, `economy_hubs.csv` and `economy_goods.csv`. The best ratio is at
+  two programmes, 2.774x; MODEL.md has the forty.
+- `DESTINATIONS` and `HUBS` name them; `DELIVERY_ARCHITECTURES` still has eight rows, since
+  nothing is delivered to the solar system itself.
 
 **With everything off** every row is calc 1.51.0's to the bit: `verify.py`'s four cells.
 

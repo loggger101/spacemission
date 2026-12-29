@@ -858,6 +858,11 @@ DELIVERY_ARCHITECTURES: Dict[str, dict] = {
 # in v1.18.0 phasing its launch windows against Earth because the test that
 # picked Mars named `mars_surface` and nothing else.  A destination that forgets
 # to declare this now fails loudly on the way in, next to the table it forgot.
+assert all("window_phasing_au" in a for a in DELIVERY_ARCHITECTURES.values()), (
+    "DELIVERY_ARCHITECTURES entries missing window_phasing_au: %s"
+    % sorted(k for k, a in DELIVERY_ARCHITECTURES.items()
+             if "window_phasing_au" not in a))
+
 # Every place in space that buys, and all of them at once as one economy (economy.py):
 # what `delivery_destination` may be.  Nothing is delivered to "solar_system" itself,
 # so it has no architecture; a run of it is a run to each hub.
@@ -865,11 +870,6 @@ HUBS = tuple(name for name, arch in DELIVERY_ARCHITECTURES.items()
              if not arch["returns_to_earth"])
 SOLAR_SYSTEM = ready.SOLAR_SYSTEM
 DESTINATIONS = (*DELIVERY_ARCHITECTURES, SOLAR_SYSTEM)
-
-assert all("window_phasing_au" in a for a in DELIVERY_ARCHITECTURES.values()), (
-    "DELIVERY_ARCHITECTURES entries missing window_phasing_au: %s"
-    % sorted(k for k, a in DELIVERY_ARCHITECTURES.items()
-             if "window_phasing_au" not in a))
 
 
 _ARCH_BY_RAW_KEY: Dict[Any, dict] = {}

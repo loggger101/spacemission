@@ -53,6 +53,10 @@ both what the cargo sells for (Stage 2) and what the mission costs to fly
 MASTER_CONFIG.delivery_destination = "cislunar"   # writes Stage 2 and Stage 4
 ```
 
+There are eight places to sell, and a ninth choice, `solar_system`, which is every one of
+them but Earth's surface in one run; see
+[The solar system as one economy](#the-solar-system-as-one-economy).
+
 Setting only one is the classic error; it prices the cargo at a depot while
 still paying to land it in Utah. Stage 4's `destination_check()` refuses to
 let that pass quietly and leaves the warning in the result's manifest, and
@@ -601,8 +605,23 @@ corrections that reshaped them, are in
 
 A row of a result is priced as if its programme were the only one there is. That is right
 for ranking asteroids, and wrong once two of them fly: both would sell to the whole of the
-same market, and both would pay to develop the same ship. `spacemission.economy` flies
-them together. No run calls it; it starts from results that are there already.
+same market, and both would pay to develop the same ship.
+
+**`solar_system` is a destination that flies them together.** It is chosen like any other
+and reads Stage 2's `solar_system` table, which holds every hub's prices. A run of it does
+two things:
+
+1. **Every asteroid is tried at every hub.** Its row is its best one, named in
+   `delivery_destination` and the same to the bit as that hub's own run gives it, with what
+   it came to at each of the seven beside it (`ratio_at_leo` and so on). One run of it can
+   be laid beside the seven by themselves.
+2. **Then programmes fly to all the hubs at once**, `economy_programmes` of them, each hub
+   offering its `economy_offers` best asteroids. They are written to
+   `economy_programmes.csv`, `economy_hubs.csv` and `economy_goods.csv`, and the manifest
+   says how many programmes made the best ratio.
+
+The first takes as long as the seven runs do. The second takes minutes, the same for a
+small catalog and a big one. It can also be flown from results that are there already:
 
 ```
 python -m spacemission.economy --inputs TABLES --prices "PRICES/{}.csv" --results "OUT/{}.csv" --output ECONOMY
@@ -614,7 +633,9 @@ python -m spacemission.economy --inputs TABLES --prices "PRICES/{}.csv" --result
 - **What one programme sells, the next one cannot.** It takes its kilograms a year out of
   the hub's market for good. Its asteroid is smaller by the rock it dug, and may supply
   other hubs with what is left.
-- **The ship and the mining software are developed once**, by whoever flies first.
+- **The ship and the mining software are developed once.** `ratio`, a programme's own,
+  leaves that out, and `economy_ratio`, everything flown so far, has it: so the first
+  programme by itself reads higher in the second.
 - **The best offer in the whole solar system flies next**, over every asteroid and hub at
   once, and is worked out again in what the others left. A smaller market may want a
   smaller load, another fleet or another asteroid.
