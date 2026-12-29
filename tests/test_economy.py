@@ -226,18 +226,21 @@ def test_a_hub_that_was_supplied_wants_more(worlds):
 
 
 def test_an_offer_nobody_could_fly_is_asked_again_once_the_hub_has_grown(worlds, monkeypatch):
-    """A market can only shrink, until it grows: then what was dropped may do."""
+    """`big` wants more of a market than there is, until `small` has made the hub grow."""
     once = calc.evaluate_asteroid
 
     def picky(target, catalogs, config, combos):
-        """`big` will not fly to a full market."""
+        """One mission, for `big` only to a market of 1,100 kg or more."""
         left = catalogs["minerals"]["annual_market_kg"].iloc[0]
-        if target["designation"] == "big" and left < 300.0:
+        if target["designation"] == "big" and left < 1100.0:
             return None
         return once(target, catalogs, config, combos)
     monkeypatch.setattr(calc, "evaluate_asteroid", picky)
-    assert len(economy.fly(worlds(small=4000.0, big=4100.0), 9).programmes) == 2
-    assert len(economy.fly(grown(worlds(small=4000.0, big=4100.0)), 9).programmes) == 4
+    offers = dict(small=4000.0, big=100.0)
+    assert len(economy.fly(worlds(**offers), 9).programmes) == 2
+    out = economy.fly(grown(worlds(**offers), 0.2), 9).programmes
+    assert [round(cost) for cost in out["total_cost_usd"]] == [4005, 105, 4005, 105]
+    assert out["ratio"][1] < out["ratio"][0]
 
 
 def test_growth_below_nothing_is_refused():
