@@ -317,7 +317,12 @@ to a stride of 20,000 (1,200 more before, 2,400 more after):
 
 **No result moved:** 1,800 asteroids at each of the eight are the same to the bit before and
 after, and a build that searches what the closer test rules out as well found no winner
-among it in 1,100 at each.
+among it in 1,100 at each. So are twelve at each in Python, and an economy of 80
+programmes, 16,110 cells. `verify.py check` passes against the tree before, and the bounds
+hold at all eight. Of the gate's 127 steps, run in one go, one failed: the shared ladder
+told check 8 of a sale each time it was asked, where the general one tells it once. No
+result had moved; it tells it once now, and the engine's unit test compares the two lists
+as they stand and not without their repeats.
 
 **With everything off** every row is calc 1.51.0's to the bit: `verify.py`'s four cells.
 
