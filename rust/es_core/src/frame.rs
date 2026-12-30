@@ -1055,10 +1055,19 @@ impl M3fHandle {
         Ok(Some(p))
     }
 
-    /// L2 of COMBO_LOOP.md: `.bound(cand)` for a candidate already read.
+    /// L2 of COMBO_LOOP.md: `.bound(cand)` for a candidate already read, as far as
+    /// `Parsed::bound_on_the_way` goes; `bound_rest` is the rest.
     pub(crate) fn bound_native(&self, x: &evaluator::Cand, keep: &mut Option<reach::Flight>) -> Option<(f64, f64)> {
         match &self.p {
             Ok(p) => p.bound_on_the_way(x, keep),
+            Err(_) => None,
+        }
+    }
+
+    /// The rest of the bound that `bound_native` began.
+    pub(crate) fn bound_rest(&self, x: &evaluator::Cand, keep: &Option<reach::Flight>, first: (f64, f64)) -> Option<(f64, f64)> {
+        match &self.p {
+            Ok(p) => p.bound_at_the_load(x, keep, first),
             Err(_) => None,
         }
     }
@@ -1498,10 +1507,26 @@ impl Parsed {
     /// (its Δv, aero, ISRU and shield fraction): the key no result of this
     /// combo can beat, line for line.  None where Python must answer.
     pub(crate) fn bound(&self, x: &evaluator::Cand) -> Option<(f64, f64)> {
-        self.bound_on_the_way(x, &mut None)
+        let mut keep = None;
+        let first = self.bound_on_the_way(x, &mut keep)?;
+        self.bound_at_the_load(x, &keep, first)
     }
 
-    /// `bound`, keeping what `reaches` asks again once a key is in hand.
+    /// `bound` the rest of the way: `first`, or the one priced at the load flown
+    /// where that is lower.
+    fn bound_at_the_load(&self, x: &evaluator::Cand, keep: &Option<reach::Flight>, first: (f64, f64)) -> Option<(f64, f64)> {
+        if let Some(fl) = keep {
+            if let Some(flown) = self.payload_bound(x, &fl.pass1, fl.sc, fl.tps_frac, fl.payload_ub, fl.duration_floor)? {
+                if flown.0 < first.0 || (flown.0 == first.0 && flown.1 < first.1) {
+                    return Some(flown);
+                }
+            }
+        }
+        Some(first)
+    }
+
+    /// `bound` as far as the cheapest mission there is with the most cargo there is,
+    /// keeping what the rest and `reaches` go on from.  Never under `bound`.
     fn bound_on_the_way(&self, x: &evaluator::Cand, keep: &mut Option<reach::Flight>) -> Option<(f64, f64)> {
         let p = self;
         if !p.bound_applies? {
@@ -1719,11 +1744,6 @@ impl Parsed {
         };
         if payload_ub > 0.0 && gross_ub > 0.0 {
             *keep = Some(reach::Flight { pass1, sc, tps_frac, payload_ub, duration_floor });
-            if let Some(flown) = p.payload_bound(x, &pass1, sc, tps_frac, payload_ub, duration_floor)? {
-                if flown.0 < key.0 || (flown.0 == key.0 && flown.1 < key.1) {
-                    return Some(flown);
-                }
-            }
         }
         Some(key)
     }

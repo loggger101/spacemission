@@ -382,7 +382,9 @@ impl LoopGrid {
 
         // calc 1.49.12: pass 1 collects every slot that reaches the power
         // sources, with its bound, in loop order; nothing is searched yet.
-        struct Slot { ci: usize, di: usize, isru: bool, pm: usize, rtg: bool, b: Option<(f64, f64)>, fl: Option<frame::reach::Flight>, out: bool }
+        // `b` is the cheap half of the bound until `fine`: the rest is worked out
+        // for the slots the first half does not settle.
+        struct Slot { ci: usize, di: usize, isru: bool, pm: usize, rtg: bool, b: Option<(f64, f64)>, fl: Option<frame::reach::Flight>, fine: bool, near: bool, out: bool }
         let mut slots: Vec<Slot> = Vec::new();
         for (ci, &(pi, leo, leo_ok)) in self.combos.iter().enumerate() {
             let prop = &self.props[pi];
@@ -452,6 +454,9 @@ impl LoopGrid {
                                 }, &mut fl),
                                 _ => None,
                             };
+                            if native.is_none() {
+                                fl = None;
+                            }
                             bkey = Some(match native {
                                 Some(k) => {
                                     counts[1] += 1;
@@ -460,7 +465,7 @@ impl LoopGrid {
                                 None => bound.call1((ci, di, isru, pm))?.extract::<(f64, f64)>()?,
                             });
                         }
-                        slots.push(Slot { ci, di, isru, pm, rtg, b: bkey, fl, out: false });
+                        slots.push(Slot { ci, di, isru, pm, rtg, b: bkey, fine: fl.is_none(), fl, near: false, out: false });
                     }
                 }
             }
@@ -515,6 +520,27 @@ impl LoopGrid {
                 dv_capture_m_s: d.4, relax: false, layout: 0,
             }, fl, if key.0 == f64::NEG_INFINITY { None } else { Some(key) })
         };
+        // the rest of a slot's bound
+        macro_rules! refine {
+            ($k:expr) => {{
+                let k = $k;
+                let s = &slots[k];
+                let native = match (hold!(s.ci, s.isru), dv[s.di]) {
+                    (Some(hh), Some(d)) => hh.bound_rest(&Cand {
+                        dv_out_m_s: d.0, dv_ret_m_s: d.1, aero: Some(d.3), tps_frac: Some(d.2),
+                        isru: s.isru, power_rtg: s.rtg, target_ratio: 1.0, beneficiate: None,
+                        dv_capture_m_s: d.4, relax: false, layout: 0,
+                    }, &s.fl, s.b.unwrap()),
+                    _ => None,
+                };
+                let b = match native {
+                    Some(b) => b,
+                    None => bound.call1((s.ci, s.di, s.isru, s.pm))?.extract::<(f64, f64)>()?,
+                };
+                slots[k].b = Some(b);
+                slots[k].fine = true;
+            }};
+        }
         // the seed: of the slots that may beat the key in hand, the one with the
         // highest bound, the first of equals, searched first so its key also prunes
         // slots BEFORE its place (calc's `evaluate_asteroid` says why the winner
@@ -534,11 +560,21 @@ impl LoopGrid {
             if start_key.is_some() && tup_le(slots[k].b.unwrap(), start) {
                 break;
             }
-            if cfg!(feature = "audit_reach") || reaches(&slots[k], hold!(slots[k].ci, slots[k].isru), start) {
+            if slots[k].fine && slots[k].near {
                 seed = Some(k);
                 break;
             }
-            slots[k].out = true;
+            // whether it is in reach costs less to know than the rest of its bound
+            if !slots[k].near {
+                slots[k].near = true;
+                if !cfg!(feature = "audit_reach") && !reaches(&slots[k], hold!(slots[k].ci, slots[k].isru), start) {
+                    slots[k].out = true;
+                    continue;
+                }
+            }
+            if !slots[k].fine {
+                refine!(k);
+            }
         }
         let seeded = match seed {
             Some(k) => Some((k, search_slot!(&slots[k]))),
@@ -546,21 +582,19 @@ impl LoopGrid {
         };
         let seed_key = seeded.as_ref().map(|(_, (_, key))| *key);
         let mut seeded = seeded;
-        for (k, s) in slots.iter().enumerate() {
+        for k in 0..slots.len() {
             let mut beaten = None;
-            if s.out {
+            if slots[k].out {
                 continue;
             }
             if bound_on {
-                let b = s.b.unwrap();
-                if tup_le(b, best_key) {
-                    continue;
-                }
                 // before the seed's place, a bound strictly under its key loses to it
-                if let (Some((q, _)), Some(sk)) = (&seeded, seed_key) {
-                    if k < *q && tup_gt(sk, b) {
-                        continue;
-                    }
+                let loses = |b: (f64, f64)| tup_le(b, best_key) || match (&seeded, seed_key) {
+                    (Some((q, _)), Some(sk)) => k < *q && tup_gt(sk, b),
+                    _ => false,
+                };
+                if loses(slots[k].b.unwrap()) {
+                    continue;
                 }
                 let known = match (&seeded, seed_key) {
                     (Some((q, _)), _) if *q == k => None,
@@ -568,6 +602,7 @@ impl LoopGrid {
                     _ => Some(best_key),
                 };
                 if let Some(known) = known {
+                    let s = &slots[k];
                     if !reaches(s, hold!(s.ci, s.isru), known) {
                         if !cfg!(feature = "audit_reach") {
                             continue;
@@ -575,7 +610,14 @@ impl LoopGrid {
                         beaten = Some(known);
                     }
                 }
+                if !slots[k].fine {
+                    refine!(k);
+                    if loses(slots[k].b.unwrap()) {
+                        continue;
+                    }
+                }
             }
+            let s = &slots[k];
             let (result, key) = match &mut seeded {
                 Some((q, a)) if *q == k => (a.0.take(), a.1),
                 _ => search_slot!(s),
