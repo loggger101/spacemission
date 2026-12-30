@@ -2268,18 +2268,29 @@ def _flown_stage_floor(
     least stage W solves W = e x fuel(W), and nothing under it can fly.
 
     ONE STAGE flown home (or left there, when neither unit nor stage comes back)
-    is linear in its fuel, so W is one division.  TWO UNITS at the best split of
-    the time have launch mass e (sqrt(a) + sqrt(w b))^2, a the outbound fuel and
-    b the return (Cauchy-Schwarz, `_ep_units_kg`), and a grows with W: a
-    quadratic in sqrt(stack).  b is taken with the least return unit aboard.
-    The lesser of the layouts the settings allow is what is claimed.  Where a
-    kilogram of stage burns fuel that takes a kilogram of stage, no stage is
-    enough and the answer is infinite.
+    is linear in its fuel, so W is one division.  TWO UNITS, x left out there and
+    y flown home, burn within the time allowed only if e (a / x + b / y) <= 1,
+    whatever the split, with a the outbound fuel and b the return.  Both fuels
+    carry the units: with O the stack without them (the return fuel of all that
+    comes home in it) and D what flies home, a = push (O + x + w y) and
+    b = back (D + y).  With A = e push, B = e back and c = 1 - A - B that is
 
-    W and the watts rise with m and with `plant_kg` and are concave in them: the
-    linear case plainly, the other as the edge of W <= e (sqrt(a) + ...)^2, a
-    concave function of all three; a least of concave functions is concave.
-    `_payload_bound` needs both.
+        A (O + w y) / x + B D / y <= c
+
+    and the least of x + w y under it, the launch mass, is
+
+        (sqrt(A (O + w B D / c)) + sqrt(B D (w + A w / c)))^2 / c
+
+    at y = (B D + u) / c with the best u (the least of u p + q / u).  The least
+    of x + y, whose watts they are, has 1 for the lone w.  The lesser of the
+    layouts the settings allow is what is claimed.  Where a kilogram of stage
+    burns fuel that takes a kilogram of stage, no stage is enough and the answer
+    is infinite.
+
+    W and the watts rise with m and with `plant_kg` and are concave in them: O
+    and D are linear in both, and (sqrt(p) + sqrt(q))^2 is p + q and twice their
+    geometric mean; a least of concave functions is concave.  `_payload_bound`
+    needs both.
     """
     eff_used, thruster_kg_per_n, ppu_kg_per_kw = _ep_device_consts(
         True, sizing_consts[1], sizing_consts[2], ops[3], ops[4], ops[6])
@@ -2299,25 +2310,27 @@ def _flown_stage_floor(
     two = bool(config.separate_ep_units)
     home = bool(two or config.carry_ep_home)
     left_one = 1.0 - e_kg * (push * w + back if home else push)
-    left_out = 1.0 - e_kg * push
-    left_ret = 1.0 - e_kg * back
+    out, ret = e_kg * push, e_kg * back        # what a kg out there, or flown home, needs
+    left_two = 1.0 - out - ret
+    if two and left_two > 0.0:
+        both = out * w / left_two
+        load_ret = w * ret / left_two
+        launch_ret, watts_ret = ret * (w + both), ret * (1.0 + both)
 
     def stage(m: float, plant_kg: float) -> Tuple[float, float]:
         """The least `(launch mass, watts)` under payload m."""
         dry = grow * m + d0
         others = rig + plant_kg + w * dry - m
-        ret = back * dry
         kg = fuel = math.inf
         if left_one > 0.0:
-            fuel = (push * others + ret) / left_one
+            fuel = (push * others + back * dry) / left_one
             kg = (w if home else 1.0) * (e_kg * fuel)
-        if two and left_out > 0.0 and left_ret > 0.0:
-            ret = ret / left_ret
-            half = e_kg * math.sqrt(push * w * ret)
-            root = (half + math.sqrt(half * half + left_out
-                                     * (others + e_kg * w * ret))) / left_out
-            units_kg = root * root - others
-            units_fuel = push * (others + units_kg) + ret
+        if two and left_two > 0.0:
+            root = math.sqrt(out * (others + load_ret * dry))
+            units = root + math.sqrt(launch_ret * dry)
+            units_kg = units * units / left_two
+            units = root + math.sqrt(watts_ret * dry)
+            units_fuel = units * units / left_two / e_kg
             if units_kg < kg:
                 kg = units_kg
             if units_fuel < fuel:

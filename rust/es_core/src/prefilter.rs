@@ -167,7 +167,8 @@ pub(crate) const BURN_RTOL: f64 = 0.01;
 /// is the proof.
 pub(crate) struct FlownFloor {
     e_kg: f64, e_w: f64, back: f64, push: f64, w: f64, grow: f64, rig: f64, d0: f64,
-    two: bool, home: bool, left_one: f64, left_out: f64, left_ret: f64,
+    two: bool, home: bool, left_one: f64, out: f64, left_two: f64,
+    load_ret: f64, launch_ret: f64, watts_ret: f64,
 }
 
 /// `_flown_stage_floor(...)`; None where Python would raise or `pass1` is a
@@ -191,12 +192,19 @@ pub(crate) fn flown_stage_floor(
     let push = k_out * (r_out - 1.0);
     let w = ks * (if isru { 1.0 } else { r_ret });
     let home = two || carry;
+    let (out, ret) = (e_kg * push, e_kg * back);
+    let left_two = 1.0 - out - ret;
+    let (mut load_ret, mut launch_ret, mut watts_ret) = (0.0, 0.0, 0.0);
+    if two && left_two > 0.0 {
+        let both = out * w / left_two;
+        load_ret = w * ret / left_two;
+        (launch_ret, watts_ret) = (ret * (w + both), ret * (1.0 + both));
+    }
     Some(FlownFloor {
         e_kg, e_w, back, push, w, grow: 1.0 + py_max(0.0, structure_frac),
         rig: c.mining_hardware_kg, d0: c.return_vehicle_dry_kg, two, home,
         left_one: 1.0 - e_kg * (if home { push * w + back } else { push }),
-        left_out: 1.0 - e_kg * push,
-        left_ret: 1.0 - e_kg * back,
+        out, left_two, load_ret, launch_ret, watts_ret,
     })
 }
 
@@ -206,18 +214,17 @@ impl FlownFloor {
         let s = self;
         let dry = s.grow * m + s.d0;
         let others = s.rig + plant_kg + s.w * dry - m;
-        let mut ret = s.back * dry;
         let (mut kg, mut fuel) = (f64::INFINITY, f64::INFINITY);
         if s.left_one > 0.0 {
-            fuel = (s.push * others + ret) / s.left_one;
+            fuel = (s.push * others + s.back * dry) / s.left_one;
             kg = (if s.home { s.w } else { 1.0 }) * (s.e_kg * fuel);
         }
-        if s.two && s.left_out > 0.0 && s.left_ret > 0.0 {
-            ret /= s.left_ret;
-            let half = s.e_kg * (s.push * s.w * ret).sqrt();
-            let root = (half + (half * half + s.left_out * (others + s.e_kg * s.w * ret)).sqrt()) / s.left_out;
-            let units_kg = root * root - others;
-            let units_fuel = s.push * (others + units_kg) + ret;
+        if s.two && s.left_two > 0.0 {
+            let root = (s.out * (others + s.load_ret * dry)).sqrt();
+            let units = root + (s.launch_ret * dry).sqrt();
+            let units_kg = units * units / s.left_two;
+            let units = root + (s.watts_ret * dry).sqrt();
+            let units_fuel = units * units / s.left_two / s.e_kg;
             if units_kg < kg {
                 kg = units_kg;
             }
