@@ -161,6 +161,13 @@ One new native entry point, called once per body:
   what it costs now and never changes an answer.
 - **A measurement switch** (`_NATIVE_LOOP`, read per body, never a fallback),
   as `_NATIVE_SEARCH` and `_NATIVE_BOUND` are.
+- **One test the Python loop does not make** (engine 1.1.0, `reach.rs`): a slot
+  the bound leaves open is asked whether anything it can fly beats the key in
+  hand, and skipped on a no. A skipped slot is one that would have lost, so the
+  loops still answer the same. The proof is in the file's head, and it is held by
+  `--features audit_reach`, which searches the skipped slots too and raises if
+  one wins. After a change there, or to a cost the mission pays, fly that build
+  at every destination, not at cislunar alone.
 
 ## What reads the loop today (and must keep working)
 

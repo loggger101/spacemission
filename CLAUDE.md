@@ -363,6 +363,10 @@ there first. `rust.yml` runs the check on Linux.
   proof is the refusal of a burn past `_BURN_RTOL`: change one, re-prove the
   other. Claiming no stage there made a run with a searched rig 7 to 15 times
   as long.
+- **A cost the model stops charging makes the engine's `reach.rs` wrong, and
+  nothing in Python shows it**: that test has no twin here. After such a change
+  build it with `--features audit_reach` and fly every destination
+  (`rust/es_core/COMBO_LOOP.md`).
 - A pre-filter proven against the loop is not proven against the problem: the
   prune and the loop can be wrong together and check 2 cannot see it.
 - A damped loop must converge; an undamped one may fly its last pass. At step

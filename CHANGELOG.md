@@ -286,6 +286,39 @@ and a price of its own. The furthest is one at `lunar_surface`, 28% dearer.
 - `DESTINATIONS` and `HUBS` name them; `DELIVERY_ARCHITECTURES` still has eight rows, since
   nothing is delivered to the solar system itself.
 
+### Faster, with the same answers
+
+Everything above made a run about 100 times the work of 0.6.0's an asteroid. Five times
+less of it is done now:
+
+- **What cannot win is not flown.** Once an asteroid has a mission, each design the bound
+  leaves open is asked again, more closely, whether anything it can fly is better. Of the
+  designs that were searched at `cislunar` one in seven still is, at `geo` one in ten
+  (`rust/es_core/src/reach.rs`).
+- **The least electric stage a mission can fly** (`_flown_stage_floor`) solves the way out
+  and the way back together. It left out the fuel the unit for the way back burns on the
+  way out.
+- **A solve that would repeat another** is not made, and what the rungs of the programme
+  ladder share is worked out once.
+
+**Measured** in Rust on 12 processes, as the seconds each asteroid past the first 600 adds
+to a stride of 20,000 (1,200 more before, 2,400 more after):
+
+| destination | before, ms | after, ms |
+|---|---|---|
+| `cislunar` | 94.7 | 20.1 |
+| `geo` | 161.2 | 24.0 |
+| `mars_orbit` | 175.8 | 33.2 |
+| `gto` | 165.2 | 29.3 |
+| `leo` | 146.7 | 21.3 |
+| `lunar_surface` | 28.3 | 7.1 |
+| `mars_surface` | 44.0 | 11.5 |
+| `earth_surface` | 43.7 | 19.3 |
+
+**No result moved:** 600 asteroids at each of the eight are the same to the bit before and
+after, and a build that searches what the closer test rules out as well found no winner
+among it in 1,100 at each.
+
 **With everything off** every row is calc 1.51.0's to the bit: `verify.py`'s four cells.
 
 **An older limit stays:** a load that swings is repaired four times at most. In 1,920

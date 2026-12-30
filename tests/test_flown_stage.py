@@ -158,8 +158,7 @@ def drag(cascade, isru):
 
 @pytest.mark.parametrize("isru", [False, True])
 def test_the_floor_is_under_every_stage_and_close_to_the_least(isru):
-    """Under both layouts at every load, by no more than the 1% it allows for
-    and the return unit's own fuel."""
+    """Under both layouts at every load, by no more than the 1% it allows for."""
     seen = 0
     for out in (1.05, 1.2, 1.6, 1.9, 2.3):
         for ret in (1.02, 1.15, 1.3, 1.7):
@@ -183,8 +182,45 @@ def test_the_floor_is_under_every_stage_and_close_to_the_least(isru):
                     # no closer where the stage is most of what it pushes: a
                     # hundredth of its time is then worth far more than that
                     if kg < 1_500.0:
-                        assert kg >= 0.93 * min(f[0] for f in found)
+                        assert kg >= 0.97 * min(f[0] for f in found)
     assert seen > 100
+
+
+def test_two_units_are_the_lightest_pair_there_is():
+    """The formula against a search over every pair: x left out there and y flown
+    home burn their fuel in time only if e (a / x + b / y) <= 1."""
+    r, seen = random.Random(1521), 0
+    slack = (1.0 + calc._BURN_RTOL) * (1.0 + calc._BOUND_REL)
+    for _ in range(60):
+        cascade = ratios(r.uniform(1.05, 2.0), r.uniform(1.02, 1.6))
+        m, plant = 10 ** r.uniform(1, 4.5), 10 ** r.uniform(0, 3.5)
+        e = calc._ep_stage_kg({"m_outbound_prop": 1.0, "m_return_prop": 0.0}, SIZING[4],
+                              SIZING[1], 12.0, OPS[6], SIZING[2], CONFIG)[0] / slack
+        push = cascade["k_out"] * (cascade["r_out"] - 1.0)
+        back = cascade["k_ret"] * (cascade["r_ret"] - 1.0)
+        w = drag(cascade, False)
+        dry = m * (1.0 + STACK["structure_frac"]) + CONFIG.return_vehicle_dry_kg
+        rest = CONFIG.mining_hardware_kg + plant + w * dry - m
+
+        def pair(y):
+            """Launch mass with a return unit of y, the least x beside it."""
+            left = 1.0 - e * back * (dry + y) / y - e * push
+            return e * push * (rest + w * y) / left + w * y if left > 0.0 else math.inf
+
+        steps = [10 ** (k / 400.0) for k in range(-400, 2801)]
+        best = min(steps, key=pair)
+        for width in (1e-2, 1e-4, 1e-6):
+            best = min((best * (1.0 + width * k / 50.0) for k in range(-100, 101)), key=pair)
+        kg = floor(cascade)(m, plant)[0]
+        if pair(best) == math.inf:
+            continue
+        assert kg <= pair(best) * (1.0 + 1e-9)
+        one = floor(cascade, config=dataclasses.replace(
+            CONFIG, separate_ep_units=False, carry_ep_home=True))(m, plant)[0]
+        if one > pair(best) * 1.0001:
+            seen += 1
+            assert kg == pytest.approx(pair(best), rel=1e-6)
+    assert seen > 10
 
 
 def test_the_floor_is_infinite_where_no_stage_is_enough():

@@ -14,6 +14,7 @@ whose native loop never flies a body's first Delta-v option, or a
 `planted_prep_defect` one, whose handles launch a combo at a price one ulp off,
 or a `planted_start_defect` one, whose rig sizes start from too good a key,
 or a `planted_hold_defect` one, whose pieces of hold come up on no launch,
+or a `planted_reach_defect` one, whose closer test rules out too much,
 or a `planted_link_defect` one, whose winner loses its `volume_fits` mark)
 exits 0 only if some result differs, or some native winner's full evaluation
 differs from its key (`_check_winner`, which raises in a real run).  A run in which the native loop answered no body fails:

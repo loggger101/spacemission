@@ -104,6 +104,9 @@ planted_loop_skip = []
 # ...and in the key a rig size starts from (calc 1.52.0): 2% better than it is,
 # so a size that beats the last by less is passed over.
 planted_start_defect = []
+# ...and in the closer test of a combo (reach.rs, engine 1.1.0): every cost a quarter
+# up, so a mission that beats the one in hand by less is never searched.
+planted_reach_defect = []
 
 [profile.release]
 # No fast-math, no FMA contraction: rustc never fuses a*b+c unless asked, and

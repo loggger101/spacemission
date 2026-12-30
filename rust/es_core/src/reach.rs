@@ -131,7 +131,7 @@ struct Reach<'a> {
     fl: Flight,
     cap: i64,
     // per kilogram
-    f: f64, grow: f64, beta: f64, per_payload: f64, base_home: f64, budget: f64, d0: f64, tank_frac: f64,
+    f: f64, grow: f64, beta: f64, per_payload: f64, base_home: f64, budget: f64, d0: f64,
     per_kg: f64, hub_kg: f64, out_tank: f64, freight: f64, capsule_kg: f64, stage_w_usd: f64,
     // the dig
     rate: f64, feed_floor: f64, feed_ub: f64, stay_least: f64, travel: f64,
@@ -301,7 +301,7 @@ impl<'a> Reach<'a> {
             p, cin, x: x_, flown, fl: *fl, cap: evaluator::py_int(o.max_trips_raw)?.max(1),
             f, grow, beta, per_payload: home * grow - 1.0, base_home: home * d0,
             budget: c.leo_cap * (1.0 + p.rtol) * UP / (k_out * r_out) - p.mhk - home * d0,
-            d0, tank_frac, per_kg, hub_kg, out_tank, freight: freight.unwrap_or(0.0), capsule_kg,
+            d0, per_kg, hub_kg, out_tank, freight: freight.unwrap_or(0.0), capsule_kg,
             stage_w_usd: o.power_per_w * ep_rated + o.ep_drive_per_kw / 1000.0,
             rate, feed_floor, feed_ub, stay_least, travel: py_max(0.0, fl.duration_floor - stay_least) / UP,
             plant_kg_w, plant_usd_w: if plant_usd_w >= 0.0 { plant_usd_w } else { 0.0 }, dig_w,
@@ -469,7 +469,8 @@ impl<'a> Reach<'a> {
                 usd = py_min(usd, l.fixed + had - l.rig_saves);
             }
         }
-        let total = (1.0 + cin.contingency_fraction) * (usd + rest) * (1.0 - REL);
+        let total = (1.0 + cin.contingency_fraction) * (usd + rest) * (1.0 - REL)
+            * (if cfg!(feature = "planted_reach_defect") { 1.25 } else { 1.0 });
         !(total >= times * load.usd * UP + spare)
     }
 

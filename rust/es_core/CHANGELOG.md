@@ -41,6 +41,21 @@ For spacemission 0.7.0.
 - The hold's refining answers the kilograms the plant works on and the water in the cargo
   besides its energy, which is what lets rock go through it.
 - `gate/`'s adapters read all of it from calc's own values.
+- Faster, with the same answers:
+  - `flat.rs`: with no learning curve, no interest and no reliability a rung of the
+    programme ladder costs a constant and two divisions, so the constant is worked out once
+    for every fleet that shares it. The general code answers for everything else.
+  - `repeats.rs`: a solve is not made again where nothing in it read the one input that
+    changed, the engines' layout or the ratio asked for.
+  - `reach.rs`: once a mission is in hand, each combo the bound leaves open is asked again
+    whether any mission it can fly is better, one stretch of digging at a time. A no is
+    never searched.
+  - Only the cheap half of a combo's bound is worked out for every combo, and the rest
+    where the closer test says yes. The bound itself is what it was, and calc's Python
+    twin of it is held to the same bits.
+- `audit_reach`, a build that searches what `reach.rs` rules out as well and stops the run
+  if any of it wins, and `planted_reach_defect`, the gate's fault in it. `reach.rs` has no
+  twin in Python: this is what holds it.
 
 ## 1.0.0 - 2026-12-26
 
