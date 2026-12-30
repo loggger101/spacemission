@@ -22,6 +22,8 @@
 //! from its parent only in its own arguments (`Args`).
 
 use crate::{cost, evaluator, helpers, ladder, repeats, sizing};
+#[path = "reach.rs"]
+pub(crate) mod reach;
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyTuple};
@@ -1054,10 +1056,18 @@ impl M3fHandle {
     }
 
     /// L2 of COMBO_LOOP.md: `.bound(cand)` for a candidate already read.
-    pub(crate) fn bound_native(&self, x: &evaluator::Cand) -> Option<(f64, f64)> {
+    pub(crate) fn bound_native(&self, x: &evaluator::Cand, keep: &mut Option<reach::Flight>) -> Option<(f64, f64)> {
         match &self.p {
-            Ok(p) => p.bound(x),
+            Ok(p) => p.bound_on_the_way(x, keep),
             Err(_) => None,
+        }
+    }
+
+    /// `Parsed::reaches`: false only where nothing `x` can fly beats `key`.
+    pub(crate) fn reaches(&self, x: &evaluator::Cand, fl: &reach::Flight, key: (f64, f64)) -> bool {
+        match &self.p {
+            Ok(p) => p.reaches(x, fl, key),
+            Err(_) => true,
         }
     }
 
@@ -1488,6 +1498,11 @@ impl Parsed {
     /// (its Δv, aero, ISRU and shield fraction): the key no result of this
     /// combo can beat, line for line.  None where Python must answer.
     pub(crate) fn bound(&self, x: &evaluator::Cand) -> Option<(f64, f64)> {
+        self.bound_on_the_way(x, &mut None)
+    }
+
+    /// `bound`, keeping what `reaches` asks again once a key is in hand.
+    fn bound_on_the_way(&self, x: &evaluator::Cand, keep: &mut Option<reach::Flight>) -> Option<(f64, f64)> {
         let p = self;
         if !p.bound_applies? {
             return Some(NO_BOUND);
@@ -1703,6 +1718,7 @@ impl Parsed {
             (-1.0, -cost_lb)
         };
         if payload_ub > 0.0 && gross_ub > 0.0 {
+            *keep = Some(reach::Flight { pass1, sc, tps_frac, payload_ub, duration_floor });
             if let Some(flown) = p.payload_bound(x, &pass1, sc, tps_frac, payload_ub, duration_floor)? {
                 if flown.0 < key.0 || (flown.0 == key.0 && flown.1 < key.1) {
                     return Some(flown);

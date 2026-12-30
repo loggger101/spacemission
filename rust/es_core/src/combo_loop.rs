@@ -382,7 +382,7 @@ impl LoopGrid {
 
         // calc 1.49.12: pass 1 collects every slot that reaches the power
         // sources, with its bound, in loop order; nothing is searched yet.
-        struct Slot { ci: usize, di: usize, isru: bool, pm: usize, rtg: bool, b: Option<(f64, f64)> }
+        struct Slot { ci: usize, di: usize, isru: bool, pm: usize, rtg: bool, b: Option<(f64, f64)>, fl: Option<frame::reach::Flight> }
         let mut slots: Vec<Slot> = Vec::new();
         for (ci, &(pi, leo, leo_ok)) in self.combos.iter().enumerate() {
             let prop = &self.props[pi];
@@ -442,13 +442,14 @@ impl LoopGrid {
                     for (pm, &rtg) in power_rtg.iter().enumerate() {
                         // calc 1.49.14: the bound is each power source's own
                         let mut bkey: Option<(f64, f64)> = None;
+                        let mut fl = None;
                         if bound_on {
                             let native = match (hold!(ci, isru), dv[di]) {
                                 (Some(hh), Some(d)) => hh.bound_native(&Cand {
                                     dv_out_m_s: d.0, dv_ret_m_s: d.1, aero: Some(d.3), tps_frac: Some(d.2),
                                     isru, power_rtg: rtg, target_ratio: 1.0, beneficiate: None,
                                     dv_capture_m_s: d.4, relax: false, layout: 0,
-                                }),
+                                }, &mut fl),
                                 _ => None,
                             };
                             bkey = Some(match native {
@@ -459,7 +460,7 @@ impl LoopGrid {
                                 None => bound.call1((ci, di, isru, pm))?.extract::<(f64, f64)>()?,
                             });
                         }
-                        slots.push(Slot { ci, di, isru, pm, rtg, b: bkey });
+                        slots.push(Slot { ci, di, isru, pm, rtg, b: bkey, fl });
                     }
                 }
             }
@@ -516,15 +517,28 @@ impl LoopGrid {
                 }
             }};
         }
+        // `Parsed::reaches`: the bound asked again, more closely, now that there is
+        // a key to beat.  False only where this slot cannot beat it
+        let reaches = |s: &Slot, h: Option<&M3fHandle>, key: (f64, f64)| -> bool {
+            let (Some(hh), Some(d), Some(fl)) = (h, dv[s.di], &s.fl) else { return true };
+            key.0 == f64::NEG_INFINITY || hh.reaches(&Cand {
+                dv_out_m_s: d.0, dv_ret_m_s: d.1, aero: Some(d.3), tps_frac: Some(d.2),
+                isru: s.isru, power_rtg: s.rtg, target_ratio: 1.0, beneficiate: None,
+                dv_capture_m_s: d.4, relax: false, layout: 0,
+            }, fl, key)
+        };
         let seeded = match seed {
             // no bound beats the key in hand: every slot is passed over below
             Some(k) if start_key.is_some() && tup_le(slots[k].b.unwrap(), start) => None,
+            Some(k) if start_key.is_some() && !cfg!(feature = "audit_reach")
+                && !reaches(&slots[k], hold!(slots[k].ci, slots[k].isru), start) => None,
             Some(k) => Some((k, search_slot!(&slots[k]))),
             None => None,
         };
         let seed_key = seeded.as_ref().map(|(_, (_, key))| *key);
         let mut seeded = seeded;
         for (k, s) in slots.iter().enumerate() {
+            let mut beaten = None;
             if bound_on {
                 let b = s.b.unwrap();
                 if tup_le(b, best_key) {
@@ -536,12 +550,31 @@ impl LoopGrid {
                         continue;
                     }
                 }
+                let known = match (&seeded, seed_key) {
+                    (Some((q, _)), _) if *q == k => None,
+                    (Some((q, _)), Some(sk)) if k < *q && tup_gt(sk, best_key) => Some(sk),
+                    _ => Some(best_key),
+                };
+                if let Some(known) = known {
+                    if !reaches(s, hold!(s.ci, s.isru), known) {
+                        if !cfg!(feature = "audit_reach") {
+                            continue;
+                        }
+                        beaten = Some(known);
+                    }
+                }
             }
             let (result, key) = match &mut seeded {
                 Some((q, a)) if *q == k => (a.0.take(), a.1),
                 _ => search_slot!(s),
             };
             let Some(result) = result else { continue };
+            if let Some(known) = beaten {
+                if !tup_gt(known, key) {
+                    return Err(PyTypeError::new_err(format!(
+                        "audit_reach: {:?} was out of reach of {known:?} and has {key:?}", (s.ci, s.di, s.isru, s.pm))));
+                }
+            }
             if tup_gt(key, best_key) {
                 best_key = key;
                 best = Some(result);

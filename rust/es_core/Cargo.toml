@@ -24,6 +24,9 @@ mimalloc = { version = "=0.1.52", default-features = false }
 pyo3 = { version = "=0.26.0", features = ["extension-module", "abi3-py312"] }
 
 [features]
+# Searches the combos `reach.rs` rules out as well, and stops the run if one of
+# them wins.  No number moves; never shipped, it only takes longer.
+audit_reach = []
 # Builds a copy with a deliberate one-ulp error, so verify_rust.py can prove
 # its differential check fails on the smallest drift there is.  Never shipped.
 planted_defect = []

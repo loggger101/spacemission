@@ -42,6 +42,7 @@ use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyTuple};
 
 /// The masses the Python solver returns.  `None` from `solve` means "fall
 /// back to Python"; it is never a modelling answer.
+#[derive(Clone, Copy)]
 pub(crate) enum Outcome {
     /// `_infeasible(r_out, r_ret)`: ints for the masses, as in Python.
     Infeasible { r_out: f64, r_ret: f64 },
