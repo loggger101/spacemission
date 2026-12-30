@@ -191,6 +191,8 @@ pub(crate) struct Parsed {
     phases5: std::sync::Arc<Vec<(String, f64, f64, f64, String)>>,
     /// `phases5` as the ladder reads it, (name, price), built once a handle (M7)
     phases2: std::sync::Arc<Vec<(String, f64)>>,
+    /// `phases5` by price as `reach` reads it, built once a body
+    fill: std::sync::Arc<std::sync::OnceLock<Option<Vec<reach::Fill>>>>,
     relt: (f64, f64, f64, f64, f64),
     // M3e: the prologue's fixed keywords, parsed; the dials
     cin: Option<cost::In>,
@@ -296,6 +298,7 @@ impl Parsed {
             dens5: std::sync::Arc::new(g1("phase_density")?.extract()?),
             phases5: std::sync::Arc::new(g1("phases")?.extract()?),
             phases2: Default::default(),
+            fill: Default::default(),
             relt: g1("reliability")?.extract()?,
             cin: crate::cost_in(&h.s2)?,
             on_profit: nx!(bx(&g2("on_profit")?)),
@@ -1052,6 +1055,7 @@ impl M3fHandle {
         p.water_raw = std::sync::Arc::new(t.get_item(16)?.unbind());
         p.phases2 = std::sync::Arc::new(p5.iter().map(|(n, _f, pr, _m, _k)| (n.clone(), *pr)).collect());
         p.phases5 = std::sync::Arc::new(p5);
+        p.fill = Default::default();
         Ok(Some(p))
     }
 

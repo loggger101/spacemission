@@ -5,7 +5,7 @@
 //! a row, ships that hardly ever wear out.  A mission worth flying digs for
 //! years, and gets few of any.  Here the question is asked once a key is in
 //! hand, so it is a yes or no, and it is asked one stretch of digging at a time:
-//! over the feeds F of `[lo, hi]` the stay is at least `lo`'s, and with it
+//! where `[lo, hi]` kilograms are dug the stay is at least `lo`'s, and with it
 //!
 //!   * a rig makes at most T campaigns (`rig_trips_per_ship`, which falls as the
 //!     stay grows) and has aged at least as much at each;
@@ -26,10 +26,18 @@
 //! Three things a load takes are linear on those cells as well, and are left out
 //! of the first bound: the room it fills, phase by phase (`shape` refuses more than
 //! the hold has, and a hold sent up in pieces refuses a load that needs no more of
-//! them than the search before it had), the power that refines it and dries its
-//! water, spread over the longest dig of the stretch, and the sealed store its
-//! volatiles ride home in.  The room is a limit, so the cells are cut where it runs
-//! out.  A combo none of whose loads needs its pieces is out of reach of any key.
+//! them than the search before it had), the power that concentrates it, refines it
+//! and dries its water, spread over the longest dig of the stretch, and the sealed
+//! store its volatiles ride home in.  The room is a limit, so the cells are cut
+//! where it runs out.  A combo none of whose loads needs its pieces is out of reach
+//! of any key.
+//!
+//! FUEL MADE THERE is dug as well: q kg for each kilogram that lands, at the least.
+//! What is dug is then the feed and that, together under the most a rig digs
+//! (`settle2a` refuses more), and the feed is what is left.  How much more than q a
+//! mission digs is not known, so its feed may be anything less: the sale is the most
+//! that feed gives, and what a load takes is that of the lightest work, no store and
+//! the densest phase, whatever is in it.  The making takes power and a plant.
 //!
 //! A no leaves the combo unsearched and nothing else changes: `audit_reach`
 //! searches it all the same and stops the run if it wins (`combo_loop.rs`).
@@ -56,7 +64,7 @@ const REL: f64 = 1e-9;
 const UP: f64 = 1.0 + REL;
 
 /// What a load comes to: dollars, m3, Wh to make it ready, kg that ride sealed.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Load {
     usd: f64,
     m3: f64,
@@ -78,17 +86,26 @@ impl Load {
 
 /// The phases down to one, by price: the share of the feed they make up, what
 /// that comes to per kg of feed, and a kilogram of the last.
-#[derive(Clone, Copy)]
-struct Fill {
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Fill {
     share: f64,
     all: Load,
     each: Load,
 }
 
+/// The work of a stretch: kg dug at the least, and what a Wh and a kg-year come to
+/// over the longest it may dig, in W and in kg.
+#[derive(Clone, Copy)]
+struct Work {
+    dug: f64,
+    per_wh: f64,
+    per_yr: f64,
+}
+
 /// What a stretch of digging says of its corners.
 #[derive(Clone, Copy)]
 struct Seen {
-    /// the feed of a corner that may win
+    /// what a corner that may win digs
     wins: Option<f64>,
     /// the most room any of them fills
     m3: f64,
@@ -118,14 +135,18 @@ struct Reach<'a> {
     per_kg: f64, hub_kg: f64, out_tank: f64, freight: f64, capsule_kg: f64, stage_w_usd: f64,
     // the dig
     rate: f64, feed_floor: f64, feed_ub: f64, stay_least: f64, travel: f64,
-    plant_kg_w: f64, plant_usd_w: f64, dig_w: f64, ben_w: f64, dig_raw: f64, isru: bool,
+    plant_kg_w: f64, plant_usd_w: f64, dig_w: f64, ben_wh: f64, dig_raw: f64, isru: bool,
+    /// kg dug, Wh and kg-years of plant for the fuel that lands a kilogram
+    q: f64, made_wh: f64, made_yr: f64,
     longest: f64, ret_usd: f64, common: f64, nre: f64, home: f64, esc: f64, sealed_kg: f64,
     /// the hold's room, and the room a load has to need more of
     room_m3: f64, over_m3: f64,
     /// the kg of liquid the fairing has room for
     liquid_kg: f64,
-    fill: Vec<Fill>,
-    raw: Load, raw_most: f64,
+    fill: std::borrow::Cow<'a, [Fill]>,
+    raw: Load,
+    /// the least work a kilogram of concentrate takes, Wh
+    least_wh: f64,
 }
 
 impl Parsed {
@@ -152,6 +173,10 @@ impl<'a> Reach<'a> {
             Some((0.0, k)) if k <= -1.0 && k.is_finite() => Some((-k, 0.0)),
             _ => return None,
         };
+        // a mission of nothing sells for enough where a loss will do
+        if x_.map_or(false, |(_, spare)| spare > 0.0) {
+            return None;
+        }
         let d = &p.dials;
         let electric = r.model_low_thrust_time && c.dv_penalty > 1.0;
         let rate = p.mine_rate * 365.25;
@@ -194,7 +219,26 @@ impl<'a> Reach<'a> {
 
         let stay_floor = r.station_keeping_floor_yr;
         let feed_floor = rate * stay_floor;
-        let feed_ub = py_max(fl.payload_ub, py_min(bd.throughput_cap_kg, bd.mineable_kg));
+        let mut feed_ub = py_max(fl.payload_ub, py_min(bd.throughput_cap_kg, bd.mineable_kg));
+        let (mut q, mut made_wh, mut made_yr) = (0.0f64, 0.0f64, 0.0f64);
+        if x.isru {
+            let ratio = c.isru_ratio?;
+            if !(ratio >= 0.0 && c.isru_water_per_kg_prop >= 0.0) {
+                return None;
+            }
+            feed_ub = if p.feed_budget { py_min(bd.throughput_cap_kg, bd.mineable_kg) } else { bd.throughput_cap_kg } * UP + 1e-6;
+            q = beta * ratio * (1.0 - REL);
+            if p.water_lib {
+                made_wh = beta * c.isru_water_per_kg_prop * py_max(0.0, r.water_wh);
+            }
+            let wh = if r.model_isru_processing { c.isru_processing_wh.unwrap_or(0.0) } else { 0.0 };
+            if wh > 0.0 {
+                made_wh += beta * wh;
+                if r.isru_plant_throughput > 0.0 {
+                    made_yr = beta / r.isru_plant_throughput;
+                }
+            }
+        }
         let (mut ep_rated, mut plant_rated) = (1.0f64, 1.0f64);
         if p.rated_on && bd.solar_w_per_kg > 0.0 {
             ep_rated = bd.ops[2] / bd.solar_w_per_kg;
@@ -206,7 +250,6 @@ impl<'a> Reach<'a> {
             (bd.plant_w_per_kg_solar, o.power_per_w * plant_rated)
         };
         let dig_w = py_max(0.0, bd.ops[0]) / (stay_floor * 365.25 * 24.0);
-        let ben_w = py_max(0.0, bd.ops[1]) * rate / (py_max(feed_ub, feed_floor) * 365.25 * 24.0) / UP;
         let (recovery_usd, licensing) = if cin.returns_to_earth {
             (o.recovery_earth, o.licensing_earth)
         } else {
@@ -235,88 +278,103 @@ impl<'a> Reach<'a> {
         if shares > 0.0 {
             raw_usd = py_max(raw_usd, p.phases5.iter().map(|ph| ph.1 * ph.2).sum::<f64>() / shares);
         }
-        let mut fill = Vec::with_capacity(p.phases5.len());
+        let mut fill: std::borrow::Cow<'a, [Fill]> = std::borrow::Cow::Borrowed(&[]);
         if r.use_beneficiation {
             let recovery = p.search.as_ref()?.recovery;
-            let mut order: Vec<usize> = (0..p.phases5.len()).collect();
-            order.sort_by(|&i, &j| p.phases5[j].2.partial_cmp(&p.phases5[i].2).unwrap_or(std::cmp::Ordering::Equal));
-            let (mut share, mut all) = (0.0f64, Load::default());
-            for i in order {
-                let ph = &p.phases5[i];
-                let water = ph.0 == "water";
-                let known = if p.cargo_vol { p.dens5.iter().find(|(n, _)| *n == ph.0).map(|(_, d)| *d) } else { None };
-                let each = Load {
-                    usd: ph.2,
-                    m3: 1.0 / (known.unwrap_or(density) * 1000.0),
-                    wh: refining.map_or(0.0, |(per, _)| py_max(0.0, per(&ph.0))) + if water { water_wh } else { 0.0 },
-                    sealed: if water { 1.0 } else { 0.0 },
-                };
-                if !(each.m3 > 0.0 && each.m3.is_finite() && ph.1 >= 0.0) {
-                    return None;
-                }
-                let part = ph.1 * recovery;
-                share += part;
-                all = all.mix(1.0, &each, part);
-                fill.push(Fill { share, all, each });
+            // one a body, shared by its combos
+            fill = std::borrow::Cow::Borrowed(p.fill.get_or_init(|| fills(p, recovery, density, water_wh)).as_deref()?);
+        }
+        let least = |of: fn(&Load) -> f64| fill.iter().map(|f| of(&f.each)).fold(f64::INFINITY, f64::min);
+        let least_wh = if fill.is_empty() { 0.0 } else { least(|l| l.wh) };
+        let mut over_m3 = piece_m3 * c.hold_over as f64 / UP;
+        if x.isru && !fill.is_empty() {
+            // whatever is in it (the module's note on fuel made there)
+            let (m3, most) = (least(|l| l.m3), fill.iter().map(|f| f.each.m3).fold(0.0, f64::max));
+            over_m3 *= m3 / most;
+            for f in fill.to_mut() {
+                f.each = Load { m3, wh: least_wh, sealed: 0.0, ..f.each };
+                f.all = Load { m3: m3 * f.share, wh: least_wh * f.share, sealed: 0.0, ..f.all };
             }
         }
         let stay_least = stay_floor + bd.window_wait_yr;
-        let mut it = Reach {
+        Some(Reach {
             p, cin, x: x_, flown, fl: *fl, cap: evaluator::py_int(o.max_trips_raw)?.max(1),
             f, grow, beta, per_payload: home * grow - 1.0, base_home: home * d0,
             budget: c.leo_cap * (1.0 + p.rtol) * UP / (k_out * r_out) - p.mhk - home * d0,
             d0, tank_frac, per_kg, hub_kg, out_tank, freight: freight.unwrap_or(0.0), capsule_kg,
             stage_w_usd: o.power_per_w * ep_rated + o.ep_drive_per_kw / 1000.0,
             rate, feed_floor, feed_ub, stay_least, travel: py_max(0.0, fl.duration_floor - stay_least) / UP,
-            plant_kg_w, plant_usd_w: if plant_usd_w >= 0.0 { plant_usd_w } else { 0.0 }, dig_w, ben_w,
-            dig_raw: if x.isru || p.raw_ex { dig_w } else { 0.0 }, isru: x.isru,
+            plant_kg_w, plant_usd_w: if plant_usd_w >= 0.0 { plant_usd_w } else { 0.0 }, dig_w,
+            ben_wh: py_max(0.0, bd.ops[1]),
+            dig_raw: if x.isru || p.raw_ex { dig_w } else { 0.0 }, isru: x.isru, q, made_wh, made_yr,
             longest: p.p1.ep_target_thrust_yr * (1.0 + prefilter::BURN_RTOL),
             ret_usd: if x.isru { cin.isru_processing_usd_per_kg } else { prop } + tank_frac * o.tank_per_kg,
-            home, esc, sealed_kg, room_m3: piece_m3 * hold_most as f64 * UP, over_m3: piece_m3 * c.hold_over as f64 / UP,
+            home, esc, sealed_kg, room_m3: piece_m3 * hold_most as f64 * UP, over_m3,
             liquid_kg: if p.liquid && p.fairing_m3 * p.rho > 0.0 { p.fairing_m3 * 1000.0 * p.rho * UP } else { f64::INFINITY },
             common: recovery_usd + licensing
                 // and a launch for every piece of the hold
                 + c.hold_over as f64 * (o.recovery_depot + o.licensing_depot)
                 + (if cin.charge_insurance && o.liability_cost > 0.0 { o.liability_cost } else { 0.0 }),
             nre: (o.nre_total * (1.0 - overlap) + o.autonomy_nre_total) / fleet as f64,
-            fill, raw_most: 0.0,
+            fill, least_wh,
             raw: Load { usd: raw_usd, m3: 1.0 / (density * 1000.0),
                         wh: refining.map_or(0.0, |(_, raw)| py_max(0.0, raw)) + water_wh * py_max(0.0, p.ice_frac),
                         sealed: py_max(0.0, p.ice_frac) },
-        };
-        it.raw_most = py_min(it.largest(0.0, false), bd.throughput_cap_kg);
-        Some(it)
+        })
     }
 
-    fn plant(&self, m: f64, feed: f64, conc: bool) -> f64 {
-        let dug = if feed < self.feed_floor { feed } else { self.feed_floor };
-        if conc { self.dig_w * dug + self.ben_w * m } else { self.dig_raw * dug }
+    /// The plant's least power and mass, for `m` and the `wh` of work on it.
+    fn plant(&self, m: f64, w: &Work, conc: bool, wh: f64) -> (f64, f64) {
+        let lands = self.grow * m + self.d0;
+        let watts = (if conc { self.dig_w } else { self.dig_raw }) * py_min(w.dug, self.feed_floor)
+            + w.per_wh * (wh + if conc { self.ben_wh * m } else { 0.0 } + self.made_wh * lands);
+        (watts, if self.plant_kg_w > 0.0 { watts / self.plant_kg_w } else { 0.0 } + w.per_yr * self.made_yr * lands)
     }
 
     fn stage(&self, m: f64, plant_kg: f64) -> (f64, f64) {
         self.flown.as_ref().map_or((0.0, 0.0), |s| s.stage(m, plant_kg))
     }
 
-    /// `payload_bound`'s: no stack heavier than this fits, digging `feed` or more.
-    fn largest(&self, feed: f64, conc: bool) -> f64 {
-        let fits = |m: f64| {
-            let plant_kg = if self.plant_kg_w > 0.0 { self.plant(m, feed, conc) / self.plant_kg_w } else { 0.0 };
-            let more = self.per_payload * m + self.stage(m, plant_kg).0 + plant_kg;
-            let back = if self.isru { 0.0 } else { self.beta * (self.grow * m + self.d0) };
-            more <= self.budget && (self.p.mhk + self.base_home + more) * self.esc + back <= self.liquid_kg
+    /// No load of more than this fits, or none does (None), where `w` is dug.
+    ///
+    /// What flies beside the rig is concave in the load and rises with it, and so
+    /// is the liquid.  A chord of such a function is under it, so where the chord
+    /// from nothing to a load too heavy meets the limit is too heavy still.
+    fn largest(&self, w: &Work, conc: bool) -> Option<f64> {
+        let wh = if conc { self.least_wh } else { self.raw.wh };
+        let more = |m: f64| {
+            let plant_kg = self.plant(m, w, conc, wh * m).1;
+            self.per_payload * m + self.stage(m, plant_kg).0 + plant_kg
         };
-        let (mut lo, mut hi) = (0.0f64, self.fl.payload_ub);
-        if fits(hi) {
-            return hi;
+        let mut hi = self.fl.payload_ub;
+        let (at_none, mut at) = (more(0.0), more(hi));
+        if !(at_none <= self.budget) {
+            return None;
         }
-        if !fits(0.0) {
-            return 0.0;
+        for _ in 0..4 {
+            if at <= self.budget * (1.0 + 1e-3) {
+                break;
+            }
+            hi = hi * ((self.budget - at_none) / (at - at_none)) * UP;
+            at = more(hi);
         }
-        while hi - lo > 1e-3 * hi {
-            let mid = 0.5 * (lo + hi);
-            if fits(mid) { lo = mid } else { hi = mid }
+        if self.liquid_kg < f64::INFINITY {
+            let liquid = |m: f64, more: f64| (self.p.mhk + self.base_home + more) * self.esc
+                + if self.isru { 0.0 } else { self.beta * (self.grow * m + self.d0) };
+            let none = liquid(0.0, at_none);
+            if !(none <= self.liquid_kg) {
+                return None;
+            }
+            for _ in 0..4 {
+                let has = liquid(hi, at);
+                if has <= self.liquid_kg * (1.0 + 1e-3) {
+                    break;
+                }
+                hi = hi * ((self.liquid_kg - none) / (has - none)) * UP;
+                at = more(hi);
+            }
         }
-        hi
+        Some(hi)
     }
 
     /// The lines worth pricing where the stay is between these two.
@@ -364,16 +422,15 @@ impl<'a> Reach<'a> {
         Some(trips as usize)
     }
 
-    /// Whether a mission carrying `m` off `feed`, which comes to `load`, may sell
-    /// for enough; `per_wh` is the least power a Wh of the work on it takes.
-    fn wins(&self, m: f64, feed: f64, conc: bool, load: &Load, per_wh: f64, lines: &[Line]) -> bool {
+    /// Whether a mission carrying `m`, which comes to `load`, may sell for enough
+    /// where `dug` is dug in the stretch `w`.
+    fn wins(&self, m: f64, dug: f64, conc: bool, load: &Load, w: &Work, lines: &[Line]) -> bool {
         let Some((times, spare)) = self.x else { return false };
         if !(m > 0.0 && load.usd > 0.0) {
             return false;
         }
         let (cin, o) = (self.cin, &self.cin.ops);
-        let plant_w = self.plant(m, feed, conc) + load.wh * per_wh;
-        let plant_kg = if self.plant_kg_w > 0.0 { plant_w / self.plant_kg_w } else { 0.0 };
+        let (plant_w, plant_kg) = self.plant(m, &Work { dug, ..*w }, conc, load.wh);
         // what the sealed store weighs, and what that comes to at the body
         let store = self.sealed_kg * py_min(load.sealed, m);
         let (stage_kg, stage_w) = self.stage(m, plant_kg + self.home * store);
@@ -384,7 +441,7 @@ impl<'a> Reach<'a> {
         let lands = self.grow * m + self.d0 + store;
         let rest = self.common + self.beta * lands * self.ret_usd + self.fl.tps_frac * lands * o.tps_per_kg
             + plant_w * self.plant_usd_w + flies * self.out_tank
-            + (if feed > self.feed_floor { o.ops_per_year * ((feed - self.feed_floor) / self.rate) } else { 0.0 });
+            + (if dug > self.feed_floor { o.ops_per_year * ((dug - self.feed_floor) / self.rate) } else { 0.0 });
         let least = self.fl.duration_floor;
         // what a line's flights cost, `again` of them by a ship that is back
         let flights = |again: f64| -> f64 {
@@ -417,54 +474,69 @@ impl<'a> Reach<'a> {
     }
 
     /// The corners of the loads that digging `[lo, hi]` gives.
-    fn stretch(&self, lo: f64, hi: f64, m_max: f64) -> Seen {
+    fn stretch(&self, lo: f64, hi: f64) -> Seen {
         let mut seen = Seen { wins: None, m3: 0.0 };
-        let stay = |feed: f64| self.stay_least + py_max(0.0, feed - self.feed_floor) / self.rate;
+        let stay = |dug: f64| self.stay_least + py_max(0.0, dug - self.feed_floor) / self.rate;
         if self.fl.duration_floor + stay(lo) - self.stay_least > self.p.max_dur * UP {
             return seen;
         }
+        let longest = py_max(hi, self.feed_floor) / self.rate * UP;
+        let work = Work { dug: lo, per_wh: 1.0 / (longest * 365.25 * 24.0), per_yr: 1.0 / longest };
         let mut room = [Line::default(); TRIPS];
-        // under ISRU the fuel's feed is dug too, and the stay may be any longer one
-        let (mut stay_most, mut per_wh) = (1e9, 0.0);
-        if !self.isru {
-            stay_most = stay(hi);
-            per_wh = 1.0 / (py_max(hi, self.feed_floor) / self.rate * UP * 365.25 * 24.0);
-        }
         let n = if self.x.is_none() { 0 } else {
-            match self.lines(stay(lo), stay_most, &mut room) {
+            match self.lines(stay(lo), stay(hi), &mut room) {
                 Some(n) => n,
                 None => return Seen { wins: Some(hi), m3: f64::INFINITY },
             }
         };
         let lines = &room[..n];
-        let mut corner = |m: f64, feed: f64, conc: bool, load: Load| {
+        let mut corner = |m: f64, dug: f64, conc: bool, load: Load| {
             seen.m3 = py_max(seen.m3, load.m3);
-            if seen.wins.is_none() && self.wins(m, feed, conc, &load, per_wh, lines) {
-                seen.wins = Some(feed);
+            if seen.wins.is_none() && self.wins(m, dug, conc, &load, &work, lines) {
+                seen.wins = Some(dug);
             }
         };
-        let raw = py_min(hi, self.raw_most);
-        if raw >= lo {
-            for m in [raw, lo] {
-                corner(m, m, false, self.raw.mix(m, &self.raw, 0.0));
+        // what is dug for a feed of `f` and a load of `m`, and the feed there is
+        // where `dug` is dug and the load is `share` of it
+        let (q, grow, d0) = (self.q, self.grow, self.d0);
+        let digs = |f: f64, m: f64| f + q * (grow * m + d0);
+        let feeds = |dug: f64, share: f64| (dug - q * d0) / (1.0 + q * grow * share);
+        // raw rock: the load is the feed
+        if let Some(most) = self.largest(&work, false) {
+            let most = py_min(py_min(feeds(hi, 1.0), most), self.room_m3 / self.raw.m3);
+            let mut least = py_max(0.0, feeds(lo, 1.0));
+            if self.isru {
+                least = py_min(least, most);    // more than q dug, and less of a load
+            }
+            if least <= most {
+                for m in [most, least] {
+                    corner(m, py_max(lo, digs(m, m)), false, self.raw.mix(m, &self.raw, 0.0));
+                }
             }
         }
-        if self.fill.is_empty() || m_max <= 0.0 {
+        if self.fill.is_empty() {
             return seen;
         }
-        // every load off one feed where a phase runs out, up to the most there is
-        // the lift or the room for
-        let mut walk = |feed: f64| {
+        let Some(m_max) = self.largest(&work, true) else { return seen };
+        // every load where so much is dug and a phase runs out, up to the most
+        // there is the lift or the room for
+        let mut walk = |dug: f64| {
             let (mut below, mut had) = (0.0f64, Load::default());
-            for p in &self.fill {
+            for p in self.fill.iter() {
+                let feed = feeds(dug, p.share);
+                if !(feed > 0.0) {
+                    break;
+                }
                 let (m, load) = (p.share * feed, p.all.mix(feed, &p.each, 0.0));
                 if m <= m_max && load.m3 <= self.room_m3 {
-                    corner(m, feed, true, load);
+                    corner(m, dug, true, load);
                     (below, had) = (m, load);
                     continue;
                 }
-                let m = py_min(m_max, below + py_max(0.0, self.room_m3 - had.m3) / p.each.m3);
-                corner(m, feed, true, had.mix(1.0, &p.each, m - below));
+                // the part of the way there that fits
+                let part = py_min(1.0, py_min((m_max - below) / (m - below), (self.room_m3 - had.m3) / (load.m3 - had.m3)));
+                let part = if part > 0.0 { part } else { 0.0 };
+                corner(below + part * (m - below), dug, true, had.mix(1.0 - part, &load, part));
                 break;
             }
         };
@@ -472,20 +544,21 @@ impl<'a> Reach<'a> {
         if lo > 0.0 {
             walk(lo);
         }
-        let mut inside = |feed: f64| {
-            if lo < feed && feed < hi {
-                walk(feed);
+        let mut inside = |dug: f64| {
+            if lo < dug && dug < hi {
+                walk(dug);
             }
         };
         // where a phase's line meets the limits, and where the limits meet
         let (mut share, mut all) = (0.0f64, Load::default());
-        for p in &self.fill {
+        for p in self.fill.iter() {
             if p.share > 0.0 {
-                inside(py_min(m_max / p.share, self.room_m3 / p.all.m3));
+                let feed = py_min(m_max / p.share, self.room_m3 / p.all.m3);
+                inside(digs(feed, p.share * feed));
             }
             let feed = (self.room_m3 - m_max * p.each.m3) / (all.m3 - share * p.each.m3);
             if share * feed <= m_max * UP && m_max <= p.share * feed * UP {
-                inside(feed);
+                inside(digs(feed, m_max));
             }
             (share, all) = (p.share, p.all);
         }
@@ -494,23 +567,18 @@ impl<'a> Reach<'a> {
 
     /// Whether any mission may win.
     fn any(&self) -> bool {
-        if self.x.is_none() && self.p.c.hold_over <= 0 {
-            return true;
-        }
-        let knee = py_min(self.feed_floor, self.feed_ub);
-        let m_max = self.largest(0.0, true);
         if self.x.is_none() {
             // is there a load that needs more of the hold than `hold_over` pieces?
-            return self.stretch(0.0, py_max(self.feed_floor, self.feed_ub), m_max).m3 > self.over_m3;
+            return self.p.c.hold_over <= 0
+                || self.stretch(0.0, py_max(self.feed_floor, self.feed_ub)).m3 > self.over_m3;
         }
         let may = |s: &Seen| if s.m3 > self.over_m3 { s.wins } else { None };
-        if may(&self.stretch(0.0, knee, m_max)).is_some() {
+        if may(&self.stretch(0.0, py_min(self.feed_floor, self.feed_ub))).is_some() {
             return true;
         }
         if self.feed_floor >= self.feed_ub {
             return false;
         }
-        let m_max = self.largest(self.feed_floor, true);
         let mut todo = [(0.0f64, 0.0f64); STRETCHES];
         todo[0] = (self.feed_floor, self.feed_ub);
         let (mut left, mut looked) = (1, 0);
@@ -518,17 +586,45 @@ impl<'a> Reach<'a> {
             left -= 1;
             looked += 1;
             let (lo, hi) = todo[left];
-            let Some(feed) = may(&self.stretch(lo, hi, m_max)) else { continue };
+            let Some(dug) = may(&self.stretch(lo, hi)) else { continue };
             if hi <= lo * NARROW || looked >= STRETCHES || left + 2 > STRETCHES {
                 return true;
             }
             // the half that may win is looked at first
             let mid = (lo * hi).sqrt();
-            let (first, then) = if feed < mid { ((lo, mid), (mid, hi)) } else { ((mid, hi), (lo, mid)) };
+            let (first, then) = if dug < mid { ((lo, mid), (mid, hi)) } else { ((mid, hi), (lo, mid)) };
             todo[left] = then;
             todo[left + 1] = first;
             left += 2;
         }
         false
     }
+}
+
+/// `p`'s phases by price, filled one after another; None where one is not priced here.
+fn fills(p: &Parsed, recovery: f64, density: f64, water_wh: f64) -> Option<Vec<Fill>> {
+    let refining = p.native.as_deref().and_then(|n| n.refining());
+    let mut order: Vec<usize> = (0..p.phases5.len()).collect();
+    order.sort_by(|&i, &j| p.phases5[j].2.partial_cmp(&p.phases5[i].2).unwrap_or(std::cmp::Ordering::Equal));
+    let mut fill = Vec::with_capacity(order.len());
+    let (mut share, mut all) = (0.0f64, Load::default());
+    for i in order {
+        let ph = &p.phases5[i];
+        let water = ph.0 == "water";
+        let known = if p.cargo_vol { p.dens5.iter().find(|(n, _)| *n == ph.0).map(|(_, d)| *d) } else { None };
+        let each = Load {
+            usd: ph.2,
+            m3: 1.0 / (known.unwrap_or(density) * 1000.0),
+            wh: refining.map_or(0.0, |(per, _)| py_max(0.0, per(&ph.0))) + if water { water_wh } else { 0.0 },
+            sealed: if water { 1.0 } else { 0.0 },
+        };
+        if !(each.m3 > 0.0 && each.m3.is_finite() && ph.1 >= 0.0) {
+            return None;
+        }
+        let part = ph.1 * recovery;
+        share += part;
+        all = all.mix(1.0, &each, part);
+        fill.push(Fill { share, all, each });
+    }
+    Some(fill)
 }
