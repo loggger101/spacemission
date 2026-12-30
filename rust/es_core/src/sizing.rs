@@ -33,6 +33,7 @@
 
 use crate::{exact_small_int, py_div, py_exp, py_max, py_min, solve, to_dict, Outcome};
 use crate::cargo::{self, Hold};
+use crate::repeats;
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyList, PyString, PyTuple};
@@ -635,7 +636,11 @@ fn ep_units(
     let total_kg = out_kg + ret_kg;
     let (shared_kg, shared_w, shared_n, shared_yr) = ep_stage(g0, m_out, m_ret, x)?;
     let (hold_one, hold_two) = layout;
-    if hold_one || (!hold_two && w_ret * shared_kg <= out_kg + w_ret * ret_kg) {
+    let lighter = !hold_one && !hold_two && w_ret * shared_kg <= out_kg + w_ret * ret_kg;
+    if !hold_one && !hold_two {
+        repeats::saw(if lighter { repeats::ONE_STAGE } else { repeats::TWO_STAGES });
+    }
+    if hold_one || lighter {
         return Some((shared_kg, shared_w, shared_n, shared_yr, 1.0));
     }
     let share = if total_kg > 0.0 { py_div(ret_kg, total_kg)? } else { 0.0 };
@@ -948,9 +953,11 @@ fn run_loop(
         }
 
         let trial_feed = if beneficiate {
-            py_min3(trial_payload * target_ratio,
-                    py_max(0.0, thr_cap - new_isru_feed),
-                    py_max(0.0, mineable - new_isru_feed))
+            let (dug, there) = (py_max(0.0, thr_cap - new_isru_feed), py_max(0.0, mineable - new_isru_feed));
+            if isru || !(trial_payload * target_ratio >= py_min(dug, there)) {
+                repeats::saw(repeats::RATIO);
+            }
+            py_min3(trial_payload * target_ratio, dug, there)
         } else {
             trial_payload
         };

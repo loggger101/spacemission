@@ -21,7 +21,7 @@
 //! frame's cost), and per candidate the `cand` dict.  A child frame differs
 //! from its parent only in its own arguments (`Args`).
 
-use crate::{cost, evaluator, helpers, ladder, sizing};
+use crate::{cost, evaluator, helpers, ladder, repeats, sizing};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyTuple};
@@ -392,6 +392,17 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
             if cfg!(feature = "planted_layout_defect") && layout == evaluator::TWO {
                 continue;
             }
+            if layout == evaluator::FREE {
+                repeats::forget(repeats::ONE_STAGE | repeats::TWO_STAGES);
+            } else if t.trace.is_none() {
+                // the free solve never picked the other one: this is it again,
+                // and the first of equals stays
+                let picked = repeats::seen() & (repeats::ONE_STAGE | repeats::TWO_STAGES);
+                let this = if layout == evaluator::ONE { repeats::ONE_STAGE } else { repeats::TWO_STAGES };
+                if picked & !this == 0 {
+                    continue;
+                }
+            }
             let k = match eval_frame(py, p, x0, Args { layout, ..args }, t)? {
                 Ok(k) => k,
                 Err(why) => return Ok(Err(why)),
@@ -754,6 +765,7 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
             let Some(body_kg) = p.body_kg else { return Ok(Err("body_mass")) };
             let damped = a.damped_steps + ran.damped_here as i64;
             let fpp = if beneficiate { target_ratio } else { 1.0 };
+            repeats::saw(repeats::RATIO);
             let (fuel, sfe, dry) = (v2("isru_feed_kg"), v2("structure_frac_eff"), ran.return_dry_kg);
             let step = std::cmp::max(1, over.len() / LOAD_RESIZE_TRIES);
             let mut cands: Vec<Option<Key>> = Vec::with_capacity(1 + over.len());
@@ -847,7 +859,7 @@ impl M3fHandle {
             (Ok(p), Some(x)) => match &p.search {
                 None => (Err("not_exact"), 0, None),
                 Some(sp) => {
-                    let mut sv = Solver { py, p, x, t, candidates: 0, tried: Vec::with_capacity(32), near: None };
+                    let mut sv = Solver { py, p, x, t, candidates: 0, tried: Vec::with_capacity(32), near: None, settled: None };
                     let a = search(&mut sv, sp)?;
                     (a, sv.candidates, sv.t.trace)
                 }
@@ -1058,7 +1070,7 @@ impl M3fHandle {
         };
         let Some(sp) = &p.search else { return Ok((Err("not_exact"), 0)) };
         let t = Tally { frames: 0, trace: None };
-        let mut sv = Solver { py, p, x, t, candidates: 0, tried: Vec::with_capacity(32), near: None };
+        let mut sv = Solver { py, p, x, t, candidates: 0, tried: Vec::with_capacity(32), near: None, settled: None };
         let a = search(&mut sv, sp)?;
         Ok((a, sv.candidates))
     }
@@ -1222,6 +1234,8 @@ struct Solver<'a, 'py> {
     /// calc 1.51.0, `evaluate_combo`'s `tried`, `near_r` and `near_key`
     tried: Vec<f64>,
     near: Option<(f64, (f64, f64))>,
+    /// the ratio from which every answer is this one (`repeats.rs`)
+    settled: Option<(f64, Option<Key>)>,
 }
 
 impl Solver<'_, '_> {
@@ -1242,12 +1256,22 @@ impl Solver<'_, '_> {
 
     /// `solve(r, b)`: one candidate, as `evaluate_combo`'s lambda calls it.
     fn solve(&mut self, r: f64, b: bool) -> PyResult<Ans> {
+        self.candidates += 1;
+        if let (true, Some((from, k))) = (b, self.settled) {
+            if r >= from {
+                return Ok(Ok(k.map(|k| Key { target_ratio: r, ..k })));
+            }
+        }
         let mut x = self.x;
         x.target_ratio = r;
         x.beneficiate = Some(b);
         self.t.frames = 0;
-        self.candidates += 1;
-        eval_frame(self.py, self.p, &x, Args { cap: None, depth: 0, damped: 0, relax: None, resize: true, layout: 0, may_finish: true }, &mut self.t)
+        repeats::forget(repeats::RATIO);
+        let ans = eval_frame(self.py, self.p, &x, Args { cap: None, depth: 0, damped: 0, relax: None, resize: true, layout: 0, may_finish: true }, &mut self.t)?;
+        if let (true, Ok(k)) = (b && self.t.trace.is_none() && repeats::seen() & repeats::RATIO == 0, &ans) {
+            self.settled = Some((r, *k));
+        }
+        Ok(ans)
     }
 }
 

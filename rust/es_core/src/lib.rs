@@ -29,6 +29,7 @@ mod dv;
 mod records;
 mod evaluator;
 mod flat;
+mod repeats;
 mod frame;
 mod prefilter;
 mod helpers;

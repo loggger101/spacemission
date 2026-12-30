@@ -469,6 +469,9 @@ fn settle1_rest(
         reclose = Some((Some(volume_capacity_kg), x.repair_depth + 1, damped, None, x.resize_load));
     }
     let (feed_kg, concentration_ratio) = if x.beneficiate {
+        if x.isru || !(m_payload * x.target_ratio >= crate::py_min(ore_throughput_kg, ore_mineable_kg)) {
+            crate::repeats::saw(crate::repeats::RATIO);
+        }
         let feed = py_min(py_min(m_payload * x.target_ratio, ore_throughput_kg), ore_mineable_kg);
         let feed = py_max(feed, m_payload);
         throughput_fits = feed <= ore_throughput_kg;
