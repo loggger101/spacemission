@@ -315,7 +315,7 @@ to a stride of 20,000 (1,200 more before, 2,400 more after):
 | `mars_surface` | 44.0 | 11.5 |
 | `earth_surface` | 43.7 | 19.3 |
 
-**No result moved:** 600 asteroids at each of the eight are the same to the bit before and
+**No result moved:** 1,800 asteroids at each of the eight are the same to the bit before and
 after, and a build that searches what the closer test rules out as well found no winner
 among it in 1,100 at each.
 
