@@ -8055,6 +8055,9 @@ def _combo_key_bound(
     fairing_m3, leo_cap, _leo_ok = vconsts
     if leo_cap <= 0:
         return (_NO_RESULT_KEY, 0.0, 0.0, math.inf)
+    if _hold(vehicle, fairing_m3, config, aero)[1] <= _hold_over(vehicle):
+        # a ship that brakes in the air has one hold: the row before had it
+        return (_NO_RESULT_KEY, 0.0, 0.0, math.inf)
     sizing_consts = propellant.get(_SIZING_CONSTS_KEY)
     if sizing_consts is None:
         sizing_consts = _sizing_propellant_consts(propellant, config)

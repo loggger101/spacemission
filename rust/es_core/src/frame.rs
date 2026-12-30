@@ -1543,6 +1543,11 @@ impl Parsed {
         if leo <= 0.0 {
             return Some(NO_RESULT);
         }
+        let (piece_m3, hold_most) = c.hold(x.aero == Some(true));
+        if hold_most <= c.hold_over {
+            // a ship that brakes in the air has one hold: the row before had it
+            return Some(NO_RESULT);
+        }
         let sc: crate::prefilter::Sc = (c.dv_penalty, c.thruster_eff_row, c.thruster_kg_per_n_row,
                                         c.tank_frac, c.isp_s_val, c.boiloff_pct);
         let dv_penalty = c.dv_penalty;
@@ -1598,7 +1603,6 @@ impl Parsed {
             Some(d) if d > 0.0 => d,
             _ => 2.0,
         };
-        let (piece_m3, hold_most) = c.hold(x.aero == Some(true));
         if c.hold_over > 0 {
             // all it could load, at its lightest, in no more pieces than are refused
             let mut lightest = density;

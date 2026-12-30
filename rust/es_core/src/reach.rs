@@ -151,7 +151,7 @@ struct Reach<'a> {
     q: f64, made_wh: f64, made_yr: f64,
     longest: f64, ret_usd: f64, common: f64, nre: f64, home: f64, esc: f64, sealed_kg: f64,
     /// the hold's room, and the room a load has to need more of
-    room_m3: f64, over_m3: f64,
+    room_m3: f64, over_m3: f64, pieces_m3: f64,
     /// the kg of liquid the fairing has room for
     liquid_kg: f64,
     fill: std::borrow::Cow<'a, [Fill]>,
@@ -320,7 +320,7 @@ impl<'a> Reach<'a> {
             dig_raw: if x.isru || p.raw_ex { dig_w } else { 0.0 }, isru: x.isru, q, made_wh, made_yr,
             longest: p.p1.ep_target_thrust_yr * (1.0 + prefilter::BURN_RTOL),
             ret_usd: if x.isru { cin.isru_processing_usd_per_kg } else { prop } + tank_frac * o.tank_per_kg,
-            home, esc, sealed_kg, room_m3: piece_m3 * hold_most as f64 * UP, over_m3,
+            home, esc, sealed_kg, room_m3: piece_m3 * hold_most as f64 * UP, over_m3, pieces_m3: piece_m3 * c.hold_over as f64 / UP,
             liquid_kg: if p.liquid && p.fairing_m3 * p.rho > 0.0 { p.fairing_m3 * 1000.0 * p.rho * UP } else { f64::INFINITY },
             common: recovery_usd + licensing
                 // and a launch for every piece of the hold
@@ -628,8 +628,42 @@ impl<'a> Reach<'a> {
         seen
     }
 
+    /// The most room any load fills, over what `hold_over` pieces of the hold have.
+    ///
+    /// For fuel made there, whose `fill` says nothing of what a load is made of.  Its
+    /// feed may be anything up to what the making leaves, so the loads are all those
+    /// under that line and the most that lifts.  What they fill is linear between the
+    /// lines where a phase runs out, and so is most at an end of one of them, or
+    /// where the two limits meet.
+    fn roomiest(&self) -> f64 {
+        let hi = py_max(self.feed_floor, self.feed_ub);
+        let longest = hi / self.rate * UP;
+        let work = Work { dug: 0.0, per_wh: 1.0 / (longest * 365.25 * 24.0), per_yr: 1.0 / longest };
+        let feeds = |share: f64| (hi - self.q * self.d0) / (1.0 + self.q * self.grow * share);
+        let raw = self.largest(&work, false).map_or(0.0, |most| py_min(feeds(1.0), most) * self.raw.m3);
+        let (Some(m_max), Some(Some(fill))) = (self.largest(&work, true), self.p.fill.get()) else { return raw };
+        let (mut most, mut share, mut all) = (raw, 0.0f64, 0.0f64);
+        for f in fill {
+            let feed = feeds(f.share);
+            if f.share * feed <= m_max {
+                most = py_max(most, f.all.m3 * feed);
+            } else {
+                most = py_max(most, f.all.m3 * (m_max / f.share));
+                let feed = hi - self.q * (self.grow * m_max + self.d0);
+                if share * feed <= m_max {
+                    most = py_max(most, all * feed + (m_max - share * feed) * f.each.m3);
+                }
+            }
+            (share, all) = (f.share, f.all.m3);
+        }
+        most * UP
+    }
+
     /// Whether any mission may win.
     fn any(&self) -> bool {
+        if self.isru && self.p.c.hold_over > 0 && !self.fill.is_empty() && !(self.roomiest() > self.pieces_m3) {
+            return false;
+        }
         if self.x.is_none() {
             // is there a load that needs more of the hold than `hold_over` pieces?
             return self.p.c.hold_over <= 0
