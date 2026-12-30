@@ -9965,7 +9965,7 @@ def _within(key, share):
 
 def _search_settings(search, config, supplies: List[_Supply],
                      start: Optional[_Flown] = None, joined: int = 0,
-                     best_key=(-np.inf, -np.inf)) -> List[_Flown]:
+                     near: Optional[_Flown] = None) -> List[_Flown]:
     """The best rig, burn time and power supply for one body: every mission that
     beat all before it, best first.
 
@@ -9990,15 +9990,20 @@ def _search_settings(search, config, supplies: List[_Supply],
     supply are flown, and the steps from there if that beats it.
 
     `joined` says which of `_Combos.joined` the supplies carry, 0 for none: each has
-    tables of its own.  `best_key` is a key to beat from the first mission on.
+    tables of its own.  `near` is the best mission with a smaller hold.  One with a
+    bigger is looked for on its supply and at its burn time, at the coarse sizes and
+    then by steps, and only among those worse than it by `_HOLD_WITHIN` at the most.
     """
     global _LOOP_GRID, _NATIVE_RUN
     run = _settings_run(config)
     rigs, times, at = run["rigs"], run["times"], run["at"]
     coarse = 2 ** max(0, int(config.rig_size_narrowing_rounds))
     near_first = lambda rungs: sorted(rungs, key=lambda k: (abs(k), -k))
+    if near is not None:                            # of two as near, the smaller first
+        near_first = lambda rungs: sorted(rungs, key=lambda k: (abs(k - near.at[1]), k))
     found: List[_Flown] = []
     tried = set()
+    best_key = (-np.inf, -np.inf)
     best = None                                     # (supply, rig, time) rungs
     grid, native = _LOOP_GRID, _NATIVE_RUN
 
@@ -10048,6 +10053,13 @@ def _search_settings(search, config, supplies: List[_Supply],
             best_key, best = start.key, start.at
             with _tables_of(supplies[best[0]], run):
                 fly(*best)
+                if found:
+                    step_from_best()
+            return found
+        if near is not None:
+            best_key = _within(near.key, _HOLD_WITHIN)
+            with _tables_of(supplies[near.at[0]], run):
+                every_rig(near.at[0], near.at[2])
                 if found:
                     step_from_best()
             return found
@@ -10328,12 +10340,15 @@ def evaluate_asteroid(
     # search below finds, and that one may use as few pieces as it likes.
     body = found[0].body
     for i, joined in enumerate(getattr(combos, "joined", ()), 1):
-        found += [f._replace(body=body, won=_any_pieces(f.won))
+        more = [f._replace(body=body, won=_any_pieces(f.won))
                   for f in _search_settings(
                       functools.partial(search, body=body), config,
                       [s._replace(combos=joined if s.name == "solar" else joined.on_reactor)
                        for s in supplies], joined=i,
-                      best_key=_within(max(f.key for f in found), _HOLD_WITHIN))]
+                      near=max(found, key=lambda f: f.key))]
+        if not more:
+            break                       # nor does a hold in more pieces come near
+        found += more
     if config.search_load:
         if not key_only:
             raise RuntimeError("search_load needs the key-only search")
