@@ -1776,9 +1776,7 @@ mod flat_tests {
             assert_eq!(answer(key_by(&x, &pro, None, true)), b, "case {case}, unwatched");
             let bits = |v: &[f64]| v.iter().map(|t| t.to_bits()).collect::<Vec<_>>();
             assert_eq!(bits(&seen.rungs), bits(&whole.rungs), "case {case}, rungs");
-            // the general code remembers a sale it has made; here it is made again
-            let once = |v: &[f64]| bits(v).into_iter().collect::<std::collections::BTreeSet<_>>();
-            assert_eq!(once(&seen.sales), once(&whole.sales), "case {case}, sales");
+            assert_eq!(bits(&seen.sales), bits(&whole.sales), "case {case}, sales");
             if let Some(won) = b {
                 compared += 1;
                 sold += usize::from(!whole.sales.is_empty());

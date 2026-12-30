@@ -266,6 +266,7 @@ fn climb(x: &In, p: &Pro, ladder: &[i64], every_fleet: bool, trips: i64, trip_ca
     let mut best: Won = (0, 0, 0, 0, 0, 0.0, 0.0);
     let mut best_key = (f64::NEG_INFINITY, f64::NEG_INFINITY);
     let mut priced = 0i64;
+    let mut sold: Vec<(i64, i64)> = Vec::new();
     let mut attempt = |n: i64, f: i64, w: i64, rows: i64, best: &mut Won| -> Option<()> {
         let total = if n > 1 {
             let t = &mut tails[w as usize][(rows > 1) as usize];
@@ -303,8 +304,12 @@ fn climb(x: &In, p: &Pro, ladder: &[i64], every_fleet: bool, trips: i64, trip_ca
                 if g.is_nan() {
                     return None;
                 }
+                // the general code remembers a fleet's sale, so check 8 sees it once
                 if let Some(s) = seen.as_mut() {
-                    s.sales.push(g);
+                    if !sold.contains(&(n, f)) {
+                        sold.push((n, f));
+                        s.sales.push(g);
+                    }
                 }
             }
         }
