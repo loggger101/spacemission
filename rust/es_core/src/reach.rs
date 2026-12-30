@@ -14,7 +14,9 @@
 //!     times.  The first `a` launches of a line and one in `t` of all take a new
 //!     ship, so of L launches at most `L - max(a, L / t)` are flown by one that
 //!     is back, and of its rigs, which leave every w-th launch, only those past
-//!     the first `a` can be.
+//!     the first `a` can be.  How long a ship is away is its stage's burn, and
+//!     one that burns for less is heavier by as much: each is priced at the
+//!     longest burn that has it back so soon (`lines`).
 //!
 //! Every one of those limits is loosest in the longest line, so for each number of
 //! campaigns a rig, w <= T, one line is priced: the longest, in the largest fleet.
@@ -60,6 +62,9 @@ const NARROW: f64 = 1.02;
 /// Nor are more than this many looked at.
 const STRETCHES: usize = 48;
 const TRIPS: usize = 12;
+/// Burns looked at in a stretch, and lines.
+const BURNS: usize = 4;
+const LINES: usize = 1 + TRIPS * BURNS;
 const REL: f64 = 1e-9;
 const UP: f64 = 1.0 + REL;
 
@@ -111,15 +116,21 @@ struct Seen {
     m3: f64,
 }
 
-/// The longest line of rigs that make `w` campaigns each.
+/// The longest line of rigs that make so many campaigns each, flown by stages
+/// that burn no longer than `burn`.
 #[derive(Clone, Copy, Default)]
 struct Line {
-    /// the rig's price and freight and the development, per mission
+    /// the rig's price and freight and the development, per mission, less what a
+    /// rig sent out by a refuelled ship saves
     fixed: f64,
     /// the part of its flights a refuelled ship makes
     again: f64,
-    /// what a rig sent out by one saves, per mission
-    rig_saves: f64,
+    burn: f64,
+    /// what a stage grows by to burn in that, the running of the mission, and the
+    /// price a stage has where it would rather burn no longer
+    grows: f64,
+    runs: f64,
+    dear: f64,
 }
 
 struct Reach<'a> {
@@ -378,7 +389,14 @@ impl<'a> Reach<'a> {
     }
 
     /// The lines worth pricing where the stay is between these two.
-    fn lines(&self, stay: f64, stay_most: f64, out: &mut [Line; TRIPS]) -> Option<usize> {
+    ///
+    /// The first is flown by new ships alone.  The others are by when a ship is
+    /// back: the longest burn has it back after so many launches and good for so
+    /// many flights, and either changes only at a burn short enough.  Under each
+    /// of those the cost is least at the longest burn it allows, or at the one it
+    /// would choose if that is shorter (`wins`); past `BURNS` of them the last
+    /// takes the soonest there is.
+    fn lines(&self, stay: f64, stay_most: f64, out: &mut [Line; LINES]) -> Option<usize> {
         let (p, cin, o) = (self.p, self.cin, &self.cin.ops);
         let stay = stay / UP;
         let every = |s: f64| if p.windows { py_max(s, py_max(0.0, p.synodic / UP)) } else { s };
@@ -393,33 +411,78 @@ impl<'a> Reach<'a> {
             return None;
         }
         let slots = if p.launch_years > 0.0 { 1 + (p.launch_years * UP / cadence).floor().min(1e6) as i64 } else { 0 };
-        // the ships: none is back before `back` launches have gone, none flies `turns` times more
-        let spent = self.travel + cin.ship_turnaround_yr;
-        let mut turns = 1.0;
-        let mut back = 1i64;
+        let longest = if self.flown.is_some() { self.longest } else { self.travel };
+        let least = self.fl.duration_floor;
+        let at = |burn: f64| Line {
+            burn,
+            grows: self.longest / burn,
+            runs: o.ops_per_year * py_max(least, burn + self.stay_least),
+            dear: o.ops_per_year * burn * burn / self.longest,
+            ..Line::default()
+        };
+        // the ships: none is back before `back` launches have gone, none flies `turns`
+        // times more, where the stage burns for no more than `burn`
+        let mut burns = [(Line::default(), 0i64, 0.0f64); BURNS];
+        let mut n_burns = 0;
         if self.freight > 0.0 || self.hub_kg < self.per_kg {
-            let away = |s: f64| (spent + s) / every(s);
-            turns = (cin.ship_life_yr * UP / (spent + stay)).floor();
-            back = ((py_min(away(stay), away(py_max(stay_most, stay) * UP)) - 1e-6).ceil() as i64).max(1);
+            let ends = [stay, py_max(stay_most, stay) * UP];
+            let laid = cin.ship_turnaround_yr;
+            let turns_at = |burn: f64| (cin.ship_life_yr * UP / (burn + laid + stay)).floor();
+            let back_at = |burn: f64| {
+                let away = |s: f64| (burn + laid + s) / every(s);
+                ((py_min(away(ends[0]), away(ends[1])) - 1e-6).ceil() as i64).max(1)
+            };
+            let mut burn = py_max(self.travel, longest);
+            let (mut turns, mut back) = (turns_at(burn / UP), back_at(burn / UP));
+            loop {
+                if n_burns == BURNS - 1 {
+                    (turns, back) = (turns_at(self.travel), back_at(self.travel));
+                }
+                if turns > 1.0 {
+                    burns[n_burns] = (at(py_min(burn, longest)), back, turns);
+                    n_burns += 1;
+                }
+                if n_burns == BURNS {
+                    break;
+                }
+                // the longest burn that has a ship back a launch sooner, or gives it a flight more
+                let sooner = |s: f64| (back - 1) as f64 * every(s) - s;
+                let sooner = if back > 1 { py_max(sooner(ends[0]), sooner(ends[1])) - laid + 2e-6 * every(ends[1]) * UP } else { 0.0 };
+                let more = cin.ship_life_yr * UP / (turns + 1.0) - laid - stay;
+                let next = py_max(sooner, more) * UP;
+                if !(next > self.travel && next < burn) {
+                    break;
+                }
+                if sooner * UP * UP >= next {
+                    back -= 1;
+                }
+                if more * UP * UP >= next {
+                    turns += 1.0;
+                }
+                burn = next;
+            }
         }
+        let mut n = 1;
+        out[0] = Line { fixed: f64::INFINITY, ..at(longest) };
         for w in 1..=trips {
             let rows = (slots / w).max(1);
             let long = (w * rows) as f64;
             let used = py_min(1.0, py_max((stay + (w - 1) as f64 * cadence) / (p.life_yr * UP), w as f64 / self.cap as f64));
             let share = 1.0 / w as f64;
-            let mut line = Line {
-                fixed: share * p.mhk * (o.hw_per_kg * (1.0 - (1.0 - used) * o.salvage) + self.per_kg + self.out_tank)
-                    + self.nre / long,
-                ..Line::default()
-            };
-            if turns > 1.0 {
-                line.again = py_max(0.0, 1.0 - py_max(back as f64 / long, 1.0 / turns));
-                let kept = rows - (back + w - 1) / w;
-                line.rig_saves = kept.max(0) as f64 / long * p.mhk * py_max(0.0, self.per_kg - self.hub_kg);
+            let fixed = share * p.mhk * (o.hw_per_kg * (1.0 - (1.0 - used) * o.salvage) + self.per_kg + self.out_tank)
+                + self.nre / long;
+            out[0].fixed = py_min(out[0].fixed, fixed);
+            for &(line, back, turns) in &burns[..n_burns] {
+                let again = 1.0 - py_max(back as f64 / long, 1.0 / turns);
+                if again > 0.0 {
+                    let kept = rows - (back + w - 1) / w;
+                    let saves = kept.max(0) as f64 / long * p.mhk * py_max(0.0, self.per_kg - self.hub_kg);
+                    out[n] = Line { fixed: fixed - saves, again, ..line };
+                    n += 1;
+                }
             }
-            out[w as usize - 1] = line;
         }
-        Some(trips as usize)
+        Some(n)
     }
 
     /// Whether a mission carrying `m`, which comes to `load`, may sell for enough
@@ -433,7 +496,6 @@ impl<'a> Reach<'a> {
         let (plant_w, plant_kg) = self.plant(m, &Work { dug, ..*w }, conc, load.wh);
         // what the sealed store weighs, and what that comes to at the body
         let store = self.sealed_kg * py_min(load.sealed, m);
-        let (stage_kg, stage_w) = self.stage(m, plant_kg + self.home * store);
         let dry = self.d0 + self.f * m + store;
         let flies = self.base_home + self.per_payload * m + self.home * store + plant_kg;
         let ship = dry * self.capsule_kg
@@ -442,32 +504,32 @@ impl<'a> Reach<'a> {
         let rest = self.common + self.beta * lands * self.ret_usd + self.fl.tps_frac * lands * o.tps_per_kg
             + plant_w * self.plant_usd_w + flies * self.out_tank
             + (if dug > self.feed_floor { o.ops_per_year * ((dug - self.feed_floor) / self.rate) } else { 0.0 });
-        let least = self.fl.duration_floor;
-        // what a line's flights cost, `again` of them by a ship that is back
-        let flights = |again: f64| -> f64 {
-            let per_kg = self.per_kg + again * (self.hub_kg - self.per_kg);
-            let mut usd = flies * per_kg - dry * again * self.freight
-                + ship * (1.0 - again * (1.0 - cin.ship_refit_fraction));
-            let mut years = least;
-            if stage_kg > 0.0 {
-                let priced = stage_kg * (per_kg + self.out_tank) + stage_w * self.stage_w_usd;
-                let burn = py_min(self.longest, py_max(least - self.stay_least, (priced * self.longest / o.ops_per_year).sqrt()));
-                usd += priced * (self.longest / burn);
-                years = py_max(least, burn + self.stay_least);
-            }
-            usd + o.ops_per_year * years
-        };
-        let new = flights(0.0);
+        let new = flies * self.per_kg + ship;
+        // what a flight by a ship that is back saves
+        let nearer = self.per_kg - self.hub_kg;
+        let saves = flies * nearer + dry * self.freight + ship * (1.0 - cin.ship_refit_fraction);
+        // the stage by either layout: its price, and what of that a refuelled ship saves
+        let stages = self.flown.as_ref().map(|s| s.layouts(m, plant_kg + self.home * store).map(|(kg, watts, home)| {
+            (kg * (self.per_kg + self.out_tank) + watts * self.stage_w_usd + home * self.ret_usd,
+             if kg < f64::INFINITY { kg * nearer } else { 0.0 })
+        }));
         let mut usd = f64::INFINITY;
-        let (mut was, mut had) = (0.0, new);
         for l in lines {
-            usd = py_min(usd, l.fixed + new);
-            if l.again > 0.0 {
-                if l.again != was {
-                    (was, had) = (l.again, flights(l.again));
+            let mut line = l.fixed + new - l.again * saves;
+            let mut runs = l.runs;
+            if let Some([one, two]) = stages {
+                let priced = py_min(one.0 - l.again * one.1, two.0 - l.again * two.1);
+                if priced >= l.dear {
+                    line += priced * l.grows;
+                } else {
+                    // it would rather burn for less
+                    let least = self.fl.duration_floor;
+                    let burn = py_min(l.burn, py_max(least - self.stay_least, (priced * self.longest / o.ops_per_year).sqrt()));
+                    line += priced * (self.longest / burn);
+                    runs = o.ops_per_year * py_max(least, burn + self.stay_least);
                 }
-                usd = py_min(usd, l.fixed + had - l.rig_saves);
             }
+            usd = py_min(usd, line + runs);
         }
         let total = (1.0 + cin.contingency_fraction) * (usd + rest) * (1.0 - REL)
             * (if cfg!(feature = "planted_reach_defect") { 1.25 } else { 1.0 });
@@ -483,7 +545,7 @@ impl<'a> Reach<'a> {
         }
         let longest = py_max(hi, self.feed_floor) / self.rate * UP;
         let work = Work { dug: lo, per_wh: 1.0 / (longest * 365.25 * 24.0), per_yr: 1.0 / longest };
-        let mut room = [Line::default(); TRIPS];
+        let mut room = [Line::default(); LINES];
         let n = if self.x.is_none() { 0 } else {
             match self.lines(stay(lo), stay(hi), &mut room) {
                 Some(n) => n,

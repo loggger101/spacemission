@@ -209,6 +209,31 @@ pub(crate) fn flown_stage_floor(
 }
 
 impl FlownFloor {
+    /// The two layouts `stage` takes the lesser of, each as `(launch mass, watts,
+    /// return fuel its own way home takes)`, the first infinite where it cannot fly.
+    ///
+    /// One stage flown home is W / w at the body.  Of two units the one flown home
+    /// is y >= B D / c, whatever is left out there (calc's docstring: the first
+    /// term of its inequality is positive).  Linear in the load, as `stage` is
+    /// concave, and as `stage` they grow at least as the time they burn shrinks.
+    pub(crate) fn layouts(&self, m: f64, plant_kg: f64) -> [(f64, f64, f64); 2] {
+        let s = self;
+        let dry = s.grow * m + s.d0;
+        let others = s.rig + plant_kg + s.w * dry - m;
+        let mut out = [(f64::INFINITY, 0.0, 0.0); 2];
+        if s.left_one > 0.0 {
+            let kg = s.e_kg * ((s.push * others + s.back * dry) / s.left_one);
+            out[0] = if s.home { (s.w * kg, s.e_w * (kg / s.e_kg), s.back * kg) } else { (kg, s.e_w * (kg / s.e_kg), 0.0) };
+        }
+        if s.two && s.left_two > 0.0 {
+            let root = (s.out * (others + s.load_ret * dry)).sqrt();
+            let (kg, all) = (root + (s.launch_ret * dry).sqrt(), root + (s.watts_ret * dry).sqrt());
+            out[1] = (kg * kg / s.left_two, s.e_w * (all * all / s.left_two / s.e_kg),
+                      s.back * (s.e_kg * s.back * dry / s.left_two));
+        }
+        out
+    }
+
     /// `stage(m, plant_kg)`: the least `(launch mass, watts)` under payload m.
     pub(crate) fn stage(&self, m: f64, plant_kg: f64) -> (f64, f64) {
         let s = self;
