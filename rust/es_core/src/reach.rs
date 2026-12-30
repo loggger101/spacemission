@@ -149,7 +149,7 @@ struct Reach<'a> {
     plant_kg_w: f64, plant_usd_w: f64, dig_w: f64, ben_wh: f64, dig_raw: f64, isru: bool,
     /// kg dug, Wh and kg-years of plant for the fuel that lands a kilogram
     q: f64, made_wh: f64, made_yr: f64,
-    longest: f64, ret_usd: f64, common: f64, nre: f64, home: f64, esc: f64, sealed_kg: f64,
+    longest: f64, ret_usd: f64, stage_home_usd: f64, common: f64, nre: f64, home: f64, esc: f64, sealed_kg: f64,
     /// the hold's room, and the room a load has to need more of
     room_m3: f64, over_m3: f64, pieces_m3: f64,
     /// the kg of liquid the fairing has room for
@@ -320,6 +320,8 @@ impl<'a> Reach<'a> {
             dig_raw: if x.isru || p.raw_ex { dig_w } else { 0.0 }, isru: x.isru, q, made_wh, made_yr,
             longest: p.p1.ep_target_thrust_yr * (1.0 + prefilter::BURN_RTOL),
             ret_usd: if x.isru { cin.isru_processing_usd_per_kg } else { prop } + tank_frac * o.tank_per_kg,
+            // a stage flown home is as heavy as its fuel says, and has a heat shield too
+            stage_home_usd: if beta > 0.0 { fl.tps_frac * o.tps_per_kg / beta } else { 0.0 },
             home, esc, sealed_kg, room_m3: piece_m3 * hold_most as f64 * UP, over_m3, pieces_m3: piece_m3 * c.hold_over as f64 / UP,
             liquid_kg: if p.liquid && p.fairing_m3 * p.rho > 0.0 { p.fairing_m3 * 1000.0 * p.rho * UP } else { f64::INFINITY },
             common: recovery_usd + licensing
@@ -510,7 +512,7 @@ impl<'a> Reach<'a> {
         let saves = flies * nearer + dry * self.freight + ship * (1.0 - cin.ship_refit_fraction);
         // the stage by either layout: its price, and what of that a refuelled ship saves
         let stages = self.flown.as_ref().map(|s| s.layouts(m, plant_kg + self.home * store).map(|(kg, watts, home)| {
-            (kg * (self.per_kg + self.out_tank) + watts * self.stage_w_usd + home * self.ret_usd,
+            (kg * (self.per_kg + self.out_tank) + watts * self.stage_w_usd + home * (self.ret_usd + self.stage_home_usd),
              if kg < f64::INFINITY { kg * nearer } else { 0.0 })
         }));
         let mut usd = f64::INFINITY;
