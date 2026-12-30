@@ -10034,7 +10034,10 @@ def _search_settings(search, config, supplies: List[_Supply],
 
     def every_rig(p, j):
         """The coarse sizes at one burn time, nearest the configured one first."""
-        for k in near_first(k for k in rigs if k % coarse == 0):
+        order = near_first
+        if near is None and j:
+            order = lambda rungs: sorted(rungs, key=lambda k: (abs(k - 7), k))
+        for k in order(k for k in rigs if k % coarse == 0):
             fly(p, k, j)
 
     def step_from_best():
