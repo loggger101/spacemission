@@ -239,6 +239,14 @@ pub(crate) struct Native {
     rates_o: Vec<f64>,
 }
 
+impl Native {
+    /// What refining a phase takes, by name, and a kilogram of raw rock, in Wh/kg.
+    pub(crate) fn refining(&self) -> Option<(impl Fn(&str) -> f64 + Copy + '_, f64)> {
+        let (per, raw, _) = self.refinery.as_ref()?;
+        Some((move |name: &str| per.iter().find(|(k, _)| k == name).map_or(0.0, |(_, v)| *v), *raw))
+    }
+}
+
 fn read_native(v: &Bound<'_, PyAny>) -> Option<Native> {
     if v.is_none() {
         return None;

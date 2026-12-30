@@ -1064,7 +1064,7 @@ impl M3fHandle {
     }
 
     /// `Parsed::reaches`: false only where nothing `x` can fly beats `key`.
-    pub(crate) fn reaches(&self, x: &evaluator::Cand, fl: &reach::Flight, key: (f64, f64)) -> bool {
+    pub(crate) fn reaches(&self, x: &evaluator::Cand, fl: &reach::Flight, key: Option<(f64, f64)>) -> bool {
         match &self.p {
             Ok(p) => p.reaches(x, fl, key),
             Err(_) => true,

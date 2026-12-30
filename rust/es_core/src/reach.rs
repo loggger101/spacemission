@@ -23,6 +23,14 @@
 //! `cost - x sale` is least at a corner.  A stretch whose corners all lose is done
 //! with, one that does not is halved, and a stretch too short to halve is a yes.
 //!
+//! Three things a load takes are linear on those cells as well, and are left out
+//! of the first bound: the room it fills, phase by phase (`shape` refuses more than
+//! the hold has, and a hold sent up in pieces refuses a load that needs no more of
+//! them than the search before it had), the power that refines it and dries its
+//! water, spread over the longest dig of the stretch, and the sealed store its
+//! volatiles ride home in.  The room is a limit, so the cells are cut where it runs
+//! out.  A combo none of whose loads needs its pieces is out of reach of any key.
+//!
 //! A no leaves the combo unsearched and nothing else changes: `audit_reach`
 //! searches it all the same and stops the run if it wins (`combo_loop.rs`).
 use crate::frame::Parsed;
@@ -47,6 +55,45 @@ const TRIPS: usize = 12;
 const REL: f64 = 1e-9;
 const UP: f64 = 1.0 + REL;
 
+/// What a load comes to: dollars, m3, Wh to make it ready, kg that ride sealed.
+#[derive(Clone, Copy, Default)]
+struct Load {
+    usd: f64,
+    m3: f64,
+    wh: f64,
+    sealed: f64,
+}
+
+impl Load {
+    /// `self * a + other * b`
+    fn mix(&self, a: f64, other: &Load, b: f64) -> Load {
+        Load {
+            usd: self.usd * a + other.usd * b,
+            m3: self.m3 * a + other.m3 * b,
+            wh: self.wh * a + other.wh * b,
+            sealed: self.sealed * a + other.sealed * b,
+        }
+    }
+}
+
+/// The phases down to one, by price: the share of the feed they make up, what
+/// that comes to per kg of feed, and a kilogram of the last.
+#[derive(Clone, Copy)]
+struct Fill {
+    share: f64,
+    all: Load,
+    each: Load,
+}
+
+/// What a stretch of digging says of its corners.
+#[derive(Clone, Copy)]
+struct Seen {
+    /// the feed of a corner that may win
+    wins: Option<f64>,
+    /// the most room any of them fills
+    m3: f64,
+}
+
 /// The longest line of rigs that make `w` campaigns each.
 #[derive(Clone, Copy, Default)]
 struct Line {
@@ -61,7 +108,8 @@ struct Line {
 struct Reach<'a> {
     p: &'a Parsed,
     cin: &'a cost::In,
-    x: (f64, f64),
+    /// a mission wins where `cost < x.0 * sale + x.1`; None asks only whether one flies
+    x: Option<(f64, f64)>,
     flown: Option<FlownFloor>,
     fl: Flight,
     cap: i64,
@@ -71,15 +119,19 @@ struct Reach<'a> {
     // the dig
     rate: f64, feed_floor: f64, feed_ub: f64, stay_least: f64, travel: f64,
     plant_kg_w: f64, plant_usd_w: f64, dig_w: f64, ben_w: f64, dig_raw: f64, isru: bool,
-    longest: f64, ret_usd: f64, common: f64, nre: f64,
-    /// (share of the feed, its value, price) by price
-    fill: Vec<(f64, f64, f64)>,
-    raw_usd: f64, raw_most: f64,
+    longest: f64, ret_usd: f64, common: f64, nre: f64, home: f64, esc: f64, sealed_kg: f64,
+    /// the hold's room, and the room a load has to need more of
+    room_m3: f64, over_m3: f64,
+    /// the kg of liquid the fairing has room for
+    liquid_kg: f64,
+    fill: Vec<Fill>,
+    raw: Load, raw_most: f64,
 }
 
 impl Parsed {
     /// False only where nothing `x` can fly has a key above `key`.
-    pub(crate) fn reaches(&self, x: &evaluator::Cand, fl: &Flight, key: (f64, f64)) -> bool {
+    /// `key` None: false only where `x` can fly nothing.
+    pub(crate) fn reaches(&self, x: &evaluator::Cand, fl: &Flight, key: Option<(f64, f64)>) -> bool {
         match Reach::new(self, x, fl, key) {
             Some(r) => r.any(),
             None => true,
@@ -89,15 +141,15 @@ impl Parsed {
 
 impl<'a> Reach<'a> {
     /// None where the model is set to something not priced here.
-    fn new(p: &'a Parsed, x: &evaluator::Cand, fl: &Flight, key: (f64, f64)) -> Option<Reach<'a>> {
+    fn new(p: &'a Parsed, x: &evaluator::Cand, fl: &Flight, key: Option<(f64, f64)>) -> Option<Reach<'a>> {
         let cin = p.cin.as_ref()?;
         let o = &cin.ops;
         let (c, bd, r) = (&p.c, &p.bd, &p.r);
-        // a mission wins where `cost < x.0 * sale + x.1`
         let x_ = match key {
-            (_, g) if p.on_profit && g.is_finite() => (1.0, -g),
-            (1.0, g) if g.is_finite() => (1.0, -g),
-            (0.0, k) if k <= -1.0 && k.is_finite() => (-k, 0.0),
+            None => None,
+            Some((_, g)) if p.on_profit && g.is_finite() => Some((1.0, -g)),
+            Some((1.0, g)) if g.is_finite() => Some((1.0, -g)),
+            Some((0.0, k)) if k <= -1.0 && k.is_finite() => Some((-k, 0.0)),
             _ => return None,
         };
         let d = &p.dials;
@@ -170,6 +222,14 @@ impl<'a> Reach<'a> {
         let overlap = py_min(py_max(cin.nre_recurring_overlap_fraction, 0.0), 1.0);
         let fleet = cin.nre_amortization_missions.max(1).max(d.max_fleet_ships).max(1);
 
+        let density = match p.density_gcm3 {
+            Some(d) if d > 0.0 => d,
+            _ => 2.0,
+        };
+        let (piece_m3, hold_most) = c.hold(x.aero == Some(true));
+        let sealed_kg = if p.contain { py_max(0.0, bd.ops[11]) } else { 0.0 };
+        let water_wh = if p.water_lib { py_max(0.0, r.water_wh) } else { 0.0 };
+        let refining = p.native.as_deref().and_then(|n| n.refining());
         let mut raw_usd = p.bulk_value;
         let shares: f64 = p.phases5.iter().map(|ph| ph.1).sum();
         if shares > 0.0 {
@@ -180,12 +240,24 @@ impl<'a> Reach<'a> {
             let recovery = p.search.as_ref()?.recovery;
             let mut order: Vec<usize> = (0..p.phases5.len()).collect();
             order.sort_by(|&i, &j| p.phases5[j].2.partial_cmp(&p.phases5[i].2).unwrap_or(std::cmp::Ordering::Equal));
-            let (mut share, mut value) = (0.0f64, 0.0f64);
+            let (mut share, mut all) = (0.0f64, Load::default());
             for i in order {
-                let (q, pr) = (p.phases5[i].1, p.phases5[i].2);
-                share += q * recovery;
-                value += q * recovery * pr;
-                fill.push((share, value, pr));
+                let ph = &p.phases5[i];
+                let water = ph.0 == "water";
+                let known = if p.cargo_vol { p.dens5.iter().find(|(n, _)| *n == ph.0).map(|(_, d)| *d) } else { None };
+                let each = Load {
+                    usd: ph.2,
+                    m3: 1.0 / (known.unwrap_or(density) * 1000.0),
+                    wh: refining.map_or(0.0, |(per, _)| py_max(0.0, per(&ph.0))) + if water { water_wh } else { 0.0 },
+                    sealed: if water { 1.0 } else { 0.0 },
+                };
+                if !(each.m3 > 0.0 && each.m3.is_finite() && ph.1 >= 0.0) {
+                    return None;
+                }
+                let part = ph.1 * recovery;
+                share += part;
+                all = all.mix(1.0, &each, part);
+                fill.push(Fill { share, all, each });
             }
         }
         let stay_least = stay_floor + bd.window_wait_yr;
@@ -200,10 +272,17 @@ impl<'a> Reach<'a> {
             dig_raw: if x.isru || p.raw_ex { dig_w } else { 0.0 }, isru: x.isru,
             longest: p.p1.ep_target_thrust_yr * (1.0 + prefilter::BURN_RTOL),
             ret_usd: if x.isru { cin.isru_processing_usd_per_kg } else { prop } + tank_frac * o.tank_per_kg,
+            home, esc, sealed_kg, room_m3: piece_m3 * hold_most as f64 * UP, over_m3: piece_m3 * c.hold_over as f64 / UP,
+            liquid_kg: if p.liquid && p.fairing_m3 * p.rho > 0.0 { p.fairing_m3 * 1000.0 * p.rho * UP } else { f64::INFINITY },
             common: recovery_usd + licensing
+                // and a launch for every piece of the hold
+                + c.hold_over as f64 * (o.recovery_depot + o.licensing_depot)
                 + (if cin.charge_insurance && o.liability_cost > 0.0 { o.liability_cost } else { 0.0 }),
             nre: (o.nre_total * (1.0 - overlap) + o.autonomy_nre_total) / fleet as f64,
-            fill, raw_usd, raw_most: 0.0,
+            fill, raw_most: 0.0,
+            raw: Load { usd: raw_usd, m3: 1.0 / (density * 1000.0),
+                        wh: refining.map_or(0.0, |(_, raw)| py_max(0.0, raw)) + water_wh * py_max(0.0, p.ice_frac),
+                        sealed: py_max(0.0, p.ice_frac) },
         };
         it.raw_most = py_min(it.largest(0.0, false), bd.throughput_cap_kg);
         Some(it)
@@ -222,7 +301,9 @@ impl<'a> Reach<'a> {
     fn largest(&self, feed: f64, conc: bool) -> f64 {
         let fits = |m: f64| {
             let plant_kg = if self.plant_kg_w > 0.0 { self.plant(m, feed, conc) / self.plant_kg_w } else { 0.0 };
-            self.per_payload * m + self.stage(m, plant_kg).0 + plant_kg <= self.budget
+            let more = self.per_payload * m + self.stage(m, plant_kg).0 + plant_kg;
+            let back = if self.isru { 0.0 } else { self.beta * (self.grow * m + self.d0) };
+            more <= self.budget && (self.p.mhk + self.base_home + more) * self.esc + back <= self.liquid_kg
         };
         let (mut lo, mut hi) = (0.0f64, self.fl.payload_ub);
         if fits(hi) {
@@ -283,20 +364,24 @@ impl<'a> Reach<'a> {
         Some(trips as usize)
     }
 
-    /// Whether a mission carrying `m` off `feed` may sell for enough.
-    fn wins(&self, m: f64, feed: f64, conc: bool, gross: f64, lines: &[Line]) -> bool {
-        if !(m > 0.0 && gross > 0.0) {
+    /// Whether a mission carrying `m` off `feed`, which comes to `load`, may sell
+    /// for enough; `per_wh` is the least power a Wh of the work on it takes.
+    fn wins(&self, m: f64, feed: f64, conc: bool, load: &Load, per_wh: f64, lines: &[Line]) -> bool {
+        let Some((times, spare)) = self.x else { return false };
+        if !(m > 0.0 && load.usd > 0.0) {
             return false;
         }
         let (cin, o) = (self.cin, &self.cin.ops);
-        let plant_w = self.plant(m, feed, conc);
+        let plant_w = self.plant(m, feed, conc) + load.wh * per_wh;
         let plant_kg = if self.plant_kg_w > 0.0 { plant_w / self.plant_kg_w } else { 0.0 };
-        let (stage_kg, stage_w) = self.stage(m, plant_kg);
-        let dry = self.d0 + self.f * m;
-        let flies = self.base_home + self.per_payload * m + plant_kg;
+        // what the sealed store weighs, and what that comes to at the body
+        let store = self.sealed_kg * py_min(load.sealed, m);
+        let (stage_kg, stage_w) = self.stage(m, plant_kg + self.home * store);
+        let dry = self.d0 + self.f * m + store;
+        let flies = self.base_home + self.per_payload * m + self.home * store + plant_kg;
         let ship = dry * self.capsule_kg
             - cin.landing.map_or(0.0, |l| cost::landing_discount(l, m, self.capsule_kg));
-        let lands = self.grow * m + self.d0;
+        let lands = self.grow * m + self.d0 + store;
         let rest = self.common + self.beta * lands * self.ret_usd + self.fl.tps_frac * lands * o.tps_per_kg
             + plant_w * self.plant_usd_w + flies * self.out_tank
             + (if feed > self.feed_floor { o.ops_per_year * ((feed - self.feed_floor) / self.rate) } else { 0.0 });
@@ -328,59 +413,98 @@ impl<'a> Reach<'a> {
             }
         }
         let total = (1.0 + cin.contingency_fraction) * (usd + rest) * (1.0 - REL);
-        !(total >= self.x.0 * gross * UP + self.x.1)
+        !(total >= times * load.usd * UP + spare)
     }
 
-    /// The first feed in `[lo, hi]` a mission may win at, or None.
-    fn stretch(&self, lo: f64, hi: f64, m_max: f64) -> Option<f64> {
+    /// The corners of the loads that digging `[lo, hi]` gives.
+    fn stretch(&self, lo: f64, hi: f64, m_max: f64) -> Seen {
+        let mut seen = Seen { wins: None, m3: 0.0 };
         let stay = |feed: f64| self.stay_least + py_max(0.0, feed - self.feed_floor) / self.rate;
+        if self.fl.duration_floor + stay(lo) - self.stay_least > self.p.max_dur * UP {
+            return seen;
+        }
         let mut room = [Line::default(); TRIPS];
         // under ISRU the fuel's feed is dug too, and the stay may be any longer one
-        let Some(n) = self.lines(stay(lo), stay(if self.isru { self.feed_ub } else { hi }), &mut room) else { return Some(hi) };
-        let lines = &room[..n];
-        if self.fl.duration_floor + stay(lo) - self.stay_least > self.p.max_dur * UP {
-            return None;
+        let (mut stay_most, mut per_wh) = (1e9, 0.0);
+        if !self.isru {
+            stay_most = stay(hi);
+            per_wh = 1.0 / (py_max(hi, self.feed_floor) / self.rate * UP * 365.25 * 24.0);
         }
+        let n = if self.x.is_none() { 0 } else {
+            match self.lines(stay(lo), stay_most, &mut room) {
+                Some(n) => n,
+                None => return Seen { wins: Some(hi), m3: f64::INFINITY },
+            }
+        };
+        let lines = &room[..n];
+        let mut corner = |m: f64, feed: f64, conc: bool, load: Load| {
+            seen.m3 = py_max(seen.m3, load.m3);
+            if seen.wins.is_none() && self.wins(m, feed, conc, &load, per_wh, lines) {
+                seen.wins = Some(feed);
+            }
+        };
         let raw = py_min(hi, self.raw_most);
         if raw >= lo {
             for m in [raw, lo] {
-                if self.wins(m, m, false, m * self.raw_usd, lines) {
-                    return Some(m);
-                }
+                corner(m, m, false, self.raw.mix(m, &self.raw, 0.0));
             }
         }
         if self.fill.is_empty() || m_max <= 0.0 {
-            return None;
+            return seen;
         }
-        let at = |feed: f64| -> bool {
-            let (mut below, mut below_v) = (0.0f64, 0.0f64);
-            for &(share, value, pr) in &self.fill {
-                if share * feed <= m_max {
-                    if self.wins(share * feed, feed, true, value * feed, lines) {
-                        return true;
-                    }
-                    (below, below_v) = (share, value);
+        // every load off one feed where a phase runs out, up to the most there is
+        // the lift or the room for
+        let mut walk = |feed: f64| {
+            let (mut below, mut had) = (0.0f64, Load::default());
+            for p in &self.fill {
+                let (m, load) = (p.share * feed, p.all.mix(feed, &p.each, 0.0));
+                if m <= m_max && load.m3 <= self.room_m3 {
+                    corner(m, feed, true, load);
+                    (below, had) = (m, load);
                     continue;
                 }
-                return self.wins(m_max, feed, true, below_v * feed + (m_max - below * feed) * pr, lines);
+                let m = py_min(m_max, below + py_max(0.0, self.room_m3 - had.m3) / p.each.m3);
+                corner(m, feed, true, had.mix(1.0, &p.each, m - below));
+                break;
             }
-            false
         };
-        if at(hi) {
-            return Some(hi);
+        walk(hi);
+        if lo > 0.0 {
+            walk(lo);
         }
-        for &(share, ..) in &self.fill {
-            if share > 0.0 && lo < m_max / share && m_max / share < hi && at(m_max / share) {
-                return Some(m_max / share);
+        let mut inside = |feed: f64| {
+            if lo < feed && feed < hi {
+                walk(feed);
             }
+        };
+        // where a phase's line meets the limits, and where the limits meet
+        let (mut share, mut all) = (0.0f64, Load::default());
+        for p in &self.fill {
+            if p.share > 0.0 {
+                inside(py_min(m_max / p.share, self.room_m3 / p.all.m3));
+            }
+            let feed = (self.room_m3 - m_max * p.each.m3) / (all.m3 - share * p.each.m3);
+            if share * feed <= m_max * UP && m_max <= p.share * feed * UP {
+                inside(feed);
+            }
+            (share, all) = (p.share, p.all);
         }
-        (lo > 0.0 && at(lo)).then_some(lo)
+        seen
     }
 
     /// Whether any mission may win.
     fn any(&self) -> bool {
+        if self.x.is_none() && self.p.c.hold_over <= 0 {
+            return true;
+        }
         let knee = py_min(self.feed_floor, self.feed_ub);
-        if self.stretch(0.0, knee, self.largest(0.0, true)).is_some() {
+        let m_max = self.largest(0.0, true);
+        if self.x.is_none() {
+            // is there a load that needs more of the hold than `hold_over` pieces?
+            return self.stretch(0.0, py_max(self.feed_floor, self.feed_ub), m_max).m3 > self.over_m3;
+        }
+        let may = |s: &Seen| if s.m3 > self.over_m3 { s.wins } else { None };
+        if may(&self.stretch(0.0, knee, m_max)).is_some() {
             return true;
         }
         if self.feed_floor >= self.feed_ub {
@@ -389,13 +513,13 @@ impl<'a> Reach<'a> {
         let m_max = self.largest(self.feed_floor, true);
         let mut todo = [(0.0f64, 0.0f64); STRETCHES];
         todo[0] = (self.feed_floor, self.feed_ub);
-        let (mut left, mut seen) = (1, 0);
+        let (mut left, mut looked) = (1, 0);
         while left > 0 {
             left -= 1;
-            seen += 1;
+            looked += 1;
             let (lo, hi) = todo[left];
-            let Some(feed) = self.stretch(lo, hi, m_max) else { continue };
-            if hi <= lo * NARROW || seen >= STRETCHES || left + 2 > STRETCHES {
+            let Some(feed) = may(&self.stretch(lo, hi, m_max)) else { continue };
+            if hi <= lo * NARROW || looked >= STRETCHES || left + 2 > STRETCHES {
                 return true;
             }
             // the half that may win is looked at first

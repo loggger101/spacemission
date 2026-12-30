@@ -382,7 +382,7 @@ impl LoopGrid {
 
         // calc 1.49.12: pass 1 collects every slot that reaches the power
         // sources, with its bound, in loop order; nothing is searched yet.
-        struct Slot { ci: usize, di: usize, isru: bool, pm: usize, rtg: bool, b: Option<(f64, f64)>, fl: Option<frame::reach::Flight> }
+        struct Slot { ci: usize, di: usize, isru: bool, pm: usize, rtg: bool, b: Option<(f64, f64)>, fl: Option<frame::reach::Flight>, out: bool }
         let mut slots: Vec<Slot> = Vec::new();
         for (ci, &(pi, leo, leo_ok)) in self.combos.iter().enumerate() {
             let prop = &self.props[pi];
@@ -460,20 +460,7 @@ impl LoopGrid {
                                 None => bound.call1((ci, di, isru, pm))?.extract::<(f64, f64)>()?,
                             });
                         }
-                        slots.push(Slot { ci, di, isru, pm, rtg, b: bkey, fl });
-                    }
-                }
-            }
-        }
-        // the seed: the slot with the highest bound, the first of equals,
-        // searched first so its key also prunes slots BEFORE its place
-        // (calc's `evaluate_asteroid` says why the winner cannot move)
-        let mut seed: Option<usize> = None;
-        if bound_on {
-            for (k, s) in slots.iter().enumerate() {
-                if let Some(b) = s.b {
-                    if seed.map_or(true, |q| tup_gt(b, slots[q].b.unwrap())) {
-                        seed = Some(k);
+                        slots.push(Slot { ci, di, isru, pm, rtg, b: bkey, fl, out: false });
                     }
                 }
             }
@@ -518,20 +505,42 @@ impl LoopGrid {
             }};
         }
         // `Parsed::reaches`: the bound asked again, more closely, now that there is
-        // a key to beat.  False only where this slot cannot beat it
+        // a key to beat.  False only where this slot cannot beat it, or, with no key
+        // in hand, where it can fly nothing
         let reaches = |s: &Slot, h: Option<&M3fHandle>, key: (f64, f64)| -> bool {
             let (Some(hh), Some(d), Some(fl)) = (h, dv[s.di], &s.fl) else { return true };
-            key.0 == f64::NEG_INFINITY || hh.reaches(&Cand {
+            hh.reaches(&Cand {
                 dv_out_m_s: d.0, dv_ret_m_s: d.1, aero: Some(d.3), tps_frac: Some(d.2),
                 isru: s.isru, power_rtg: s.rtg, target_ratio: 1.0, beneficiate: None,
                 dv_capture_m_s: d.4, relax: false, layout: 0,
-            }, fl, key)
+            }, fl, if key.0 == f64::NEG_INFINITY { None } else { Some(key) })
         };
-        let seeded = match seed {
+        // the seed: of the slots that may beat the key in hand, the one with the
+        // highest bound, the first of equals, searched first so its key also prunes
+        // slots BEFORE its place (calc's `evaluate_asteroid` says why the winner
+        // cannot move)
+        let mut seed: Option<usize> = None;
+        while bound_on {
+            let mut top: Option<usize> = None;
+            for (k, s) in slots.iter().enumerate() {
+                if let (Some(b), false) = (s.b, s.out) {
+                    if top.map_or(true, |q| tup_gt(b, slots[q].b.unwrap())) {
+                        top = Some(k);
+                    }
+                }
+            }
+            let Some(k) = top else { break };
             // no bound beats the key in hand: every slot is passed over below
-            Some(k) if start_key.is_some() && tup_le(slots[k].b.unwrap(), start) => None,
-            Some(k) if start_key.is_some() && !cfg!(feature = "audit_reach")
-                && !reaches(&slots[k], hold!(slots[k].ci, slots[k].isru), start) => None,
+            if start_key.is_some() && tup_le(slots[k].b.unwrap(), start) {
+                break;
+            }
+            if cfg!(feature = "audit_reach") || reaches(&slots[k], hold!(slots[k].ci, slots[k].isru), start) {
+                seed = Some(k);
+                break;
+            }
+            slots[k].out = true;
+        }
+        let seeded = match seed {
             Some(k) => Some((k, search_slot!(&slots[k]))),
             None => None,
         };
@@ -539,6 +548,9 @@ impl LoopGrid {
         let mut seeded = seeded;
         for (k, s) in slots.iter().enumerate() {
             let mut beaten = None;
+            if s.out {
+                continue;
+            }
             if bound_on {
                 let b = s.b.unwrap();
                 if tup_le(b, best_key) {
