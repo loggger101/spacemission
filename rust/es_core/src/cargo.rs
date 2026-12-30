@@ -270,7 +270,7 @@ pub struct Rock {
 }
 
 /// `cargo._COLD`.
-const COLD: &str = "oxygen";
+pub(crate) const COLD: &str = "oxygen";
 
 /// What `_hold_refining` answers: the refining Wh, the water in the hold or None
 /// where the knapsack was not asked, the plant's work in kg, and what rides in the

@@ -245,6 +245,11 @@ impl Native {
         let (per, raw, _) = self.refinery.as_ref()?;
         Some((move |name: &str| per.iter().find(|(k, _)| k == name).map_or(0.0, |(_, v)| *v), *raw))
     }
+
+    /// The rock taken apart, where it is.
+    pub(crate) fn rock(&self) -> Option<&cargo::Rock> {
+        self.refinery.as_ref()?.2.as_ref()
+    }
 }
 
 fn read_native(v: &Bound<'_, PyAny>) -> Option<Native> {
