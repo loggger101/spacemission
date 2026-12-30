@@ -9951,8 +9951,21 @@ def _supplies(ctx, ops_df, combos, modes, config) -> List[_Supply]:
     return out
 
 
+# A hold in more pieces is flown on only from missions within this much of the best
+# that needs fewer.  They are compared before their loads are tuned, and tuning
+# helps some more than others: of 1,970 bodies at the five places in orbit the 374
+# won by such a hold all came from within 1.47 (2026-12-30).
+_HOLD_WITHIN = 1.5
+
+
+def _within(key, share):
+    """The key of a mission worse than `key`'s by `share`."""
+    return key[0], key[1] * share if key[1] < 0 else key[1] / share
+
+
 def _search_settings(search, config, supplies: List[_Supply],
-                     start: Optional[_Flown] = None, joined: int = 0) -> List[_Flown]:
+                     start: Optional[_Flown] = None, joined: int = 0,
+                     best_key=(-np.inf, -np.inf)) -> List[_Flown]:
     """The best rig, burn time and power supply for one body: every mission that
     beat all before it, best first.
 
@@ -9977,7 +9990,7 @@ def _search_settings(search, config, supplies: List[_Supply],
     supply are flown, and the steps from there if that beats it.
 
     `joined` says which of `_Combos.joined` the supplies carry, 0 for none: each has
-    tables of its own.
+    tables of its own.  `best_key` is a key to beat from the first mission on.
     """
     global _LOOP_GRID, _NATIVE_RUN
     run = _settings_run(config)
@@ -9986,7 +9999,6 @@ def _search_settings(search, config, supplies: List[_Supply],
     near_first = lambda rungs: sorted(rungs, key=lambda k: (abs(k), -k))
     found: List[_Flown] = []
     tried = set()
-    best_key = (-np.inf, -np.inf)
     best = None                                     # (supply, rig, time) rungs
     grid, native = _LOOP_GRID, _NATIVE_RUN
 
@@ -10320,7 +10332,8 @@ def evaluate_asteroid(
                   for f in _search_settings(
                       functools.partial(search, body=body), config,
                       [s._replace(combos=joined if s.name == "solar" else joined.on_reactor)
-                       for s in supplies], joined=i)]
+                       for s in supplies], joined=i,
+                      best_key=_within(max(f.key for f in found), _HOLD_WITHIN))]
     if config.search_load:
         if not key_only:
             raise RuntimeError("search_load needs the key-only search")
