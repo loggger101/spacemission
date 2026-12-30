@@ -355,7 +355,7 @@ pub struct SaleTerm<'a> {
 }
 
 /// `_surplus_ceilings`; None where a power is not one `py_pow` answers.
-fn surplus_ceilings(start: f64, end: f64, elasticity: f64) -> Option<f64> {
+pub(crate) fn surplus_ceilings(start: f64, end: f64, elasticity: f64) -> Option<f64> {
     let e = 1.0 - 1.0 / elasticity;
     if e == 0.0 {
         return crate::cost::py_log(end / start);

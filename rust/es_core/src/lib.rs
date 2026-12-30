@@ -28,6 +28,7 @@ mod csv_out;
 mod dv;
 mod records;
 mod evaluator;
+mod flat;
 mod frame;
 mod prefilter;
 mod helpers;
