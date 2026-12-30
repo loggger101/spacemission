@@ -919,6 +919,7 @@ fn run_loop(
             new_isru_feed = new_isru_prop * f(idx!("isru_feed_per_kg_prop"));
             if new_isru_feed >= thr_cap || new_isru_feed >= mineable {
                 if bv("model_isru_feed_budget") {
+                    repeats::saw(repeats::RATIO);
                     return Ok(Exit::RefitFeed(
                         trial_payload, new_isru_feed,
                         if beneficiate { target_ratio } else { 1.0 }));
@@ -962,7 +963,7 @@ fn run_loop(
 
         let trial_feed = if beneficiate {
             let (dug, there) = (py_max(0.0, thr_cap - new_isru_feed), py_max(0.0, mineable - new_isru_feed));
-            if isru || !(trial_payload * target_ratio >= py_min(dug, there)) {
+            if !(trial_payload * target_ratio >= py_min(dug, there)) {
                 repeats::saw(repeats::RATIO);
             }
             py_min3(trial_payload * target_ratio, dug, there)

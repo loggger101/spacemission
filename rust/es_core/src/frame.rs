@@ -96,6 +96,24 @@ pub(crate) enum Ev {
 pub(crate) struct Tally {
     pub frames: u64,
     pub trace: Option<Vec<Ev>>,
+    /// the frames that any higher ratio answers alike (`repeats.rs`)
+    kept: Vec<Kept>,
+}
+
+/// A frame's answer, that of every ratio from `from` up.
+struct Kept {
+    args: Args,
+    from: f64,
+    ans: Option<Key>,
+    /// what else it told apart
+    saw: u8,
+}
+
+impl Args {
+    fn same(&self, o: &Args) -> bool {
+        self.cap.map(f64::to_bits) == o.cap.map(f64::to_bits) && self.depth == o.depth && self.damped == o.damped
+            && self.layout == o.layout && self.resize == o.resize && self.relax == o.relax && self.may_finish == o.may_finish
+    }
 }
 
 /// Python's recursion never runs longer than this in practice (the repairs
@@ -372,10 +390,26 @@ impl Parsed {
 /// `solve` wrapper in check 8 records every frame's (a parent returning its
 /// child's answer is recorded twice, as there).
 pub(crate) fn eval_frame(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args, t: &mut Tally) -> PyResult<Ans> {
-    let ans = eval_frame_inner(py, p, x0, args, t)?;
-    if let (Some(tr), Ok(Some(k))) = (t.trace.as_mut(), &ans) {
-        tr.push(Ev::Solve(k.payload, k.gross));
+    if t.trace.is_some() || x0.beneficiate != Some(true) {
+        let ans = eval_frame_inner(py, p, x0, args, t)?;
+        if let (Some(tr), Ok(Some(k))) = (t.trace.as_mut(), &ans) {
+            tr.push(Ev::Solve(k.payload, k.gross));
+        }
+        return Ok(ans);
     }
+    if let Some(had) = t.kept.iter().find(|f| x0.target_ratio >= f.from && f.args.same(&args)) {
+        repeats::saw(had.saw);
+        return Ok(Ok(had.ans.map(|k| Key { target_ratio: x0.target_ratio, ..k })));
+    }
+    // what this frame tells apart, by itself, and then what its parent has
+    let before = repeats::seen();
+    repeats::forget(repeats::ALL);
+    let ans = eval_frame_inner(py, p, x0, args, t)?;
+    let saw = repeats::seen();
+    if let (true, Ok(k)) = (saw & repeats::RATIO == 0, &ans) {
+        t.kept.push(Kept { args, from: x0.target_ratio, ans: *k, saw });
+    }
+    repeats::saw(before);
     Ok(ans)
 }
 
@@ -845,7 +879,7 @@ impl M3fHandle {
     /// The candidate `cand` (its own arguments and `layout`, as `read_cand` reads them)
     /// with the frame arguments given, as a Python answer.
     pub(crate) fn answer<'py>(&self, py: Python<'py>, cand: &Bound<'py, PyDict>, args: Args, trace: bool) -> PyResult<Bound<'py, PyAny>> {
-        let mut t = Tally { frames: 0, trace: if trace { Some(Vec::new()) } else { None } };
+        let mut t = Tally { frames: 0, trace: if trace { Some(Vec::new()) } else { None }, kept: Vec::new() };
         let ans: Ans = match (&self.p, crate::read_cand(cand)?) {
             (Err(why), _) => { t.frames = 1; Err(why) }
             (Ok(_), None) => { t.frames = 1; Err("not_exact") }
@@ -857,14 +891,14 @@ impl M3fHandle {
     /// M4: `evaluate_combo(key_only=True)` for the candidate's other
     /// arguments in `cand` (its ratio and `beneficiate` are the search's).
     pub(crate) fn search_answer<'py>(&self, py: Python<'py>, cand: &Bound<'py, PyDict>, trace: bool) -> PyResult<Bound<'py, PyAny>> {
-        let t = Tally { frames: 0, trace: if trace { Some(Vec::new()) } else { None } };
+        let t = Tally { frames: 0, trace: if trace { Some(Vec::new()) } else { None }, kept: Vec::new() };
         let (ans, n, tr) = match (&self.p, crate::read_cand(cand)?) {
             (Err(why), _) => (Err(*why), 0, None),
             (Ok(_), None) => (Err("not_exact"), 0, None),
             (Ok(p), Some(x)) => match &p.search {
                 None => (Err("not_exact"), 0, None),
                 Some(sp) => {
-                    let mut sv = Solver { py, p, x, t, candidates: 0, tried: Vec::with_capacity(32), near: None, settled: None };
+                    let mut sv = Solver { py, p, x, t, candidates: 0, tried: Vec::with_capacity(32), near: None };
                     let a = search(&mut sv, sp)?;
                     (a, sv.candidates, sv.t.trace)
                 }
@@ -1092,8 +1126,8 @@ impl M3fHandle {
             Ok(p) => p,
         };
         let Some(sp) = &p.search else { return Ok((Err("not_exact"), 0)) };
-        let t = Tally { frames: 0, trace: None };
-        let mut sv = Solver { py, p, x, t, candidates: 0, tried: Vec::with_capacity(32), near: None, settled: None };
+        let t = Tally { frames: 0, trace: None, kept: Vec::with_capacity(16) };
+        let mut sv = Solver { py, p, x, t, candidates: 0, tried: Vec::with_capacity(32), near: None };
         let a = search(&mut sv, sp)?;
         Ok((a, sv.candidates))
     }
@@ -1257,8 +1291,6 @@ struct Solver<'a, 'py> {
     /// calc 1.51.0, `evaluate_combo`'s `tried`, `near_r` and `near_key`
     tried: Vec<f64>,
     near: Option<(f64, (f64, f64))>,
-    /// the ratio from which every answer is this one (`repeats.rs`)
-    settled: Option<(f64, Option<Key>)>,
 }
 
 impl Solver<'_, '_> {
@@ -1280,21 +1312,11 @@ impl Solver<'_, '_> {
     /// `solve(r, b)`: one candidate, as `evaluate_combo`'s lambda calls it.
     fn solve(&mut self, r: f64, b: bool) -> PyResult<Ans> {
         self.candidates += 1;
-        if let (true, Some((from, k))) = (b, self.settled) {
-            if r >= from {
-                return Ok(Ok(k.map(|k| Key { target_ratio: r, ..k })));
-            }
-        }
         let mut x = self.x;
         x.target_ratio = r;
         x.beneficiate = Some(b);
         self.t.frames = 0;
-        repeats::forget(repeats::RATIO);
-        let ans = eval_frame(self.py, self.p, &x, Args { cap: None, depth: 0, damped: 0, relax: None, resize: true, layout: 0, may_finish: true }, &mut self.t)?;
-        if let (true, Ok(k)) = (b && self.t.trace.is_none() && repeats::seen() & repeats::RATIO == 0, &ans) {
-            self.settled = Some((r, *k));
-        }
-        Ok(ans)
+        eval_frame(self.py, self.p, &x, Args { cap: None, depth: 0, damped: 0, relax: None, resize: true, layout: 0, may_finish: true }, &mut self.t)
     }
 }
 

@@ -419,6 +419,9 @@ pub fn settle1(x: &Settle1) -> Next1 {
     let mut tried: Option<Recurse> = None;
     if x.model_isru_feed_budget && x.isru && x.repair_depth < EXACT_REPAIRS {
         let Some(tp) = x.trial_payload else { return Next1::HandBack("unset") };
+        if x.beneficiate {
+            crate::repeats::saw(crate::repeats::RATIO);
+        }
         if tp * ratio + x.isru_feed_kg > py_min(x.throughput_cap_kg, x.mineable_kg) + 1e-6 {
             // `_refit_to_feed_budget(trial_payload, isru_feed_kg, ratio)`
             let budget = py_min(x.throughput_cap_kg, x.mineable_kg);
@@ -469,7 +472,7 @@ fn settle1_rest(
         reclose = Some((Some(volume_capacity_kg), x.repair_depth + 1, damped, None, x.resize_load));
     }
     let (feed_kg, concentration_ratio) = if x.beneficiate {
-        if x.isru || !(m_payload * x.target_ratio >= crate::py_min(ore_throughput_kg, ore_mineable_kg)) {
+        if !(m_payload * x.target_ratio >= crate::py_min(ore_throughput_kg, ore_mineable_kg)) {
             crate::repeats::saw(crate::repeats::RATIO);
         }
         let feed = py_min(py_min(m_payload * x.target_ratio, ore_throughput_kg), ore_mineable_kg);
