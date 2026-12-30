@@ -288,7 +288,7 @@ and a price of its own. The furthest is one at `lunar_surface`, 28% dearer.
 
 ### Faster, with the same answers
 
-Everything above made a run about 100 times the work of 0.6.0's an asteroid. Five times
+Everything above made an asteroid 70 to 100 times the work it was in 0.6.0. Five times
 less of it is done now:
 
 - **What cannot win is not flown.** Once an asteroid has a mission, each design the bound
