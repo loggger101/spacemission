@@ -154,7 +154,7 @@ pub fn fleet_refinement(f_best: i64, ladder: &[i64], f_min: i64, f_max: i64, eve
 }
 
 /// The config dials `programme_options` reads, and the refinement's own.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ProgrammeDials {
     pub nre_amortization_missions: i64,
     pub model_programme_calendar: bool,
@@ -196,11 +196,42 @@ pub fn programme_options(trips: Option<i64>, d: &ProgrammeDials) -> Option<Vec<(
     Some(out)
 }
 
+/// `programme_options`, and every fleet among them in order, each once.
+pub struct Options {
+    pub all: Vec<(i64, i64, i64)>,
+    pub fleets: Vec<i64>,
+}
+
+thread_local! {
+    static HAD: std::cell::RefCell<Vec<(Option<i64>, ProgrammeDials, std::rc::Rc<Options>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `Options`, worked out once for each number of trips: a run asks for a few,
+/// again at every mission it prices.
+pub fn options(trips: Option<i64>, d: &ProgrammeDials) -> Option<std::rc::Rc<Options>> {
+    HAD.with(|had| {
+        let mut had = had.borrow_mut();
+        if let Some(h) = had.iter().find(|h| h.0 == trips && h.1 == *d) {
+            return Some(h.2.clone());
+        }
+        let all = programme_options(trips, d)?;
+        let mut fleets: Vec<i64> = all.iter().map(|p| p.1).collect();
+        fleets.sort_unstable();
+        fleets.dedup();
+        let o = std::rc::Rc::new(Options { all, fleets });
+        if had.len() >= 32 {
+            had.clear();
+        }
+        had.push((trips, *d, o.clone()));
+        Some(o)
+    })
+}
+
 /// `_rung_gross_ceiling(gross_base, m_payload, sale_terms, payload_mix,
 /// phases, reshape)`; `phases` is (name, price) in the phase table's order.
 pub fn rung_gross_ceiling(
-    gross_base: f64, m_payload: f64, sale_terms: &[(f64, f64, f64, String)],
-    payload_mix: &[(String, f64)], phases: &[(String, f64)], reshape: bool, bound_rel: f64,
+    gross_base: f64, m_payload: f64, sale_terms: &[(f64, f64, f64, &str)],
+    payload_mix: &[(&str, f64)], phases: &[(String, f64)], reshape: bool, bound_rel: f64,
 ) -> Option<f64> {
     let mut pos = 0.0f64;
     let mut spread = 0.0f64;

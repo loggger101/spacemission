@@ -879,7 +879,7 @@ pub struct Shape<'a> {
     pub beneficiate: bool,
     pub has_phases: bool,
     /// the knapsack's answer when beneficiating with phases (`Some(None)`: the empty load)
-    pub mix: Option<Option<(f64, f64, Vec<(String, f64)>, String, f64)>>,
+    pub mix: Option<Option<(f64, f64, Vec<(&'a str, f64)>, &'a str, f64)>>,
     pub bulk_value_per_kg: f64,
     pub bulk_density_kg_per_l: f64,
     pub usable_return_m3: f64,
@@ -915,24 +915,24 @@ pub struct Shape<'a> {
     pub resize_load: bool,
 }
 
-pub struct Shaped {
+pub struct Shaped<'a> {
     pub f: Vec<(&'static str, f64)>,
     pub b: Vec<(&'static str, bool)>,
-    pub payload_mix: Vec<(String, f64)>,
-    pub dominant_phase: Option<String>,
+    pub payload_mix: Vec<(&'a str, f64)>,
+    pub dominant_phase: Option<&'a str>,
     pub rig_trips: Option<(i64, i64, Option<i64>)>,
-    pub sale_terms: Vec<(f64, f64, f64, String)>,
-    pub market_mode: String,
+    pub sale_terms: Vec<(f64, f64, f64, &'a str)>,
+    pub market_mode: &'a str,
 }
 
-pub enum Next3 {
+pub enum Next3<'a> {
     Refuse,
     Recurse(Recurse),
-    Continue(Box<Shaped>),
+    Continue(Box<Shaped<'a>>),
     HandBack(&'static str),
 }
 
-pub fn shape(x: &mut Shape<'_>) -> Next3 {
+pub fn shape<'a>(x: &mut Shape<'a>) -> Next3<'a> {
     use crate::{py_div, py_exp, py_min};
     let (delivered, gross, payload_mix, dominant_phase, dominant_frac) = if x.beneficiate && x.has_phases {
         // M10: the knapsack's answer is moved out of `x`, not cloned
@@ -949,7 +949,7 @@ pub fn shape(x: &mut Shape<'_>) -> Next3 {
     if x.model_cargo_volume && !payload_mix.is_empty() && !x.phase_density.is_empty() {
         let mut terms = Vec::with_capacity(payload_mix.len());
         for (name, kg) in payload_mix.iter() {
-            let d = x.phase_density.iter().find(|(n, _)| n == name).map(|(_, v)| *v).unwrap_or(bulk_density);
+            let d = x.phase_density.iter().find(|(n, _)| n.as_str() == *name).map(|(_, v)| *v).unwrap_or(bulk_density);
             let Some(t) = py_div(*kg, d) else { return Next3::HandBack("zero_div") };
             terms.push(t);
         }
@@ -1012,7 +1012,7 @@ pub fn shape(x: &mut Shape<'_>) -> Next3 {
     if saturation_applies || capacity_applies {
         // M10: the names are borrowed (the mix's or the phase table's), not copied
         let sold: Vec<(&str, f64)> = if x.beneficiate && !payload_mix.is_empty() {
-            payload_mix.iter().map(|(n, kg)| (n.as_str(), *kg)).collect()
+            payload_mix.clone()
         } else {
             let fracs: Vec<f64> = x.phases.iter().map(|p| p.1).collect();
             let frac_sum = py_sum(&fracs);
@@ -1031,11 +1031,10 @@ pub fn shape(x: &mut Shape<'_>) -> Next3 {
                 Vec::new()
             }
         };
+        sale_terms.reserve_exact(sold.len());
         for (phase, kg) in sold {
-            let hit = x.phases.iter().find(|p| p.0 == phase);
-            let price = hit.map(|p| p.2).unwrap_or(0.0);
             let Some(m) = x.phases.iter().find(|p| p.0 == phase) else { return Next3::HandBack("market_unknown") };
-            sale_terms.push((kg, price, m.3, m.4.clone()));
+            sale_terms.push((kg, m.2, m.3, m.4.as_str()));
         }
     }
     let (mut p_launch, mut p_cruise, mut p_first, mut rel_alpha, mut p_mature) = (1.0, 1.0, 1.0, 1.0, 1.0);
@@ -1060,6 +1059,6 @@ pub fn shape(x: &mut Shape<'_>) -> Next3 {
         ],
         b: vec![("market_ready", market_ready), ("saturation_applies", saturation_applies),
                 ("capacity_applies", capacity_applies)],
-        payload_mix, dominant_phase, rig_trips, sale_terms, market_mode: x.market_mode.to_string(),
+        payload_mix, dominant_phase, rig_trips, sale_terms, market_mode: x.market_mode,
     }))
 }

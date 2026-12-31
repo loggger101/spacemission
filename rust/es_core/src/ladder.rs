@@ -792,7 +792,7 @@ pub(crate) struct In<'a> {
     /// given, exact, no NaN price, and the hold not engineered.  None: call
     /// back for every capped rung, as before.  M10: borrowed from the
     /// key's input when it has them, owned when read off Python.
-    pub(crate) native_sale: Option<(std::borrow::Cow<'a, [(f64, f64, f64, String)]>, f64)>,
+    pub(crate) native_sale: Option<(std::borrow::Cow<'a, [(f64, f64, f64, &'a str)]>, f64)>,
 }
 
 enum Cap {
@@ -1041,7 +1041,7 @@ fn run_ladder_in(
 ) -> Step<Best> {
     // borrowed once per ladder from the owned terms in `x`
     let owned_terms: Option<Vec<cargo::SaleTerm<'_>>> = x.native_sale.as_ref().map(|(t, _)| {
-        t.iter().map(|(kg, price, mkt, key)| cargo::SaleTerm { kg: *kg, price: *price, mkt: *mkt, key: key.as_str() }).collect()
+        t.iter().map(|(kg, price, mkt, key)| cargo::SaleTerm { kg: *kg, price: *price, mkt: *mkt, key }).collect()
     });
     let terms = owned_terms.as_deref();
     let (mut best_n, mut best_f, mut best_w) = x.programmes[0];
@@ -1267,7 +1267,7 @@ impl ProgrammeLadder {
             audit: self.audit,
             market_pool,
             programmes,
-            native_sale: native_sale.map(|(v, s)| (std::borrow::Cow::Owned(v), s)),
+            native_sale: native_sale.as_ref().map(|(v, s)| (v.iter().map(|t| (t.0, t.1, t.2, t.3.as_str())).collect(), *s)),
         };
         // The keys `calc.py`'s three lambdas pass besides the rung: prologue
         // fields 10 (lc rate), 36 (cadence) and 31 (wacc), and the reliability
@@ -1478,7 +1478,7 @@ impl Pro {
 
 /// Everything `_evaluate_combo_at_ratio` reads from the cost prologue's
 /// result to the candidate key (8517-8650 of calc.py at calc 1.49.3).
-pub(crate) struct ProgIn {
+pub(crate) struct ProgIn<'a> {
     pub dials: helpers::ProgrammeDials,
     pub model_body_resource_budget: bool,
     /// `float(asteroid_row.get("estimated_mass_kg"))`; None where that raises
@@ -1490,8 +1490,8 @@ pub(crate) struct ProgIn {
     pub saturation_applies: bool,
     pub gross_base: f64,
     pub m_payload: f64,
-    pub sale_terms: Vec<(f64, f64, f64, String)>,
-    pub payload_mix: Vec<(String, f64)>,
+    pub sale_terms: Vec<(f64, f64, f64, &'a str)>,
+    pub payload_mix: Vec<(&'a str, f64)>,
     /// (name, price), in the phase table's order
     pub phases: std::sync::Arc<Vec<(String, f64)>>,
     pub beneficiate: bool,
@@ -1547,23 +1547,21 @@ pub(crate) struct LadderTrace {
     pub sales: Vec<f64>,
 }
 
-pub(crate) fn key_native(x: &ProgIn, pro: &Pro, tr: Option<&mut LadderTrace>) -> KeyNext {
+pub(crate) fn key_native(x: &ProgIn<'_>, pro: &Pro, tr: Option<&mut LadderTrace>) -> KeyNext {
     key_by(x, pro, tr, true)
 }
 
 /// `key_native`; `flat` false prices every rung whole, for the test that
 /// holds `flat.rs` to it.
-fn key_by(x: &ProgIn, pro: &Pro, tr: Option<&mut LadderTrace>, flat: bool) -> KeyNext {
+fn key_by(x: &ProgIn<'_>, pro: &Pro, tr: Option<&mut LadderTrace>, flat: bool) -> KeyNext {
     if x.saturation_applies {
         return KeyNext::HandBack("elasticity");
     }
     let trips = pro.rig_trips.map(|t| t.0);
-    let Some(all) = helpers::programme_options(trips, &x.dials) else { return KeyNext::HandBack("options") };
-    // `_programme_ladder_cached`'s fleet ladder: every option's fleet, BEFORE the budget filter
-    let mut fleet_ladder: Vec<i64> = all.iter().map(|p| p.1).collect();
-    fleet_ladder.sort_unstable();
-    fleet_ladder.dedup();
-    let mut programmes: Vec<(i64, i64, i64)> = all;
+    // with `_programme_ladder_cached`'s fleet ladder: every option's fleet, BEFORE the budget filter
+    let Some(options) = helpers::options(trips, &x.dials) else { return KeyNext::HandBack("options") };
+    let fleet_ladder = &options.fleets;
+    let mut programmes: Vec<(i64, i64, i64)> = options.all.clone();
     let mut max_n = f64::INFINITY;
     if x.model_body_resource_budget {
         let Some(body_kg) = x.body_kg else { return KeyNext::HandBack("body_mass") };
@@ -1596,10 +1594,10 @@ fn key_by(x: &ProgIn, pro: &Pro, tr: Option<&mut LadderTrace>, flat: bool) -> Ke
     if x.capacity_applies {
         let mut keys: Vec<&str> = Vec::new();
         for (kg, _p, mkt, key) in &x.sale_terms {
-            match keys.iter().position(|k| *k == key.as_str()) {
+            match keys.iter().position(|k| k == key) {
                 Some(i) => market_pool[i] = (kg + market_pool[i].0, *mkt),
                 None => {
-                    keys.push(key.as_str());
+                    keys.push(key);
                     market_pool.push((*kg, *mkt));
                 }
             }
@@ -1627,7 +1625,7 @@ fn key_by(x: &ProgIn, pro: &Pro, tr: Option<&mut LadderTrace>, flat: bool) -> Ke
     if flat && !single {
         let mut found = LadderTrace { ceiling, ..Default::default() };
         let seen = tr.as_ref().map(|_| crate::flat::Seen { rungs: &mut found.rungs, sales: &mut found.sales });
-        if let Some((n, f, w, rows, priced, total, g)) = crate::flat::run(&li, pro, &fleet_ladder, x.dials.every_fleet, seen) {
+        if let Some((n, f, w, rows, priced, total, g)) = crate::flat::run(&li, pro, fleet_ladder, x.dials.every_fleet, seen) {
             if let Some(t) = tr.as_mut() {
                 **t = found;
             }
@@ -1643,7 +1641,7 @@ fn key_by(x: &ProgIn, pro: &Pro, tr: Option<&mut LadderTrace>, flat: bool) -> Ke
         shared: None, lc_key: None, cal_key: None, pm_key: None,
         lc_rate: pro.lc_rate, cal_args: pro.wacc.map(|w| (pro.cadence, w)),
         pm_args: Some((x.p_first, x.rel_alpha, x.p_mature)),
-        fleet_ladder: Some(fleet_ladder), every_fleet: Some(x.dials.every_fleet),
+        fleet_ladder: Some(fleet_ladder.clone()), every_fleet: Some(x.dials.every_fleet),
         audit: false, helper_stats: [0; 4],
         rungs: tr.as_ref().map(|_| Vec::new()), sales: tr.as_ref().map(|_| Vec::new()),
     };
@@ -1652,7 +1650,7 @@ fn key_by(x: &ProgIn, pro: &Pro, tr: Option<&mut LadderTrace>, flat: bool) -> Ke
     let res = if single {
         let (n, f, w) = programmes[0];
         let terms: Option<Vec<cargo::SaleTerm<'_>>> = li.native_sale.as_ref().map(|(t, _)| {
-            t.iter().map(|(kg, price, mkt, key)| cargo::SaleTerm { kg: *kg, price: *price, mkt: *mkt, key: key.as_str() }).collect()
+            t.iter().map(|(kg, price, mkt, key)| cargo::SaleTerm { kg: *kg, price: *price, mkt: *mkt, key }).collect()
         });
         match price_rung(&li, terms.as_deref(), pro, n, f, Some(w), 1, None, &mut cb, &mut sc.caps, &mut stats) {
             Ok(Some(Some(r))) => Some((n, f, Some(w), 1i64, 1i64, r.total, r.g)),
@@ -1706,10 +1704,10 @@ mod flat_tests {
         let (mut compared, mut sold, mut rows_won, mut reused) = (0, 0, 0, 0);
         for case in 0..6000 {
             let names = ["water", "iron", "pgm", "rock"];
-            let sale_terms: Vec<(f64, f64, f64, String)> = (0..d.upto(6)).map(|_| {
+            let sale_terms: Vec<(f64, f64, f64, &str)> = (0..d.upto(6)).map(|_| {
                 let price = if d.yes(0.2) { 40.0 } else { d.at(0.0, 9e4) };
                 (d.at(0.0, 9e4), price, if d.yes(0.1) { 0.0 } else { 10f64.powf(d.at(1.0, 7.0)) },
-                 names[d.upto(4) as usize].to_string())
+                 names[d.upto(4) as usize])
             }).collect();
             let gross_base: f64 = sale_terms.iter().map(|t| t.0 * t.1).sum::<f64>() + d.at(0.0, 1e6);
             let (life_yr, stay_yr) = (d.at(3.0, 20.0), d.at(0.3, 2.5));

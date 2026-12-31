@@ -157,12 +157,12 @@ pub fn optimal_payload_mix<'a, C: Caps>(
         ordered
     };
     // `tier_taken`, a dict keyed by name; small, so a linear map.
-    let mut tier_taken: Vec<(&'a str, f64)> = Vec::new();
+    let mut tier_taken: Vec<(&'a str, f64)> = Vec::with_capacity(if tiered_mode { ordered.len() } else { 0 });
 
     let mut remaining = payload_kg;
     let mut total = 0.0f64;
     let mut surplus_kg = 0.0f64;
-    let mut mix: Vec<(&'a str, f64)> = Vec::new();
+    let mut mix: Vec<(&'a str, f64)> = Vec::with_capacity(if want_phase.is_some() { 0 } else { ordered.len() });
     for p in walk {
         if remaining <= 0.0 {
             break;
@@ -360,7 +360,9 @@ pub(crate) fn surplus_ceilings(start: f64, end: f64, elasticity: f64) -> Option<
     if e == 0.0 {
         return crate::cost::py_log(end / start);
     }
-    Some((crate::cost::py_pow(end, e)? - crate::cost::py_pow(start, e)?) / e)
+    // one to any power is one
+    let from = if start == 1.0 { 1.0 } else { crate::cost::py_pow(start, e)? };
+    Some((crate::cost::py_pow(end, e)? - from) / e)
 }
 
 /// `_capped_sale_value`: `(value_usd, unsold_kg, surplus_kg)`.  Caller

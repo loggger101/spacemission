@@ -31,7 +31,7 @@
 //! with no crossing.  Inputs it cannot read exactly leave the callbacks in
 //! charge; both are correct.
 
-use crate::{exact_small_int, py_div, py_exp, py_max, py_min, solve, to_dict, Outcome};
+use crate::{exact_small_int, py_div, py_max, py_min, solve, to_dict, Outcome};
 use crate::cargo::{self, Hold};
 use crate::repeats;
 use pyo3::exceptions::PyTypeError;
@@ -832,8 +832,8 @@ fn run_loop(
         passes += 1;
         if bv("models_boiloff") {
             let hold_yr = f(idx!("outbound_yr")) + st.stay_est_yr;
-            let bf = tryf!(py_exp(f(idx!("boiloff_pct")) / 100.0 * hold_yr * 365.25));
-            let r_ret_raw = tryf!(py_exp(tryf!(py_div(f(idx!("dv_ret_stored")), isp * g0))));
+            let bf = tryf!(crate::py_exp_at(2, f(idx!("boiloff_pct")) / 100.0 * hold_yr * 365.25));
+            let r_ret_raw = tryf!(crate::py_exp_at(3, tryf!(py_div(f(idx!("dv_ret_stored")), isp * g0))));
             let r_ret_eff = 1.0 + (r_ret_raw - 1.0) * bf;
             st.boiloff_factor = bf;
             st.dv_ret_eff = isp * g0 * tryf!(py_log(r_ret_eff));
@@ -1670,7 +1670,7 @@ pub(crate) fn mix_value(native: &Native, p: f64, f: f64) -> Option<f64> {
     if p - left > 0.0 && total.is_finite() { Some(total) } else { None }
 }
 
-pub(crate) fn full_mix(native: &Native, p: f64, f: f64) -> Option<Option<(f64, f64, Vec<(String, f64)>, String, f64)>> {
+pub(crate) fn full_mix(native: &Native, p: f64, f: f64) -> Option<Option<(f64, f64, Vec<(&str, f64)>, &str, f64)>> {
     let nv = NativeView::new(native);
     match cargo::optimal_payload_mix::<cargo::CapsVec>(p, f, &nv.ordered, native.recovery, None, None, 0.0) {
         cargo::MixOut::Full(None) => Some(None),
@@ -1680,9 +1680,7 @@ pub(crate) fn full_mix(native: &Native, p: f64, f: f64) -> Option<Option<(f64, f
             {
                 return None;
             }
-            Some(Some((m.value_usd, m.usd_per_kg,
-                       m.mix_kg.iter().map(|(n, v)| (n.to_string(), *v)).collect(),
-                       m.dominant_phase.to_string(), m.dominant_frac)))
+            Some(Some((m.value_usd, m.usd_per_kg, m.mix_kg, m.dominant_phase, m.dominant_frac)))
         }
         _ => None,
     }

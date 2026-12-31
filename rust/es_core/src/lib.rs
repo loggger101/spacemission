@@ -159,6 +159,25 @@ pub(crate) fn py_exp(x: f64) -> Option<f64> {
     }
 }
 
+thread_local! {
+    static HAD: [std::cell::Cell<(f64, f64)>; 4] = const { [const { std::cell::Cell::new((f64::NAN, f64::NAN)) }; 4] };
+}
+
+/// `py_exp(x)`, remembering the last answer of each `place` that asks.
+/// A mission's burns are the same at every load, so nearly every one is the last.
+#[inline(always)]
+pub(crate) fn py_exp_at(place: usize, x: f64) -> Option<f64> {
+    HAD.with(|had| {
+        let (was, e) = had[place].get();
+        if was == x {
+            return Some(e);
+        }
+        let e = py_exp(x)?;
+        had[place].set((x, e));
+        Some(e)
+    })
+}
+
 /// Division as Python does it, except that a zero divisor (Python raises
 /// ZeroDivisionError) returns `None` so the caller falls back to Python and
 /// lets it raise.
@@ -201,11 +220,11 @@ pub(crate) fn solve(
 
     // r_out = math.exp(dv_out_m_s / (isp_s * G0_M_S2)), then r_ret likewise;
     // either OverflowError -> _infeasible() with zeros.
-    let r_out = match py_exp(py_div(dv_out_m_s, isp_s * g0)?) {
+    let r_out = match py_exp_at(0, py_div(dv_out_m_s, isp_s * g0)?) {
         Some(v) => v,
         None => return Some(refuse),
     };
-    let r_ret = match py_exp(py_div(dv_ret_m_s, isp_s * g0)?) {
+    let r_ret = match py_exp_at(1, py_div(dv_ret_m_s, isp_s * g0)?) {
         Some(v) => v,
         None => return Some(refuse),
     };
@@ -1377,8 +1396,8 @@ fn m3c2a_settle<'py>(
                             let mixd = PyDict::new(py);
                             for (k, v) in &sh.payload_mix { mixd.set_item(k, *v)?; }
                             d.set_item("payload_mix", mixd)?;
-                            d.set_item("dominant_phase", sh.dominant_phase.clone())?;
-                            d.set_item("market_mode", sh.market_mode.clone())?;
+                            d.set_item("dominant_phase", sh.dominant_phase)?;
+                            d.set_item("market_mode", sh.market_mode)?;
                             let terms = pyo3::types::PyList::empty(py);
                             for (a1, b1, c1, k1) in &sh.sale_terms {
                                 terms.append(PyTuple::new(py, [a1.into_pyobject(py)?.into_any(), b1.into_pyobject(py)?.into_any(),
@@ -1480,6 +1499,8 @@ fn m3e_programme<'py>(py: Python<'py>, pro_kw: Bound<'py, PyDict>, d: Bound<'py,
     let Some(out) = cost::prologue(&cin) else { return back("prologue") };
     let pro = ladder::Pro::from_out(&out);
     let bk = get("body_kg")?;
+    let sale_terms: Vec<(f64, f64, f64, String)> = get("sale_terms")?.extract()?;
+    let payload_mix: Vec<(String, f64)> = get("payload_mix")?.extract()?;
     let x = ladder::ProgIn {
         dials: helpers::ProgrammeDials {
             nre_amortization_missions: i!("nre_amortization_missions"),
@@ -1495,7 +1516,8 @@ fn m3e_programme<'py>(py: Python<'py>, pro_kw: Bound<'py, PyDict>, d: Bound<'py,
         feed_kg: f!("feed_kg"), isru_feed_kg: f!("isru_feed_kg"), resize_load: b!("resize_load"),
         capacity_applies: b!("capacity_applies"), saturation_applies: b!("saturation_applies"),
         gross_base: f!("gross_base"), m_payload: f!("m_payload"),
-        sale_terms: get("sale_terms")?.extract()?, payload_mix: get("payload_mix")?.extract()?,
+        sale_terms: sale_terms.iter().map(|t| (t.0, t.1, t.2, t.3.as_str())).collect(),
+        payload_mix: payload_mix.iter().map(|(n, kg)| (n.as_str(), *kg)).collect(),
         phases: std::sync::Arc::new(get("phases")?.extract()?), beneficiate: b!("beneficiate"),
         price_engineered_hold: b!("price_engineered_hold"),
         prune_dominated_rungs: b!("prune_dominated_rungs"), on_profit: b!("on_profit"),
@@ -1579,6 +1601,8 @@ fn helper_rung_gross_ceiling(
     gross_base: f64, m_payload: f64, sale_terms: Vec<(f64, f64, f64, String)>,
     payload_mix: Vec<(String, f64)>, phases: Vec<(String, f64)>, reshape: bool, bound_rel: f64,
 ) -> Option<f64> {
+    let sale_terms: Vec<_> = sale_terms.iter().map(|t| (t.0, t.1, t.2, t.3.as_str())).collect();
+    let payload_mix: Vec<_> = payload_mix.iter().map(|(n, kg)| (n.as_str(), *kg)).collect();
     helpers::rung_gross_ceiling(gross_base, m_payload, &sale_terms, &payload_mix, &phases, reshape, bound_rel)
 }
 

@@ -124,7 +124,7 @@ const NONE_YET: f64 = f64::NEG_INFINITY;
 
 impl Book {
     /// False where the general code must answer.
-    fn load(&mut self, terms: &[(f64, f64, f64, String)], pool: &[(f64, f64)]) -> bool {
+    fn load(&mut self, terms: &[(f64, f64, f64, &str)], pool: &[(f64, f64)]) -> bool {
         self.terms.clear();
         self.free = 0.0;
         if !terms.iter().all(|t| t.0.is_finite() && t.1.is_finite() && t.2 >= 0.0) {
