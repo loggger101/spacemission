@@ -239,6 +239,21 @@ pub(crate) struct Parsed {
 }
 
 impl Parsed {
+    /// `run` with this one's body: every field `M3fHandle::body_of` sets, and the most
+    /// that `run`'s rig digs.  `body_ab.py` holds the two to each other.
+    fn on_rig(&self, run: &Parsed, throughput_cap_kg: f64) -> Parsed {
+        let mut p = run.clone();
+        macro_rules! same { ($($($f:ident).+),* $(,)?) => { $(p.$($f).+ = self.$($f).+.clone();)* } }
+        same!(bd.mineable_kg, bd.structure_frac, bd.window_wait_yr, bd.solar_w_per_kg, ep_w,
+              bd.plant_w_per_kg_solar, bd.has_refinery, has_refinery, has_phases, ice_frac, pass.ice_frac,
+              pass.has_refinery, pass.has_phases, native, density_gcm3, bulk_value, synodic, oversize,
+              body_kg, hold_ben, hold_raw, water_ben, water_raw, phases2, phases5);
+        p.bd.throughput_cap_kg = throughput_cap_kg;
+        p.fill = Default::default();
+        p.rough = Default::default();
+        p
+    }
+
     /// `Ok(Ok(parsed))`, `Ok(Err(why))` when a value is not exact, or a
     /// TypeError naming a missing key (a handle built by another calc.py).
     pub(crate) fn from_dicts<'py>(h: &Handles<'py>) -> PyResult<Result<Parsed, &'static str>> {
@@ -1179,6 +1194,16 @@ impl M3fHandle {
     /// calc 1.49.17: `body_of` as a handle, or None.
     fn with_body(&self, body: Bound<'_, PyTuple>, markets: Bound<'_, PyDict>) -> PyResult<Option<M3fHandle>> {
         Ok(self.body_of(&body, &markets)?.map(|p| M3fHandle { p: Ok(p) }))
+    }
+
+    /// This body's handle on another rig (calc 1.52.0): `run`, a handle parsed under
+    /// that rig's config, with what `body_of` read off the body and the rig's own
+    /// `throughput_cap_kg`.
+    fn on_rig(&self, run: PyRef<'_, M3fHandle>, throughput_cap_kg: f64) -> PyResult<M3fHandle> {
+        match (&self.p, &run.p) {
+            (Ok(body), Ok(run)) => Ok(M3fHandle { p: Ok(body.on_rig(run, throughput_cap_kg)) }),
+            _ => Err(PyTypeError::new_err("M3fHandle.on_rig: a handle that did not parse")),
+        }
     }
 
     /// M4: the combo's whole ratio search; answers as `key` does, with the

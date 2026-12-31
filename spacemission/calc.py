@@ -9278,19 +9278,27 @@ _NATIVE_LOOP = True
 _LOOP_GRID: Dict[str, Any] = {}
 
 
-def _native_loop_grid(combos, config):
+def _native_loop_grid(combos, config, kept):
     """`es_core.LoopGrid` for this run's `combos`, and its propellants in the
-    order the grid indexes them; rebuilt whenever anything it read changed."""
+    order the grid indexes them; rebuilt whenever anything it read changed.
+
+    `kept` is `evaluate_asteroid`'s: what the searches of one body share.  The first
+    of them is the config's own and is checked in full; another rig's grid is as good
+    as it was for as long as that one has not been made anew."""
+    g = _LOOP_GRID
+    own = kept.get("grid")
+    if own is not None and g.get("combos") is combos and g["beside"] is own:
+        return g["grid"], g["props"]
     s1 = (G0_M_S2, bool(config.model_tank_mass),
           bool(config.model_propellant_boiloff),
           float(config.station_keeping_floor_yr),
           max(0.0, float(config.return_structure_frac_of_payload)),
           float(config.return_vehicle_dry_kg), float(config.mining_hardware_kg))
-    g = _LOOP_GRID
     if (g.get("combos") is combos and g["s1"] == s1
             and _ES_CORE.LoopGrid.current(
                 g["pconsts"], g["vconsts"], _PREFILTER_CONSTS_KEY,
                 _SIZING_CONSTS_KEY, _VEHICLE_CONSTS_KEY)):
+        g["beside"] = kept.setdefault("grid", g["grid"])
         return g["grid"], g["props"]
     props: List[Dict[str, Any]] = []
     index: Dict[int, int] = {}
@@ -9316,25 +9324,31 @@ def _native_loop_grid(combos, config):
                              [_m3f_combo_static(v, q, config) for v, q in combos])
     g.clear()
     g.update(combos=combos, s1=s1, pconsts=pconsts,
-             vconsts=list(vseen.values()), grid=grid, props=props)
+             vconsts=list(vseen.values()), grid=grid, props=props,
+             beside=kept.setdefault("grid", grid))
     return grid, props
 
 
 # calc 1.49.17: what a run's bodies share, parsed once (`_native_run`): the
 # config's values (a copy, compared by value, since a harness may set a field
 # between cells), the tables they were read with, held so no id is reused, one
-# parsed handle, and each phase's (ceiling, market).
+# parsed handle, the pre-filter, and each phase's (ceiling, market).
 _NATIVE_RUN: Dict[str, Any] = {}
 
 
 def _native_run(asteroid_row, combos, config, bulk_value, ops_df, phases,
-                markets, ctx, market_mode, refinery):
-    """This run's `_NATIVE_RUN`, rebuilt whenever anything it read changed."""
+                markets, ctx, market_mode, refinery, kept):
+    """This run's `_NATIVE_RUN`, rebuilt whenever anything it read changed
+    (`kept` as in `_native_loop_grid`)."""
     c = _NATIVE_RUN
+    own = kept.get("run")
+    if own is not None and c and c["beside"] is own:
+        return c
     if (c and c["ops_df"] is ops_df and c["markets"] is markets
             and c["dens"] is ctx.phase_density_kg_per_L
             and c["mode"] == market_mode and c["ops"] == ctx.ops
             and c["config"] == vars(config)):
+        c["beside"] = kept.setdefault("run", c["by_phase"])
         return c
     vehicle, propellant = combos[0]
     h = _ES_CORE.M3fHandle(*_m3f_handles(
@@ -9343,21 +9357,30 @@ def _native_run(asteroid_row, combos, config, bulk_value, ops_df, phases,
     c.clear()
     c.update(ops_df=ops_df, markets=markets, dens=ctx.phase_density_kg_per_L,
              mode=market_mode, ops=ctx.ops, config=dict(vars(config)),
-             handle=h if h.parsed else None, by_phase={})
+             handle=h if h.parsed else None, by_phase={},
+             prefilter2=_ES_CORE.Prefilter(_prefilter2_cfg(config)))
+    c["beside"] = kept.setdefault("run", c["by_phase"])
     return c
 
 
 def _native_body(asteroid_row, combos, config, bulk_value, ops_df, phases,
-                 markets, ctx, market_mode, refinery):
+                 markets, ctx, market_mode, refinery, kept):
     """The body's `es_core.M3fHandle`, derived from the run's: what
     `_m3f_body_dicts` reads off the body and nothing it reads off the config
-    or a table.  None where Python must build it (`_m3f_handle`)."""
+    or a table.  None where Python must build it (`_m3f_handle`).
+
+    Read off the body once a power supply; for another rig that handle's values go
+    with the rig's own and with the most it digs."""
     if not combos:
         return None
     run = _native_run(asteroid_row, combos, config, bulk_value, ops_df, phases,
-                      markets, ctx, market_mode, refinery)
+                      markets, ctx, market_mode, refinery, kept)
     if run["handle"] is None or type(phases) is not list:
         return None
+    at = ("body", id(asteroid_row), id(ops_df))
+    held = kept.get(at)
+    if held is not None:
+        return held[0].on_rig(run["handle"], ctx.throughput_cap_kg)
     by_phase = run["by_phase"]
     for n, _f, _p in phases:
         if n not in by_phase:
@@ -9371,7 +9394,7 @@ def _native_body(asteroid_row, combos, config, bulk_value, ops_df, phases,
             body_kg = float(asteroid_row.get("estimated_mass_kg"))
         except (TypeError, ValueError):
             body_kg = None
-    return run["handle"].with_body(
+    h = run["handle"].with_body(
         (ctx.mineable_kg, ctx.throughput_cap_kg, ctx.structure_frac,
          ctx.window_wait_yr, ctx.solar_w_per_kg, ctx.plant_w_per_kg_solar, ice,
          (refinery, phases, rec),
@@ -9382,35 +9405,53 @@ def _native_body(asteroid_row, combos, config, bulk_value, ops_df, phases,
          lambda p, f: _cargo_water_kg(asteroid_row, phases, p, f, True, config, ice),
          lambda p, f: _cargo_water_kg(asteroid_row, phases, p, f, False, config, ice)),
         by_phase)
+    if h is not None:
+        kept[at] = (h, asteroid_row, ops_df)
+    return h
+
+
+def _isru_ratios(asteroid_row, combos, props, config, isru_allowed, kept):
+    """The combo loop's `isru_modes`, per propellant in first-appearance order, and
+    what each needs dug: for one body and its combos, whatever the rig."""
+    if not config.use_isru_return_propellant:
+        return [[False]] * len(props), [None] * len(props)
+    at = ("isru", id(asteroid_row), id(combos))
+    held = kept.get(at)
+    if held is not None:
+        return held[0]
+    # calc 1.49.17: the body's water fraction read once, not once a propellant
+    ratios, water = [], None
+    for propellant in props:
+        consts = propellant.get(_ISRU_CONSTS_KEY, _UNSET)
+        if consts is _UNSET:
+            ratio = isru_feed_kg_per_kg_propellant(
+                asteroid_row, propellant, config)
+        elif consts is None:
+            ratio = None
+        else:
+            if water is None and consts[0] != "regolith":
+                water = _row_water_fraction(asteroid_row)
+            ratio = _isru_feed_ratio(consts, water, config)
+        ratios.append(None if ratio is None else float(ratio))
+    flown = [False, True] if isru_allowed else [True]
+    out = [[False] if r is None else flown for r in ratios], ratios
+    kept[at] = (out, asteroid_row, combos)
+    return out
 
 
 def _native_loop(asteroid_row, combos, config, dv_resolved, power_modes,
-                 bound_on, window_wait_yr, prefilter2, ctx, isru_allowed,
+                 bound_on, window_wait_yr, ctx, isru_allowed,
                  bulk_value, ops_df, phases, markets, market_mode, refinery,
-                 best_phase_value, start_key=(-np.inf, -np.inf)):
+                 best_phase_value, start_key, kept):
     """`evaluate_asteroid`'s combo loop through `es_core.LoopGrid.run`:
     `(best_key, best, won)` as the loop leaves them."""
-    grid, props = _native_loop_grid(combos, config)
-    # the loop's `isru_modes`, per propellant in first-appearance order
-    # calc 1.49.17: the body's water fraction read once, not once a propellant
-    if not config.use_isru_return_propellant:
-        isru_ratios = [None] * len(props)
-    else:
-        isru_ratios, water = [], None
-        for propellant in props:
-            consts = propellant.get(_ISRU_CONSTS_KEY, _UNSET)
-            if consts is _UNSET:
-                ratio = isru_feed_kg_per_kg_propellant(
-                    asteroid_row, propellant, config)
-            elif consts is None:
-                ratio = None
-            else:
-                if water is None and consts[0] != "regolith":
-                    water = _row_water_fraction(asteroid_row)
-                ratio = _isru_feed_ratio(consts, water, config)
-            isru_ratios.append(None if ratio is None else float(ratio))
-    flown = [False, True] if isru_allowed else [True]
-    isru_modes = [[False] if r is None else flown for r in isru_ratios]
+    grid, props = _native_loop_grid(combos, config, kept)
+    isru_modes, isru_ratios = _isru_ratios(asteroid_row, combos, props, config,
+                                           isru_allowed, kept)
+    body = _native_body(asteroid_row, combos, config, bulk_value, ops_df, phases,
+                        markets, ctx, market_mode, refinery, kept)
+    prefilter2 = (_NATIVE_RUN["prefilter2"] if combos
+                  else _ES_CORE.Prefilter(_prefilter2_cfg(config)))
 
     def handle(ci, isru):
         """The combo's search handle, built by `_m3f_handle` as the Python loop builds it."""
@@ -9472,9 +9513,7 @@ def _native_loop(asteroid_row, combos, config, dv_resolved, power_modes,
     best_key, best, won_i, counts = grid.run(
         isru_modes, dv_resolved, [m == "rtg" for m in power_modes], bound_on,
         window_wait_yr, prefilter2, ctx.ops, ctx.solar_w_per_kg,
-        ctx.structure_frac, handle, stage1, stage2, bound, combo, isru_ratios,
-        _native_body(asteroid_row, combos, config, bulk_value, ops_df, phases,
-                     markets, ctx, market_mode, refinery),
+        ctx.structure_frac, handle, stage1, stage2, bound, combo, isru_ratios, body,
         # None, the call it always was, where there is no key in hand
         **({} if start_key == (-np.inf, -np.inf) else {"start_key": start_key}))
     _PREFILTER_COUNTS[0] += counts[0]
@@ -9494,7 +9533,7 @@ def _native_loop(asteroid_row, combos, config, dv_resolved, power_modes,
 def _search_combos(asteroid_row, combos, config, dv_resolved, power_modes, ctx,
                    isru_allowed, bulk_value, ops_df, phases, markets,
                    market_mode, refinery, best_phase_value,
-                   start_key=(-np.inf, -np.inf)):
+                   start_key=(-np.inf, -np.inf), kept=None):
     """`evaluate_asteroid`'s loop over (vehicle x propellant x Delta-v option x
     ISRU x power source), for one rig: `(best_key, best, won)`.
 
@@ -9502,6 +9541,9 @@ def _search_combos(asteroid_row, combos, config, dv_resolved, power_modes, ctx,
     size.  Only a better mission is answered; with none, `best` is None and the
     key comes back as it was.  Each combo's bound is still proved at this
     config's one rig, so nothing about the pruning changes but where it starts.
+
+    `kept` is a dict the searches of one body share, for `_native_loop`: what does
+    not change with the rig.  Without one everything is read again.
     """
     # ── Candidate pre-filter (v1.14.1) ───────────────────────────────────────
     # The launch-window wait is part of the shortest stay the sizing loop can
@@ -9538,9 +9580,6 @@ def _search_combos(asteroid_row, combos, config, dv_resolved, power_modes, ctx,
     # v1.41.0: the combo bound, resolved once per asteroid.  See
     # `_combo_key_bound`; off, or under a regime its proof does not cover,
     # every combo is solved exactly as before.
-    # calc 1.49.6: the pre-filter's second stage in Rust; see `_closes_stage2`
-    prefilter2 = (_ES_CORE.Prefilter(_prefilter2_cfg(config))
-                  if _ES_CORE is not None and _NATIVE_PREFILTER else None)
     bound_on = (bool(getattr(config, "prune_dominated_combos", True))
                 and _combo_bound_applies(config, market_mode))
 
@@ -9550,19 +9589,18 @@ def _search_combos(asteroid_row, combos, config, dv_resolved, power_modes, ctx,
     # winner is evaluated in full once, below.  `won` is what it needs.
     key_only = _KEY_ONLY_SEARCH
     won      = None
-    # calc 1.49.8: the loop below in Rust where it applies (`_native_loop`);
-    # then the loop iterates nothing.
-    loop_out = None
-    if (_NATIVE_LOOP and key_only and prefilter and prefilter2 is not None
-            and _native_loop_applies()):
-        loop_out = _native_loop(
+    # calc 1.49.8: the loop below in Rust where it applies (`_native_loop`).
+    if _NATIVE_LOOP and key_only and prefilter and _native_loop_applies():
+        return _native_loop(
             asteroid_row, combos, config, dv_resolved, power_modes, bound_on,
-            window_wait_yr, prefilter2, ctx, isru_allowed, bulk_value, ops_df,
+            window_wait_yr, ctx, isru_allowed, bulk_value, ops_df,
             phases, markets, market_mode, refinery, best_phase_value,
-            start_key)
-        best_key, best, won = loop_out
+            start_key, {} if kept is None else kept)
+    # calc 1.49.6: the pre-filter's second stage in Rust; see `_closes_stage2`
+    prefilter2 = (_ES_CORE.Prefilter(_prefilter2_cfg(config))
+                  if _ES_CORE is not None and _NATIVE_PREFILTER else None)
     slots = []
-    for vehicle, propellant in (combos if loop_out is None else ()):
+    for vehicle, propellant in combos:
         pkey  = id(propellant)
         pinfo = prop_cache.get(pkey)
         if pinfo is None:
@@ -9738,6 +9776,14 @@ class _Supply(NamedTuple):
     combos: Any
     modes:  List[str]
     ctx:    Any
+
+
+def _on_rig(supply: _Supply, config: CalcConfig) -> _Supply:
+    """`supply` with the most that `config`'s rig digs.  By place, as `_replace`
+    costs four times as much and this is asked of every rig of every body."""
+    ctx = supply.ctx
+    return _Supply(*supply[:4], AsteroidContext(
+        ctx[0], max_payload_by_throughput_kg(config), *ctx[2:]))
 
 
 class _Body(NamedTuple):
@@ -10024,9 +10070,7 @@ def _search_settings(search, config, supplies: List[_Supply],
                 cfg.ep_target_thrust_yr = times[j]
                 held = at[p, k, j, joined] = (cfg, {}, {})
             cfg, _LOOP_GRID, _NATIVE_RUN = held
-        supply = supplies[p]
-        supply = supply._replace(ctx=supply.ctx._replace(
-            throughput_cap_kg=max_payload_by_throughput_kg(cfg)))
+        supply = _on_rig(supplies[p], cfg)
         key, mission, won = search(cfg, supply, best_key)
         if mission is not None:
             best_key, best = key, (p, k, j)
@@ -10338,13 +10382,14 @@ def evaluate_asteroid(
     supplies = _supplies(ctx, ops_df, combos, power_modes, config)
 
     whole = _Body(asteroid_row, bulk_value, phases, refinery, best_phase_value)
+    kept: Dict[Any, Any] = {}           # what this body's searches share (`_search_combos`)
 
     def search(cfg, supply, start_key=(-np.inf, -np.inf), body=whole):
         """This body's combos under one config and supply, from the best key in hand."""
         return _search_combos(
             body.row, supply.combos, cfg, dv_resolved, supply.modes, supply.ctx,
             isru_allowed, body.bulk, supply.ops_df, body.phases, markets, market_mode,
-            body.refinery, body.best, start_key)
+            body.refinery, body.best, start_key, kept)
 
     key_only = _KEY_ONLY_SEARCH
     # calc 1.52.0: the rig, the burn time and the supply are searched like
@@ -10501,10 +10546,9 @@ def evaluate_asteroid(
 # calc 1.49.8: the names the combo loop calls, as this module defines them;
 # `_native_loop` runs only while each is still its own (a harness that
 # rebinds one gets the Python loop that calls it).
-_LOOP_NAMES = ("evaluate_combo", "_bound_key", "_closes_stage2", "_m3f_handle",
-               "_combo_close_terms", "_closes_with", "selection_key",
-               "isru_feed_kg_per_kg_propellant")
-_LOOP_ORIGINALS = tuple(globals()[n] for n in _LOOP_NAMES)
+_LOOP_ORIGINALS = (evaluate_combo, _bound_key, _closes_stage2, _m3f_handle,
+                   _combo_close_terms, _closes_with, selection_key,
+                   isru_feed_kg_per_kg_propellant)
 
 
 def _native_loop_applies() -> bool:
@@ -10513,8 +10557,10 @@ def _native_loop_applies() -> bool:
             or not (_NATIVE_FRAME and _NATIVE_SEARCH and _NATIVE_BOUND
                     and _NATIVE_PREFILTER)):
         return False
-    g = globals()
-    return all(g[n] is o for n, o in zip(_LOOP_NAMES, _LOOP_ORIGINALS))
+    # tuples compare by identity first
+    return (evaluate_combo, _bound_key, _closes_stage2, _m3f_handle,
+            _combo_close_terms, _closes_with, selection_key,
+            isru_feed_kg_per_kg_propellant) == _LOOP_ORIGINALS
 
 
 # ─────────────────────────────────────────────────────────────────────────────

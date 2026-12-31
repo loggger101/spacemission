@@ -58,9 +58,9 @@ def lines(handle):
     return out
 
 
-def shadow(row, combos, config, bulk, ops_df, phases, markets, ctx, mode, refinery):
+def shadow(row, combos, config, bulk, ops_df, phases, markets, ctx, mode, refinery, kept):
     """calc's `_native_body`, held to a handle built from the body's dicts."""
-    got = ORIG(row, combos, config, bulk, ops_df, phases, markets, ctx, mode, refinery)
+    got = ORIG(row, combos, config, bulk, ops_df, phases, markets, ctx, mode, refinery, kept)
     n["bodies"] += 1
     if got is None:
         return got
