@@ -156,8 +156,7 @@ pub(crate) struct Parsed {
     bd: evaluator::Body,
     c: evaluator::Combo,
     // the loop's passthrough keywords (`m3b_core`'s order) and the exits'
-    pass_f: [(&'static str, f64); 7],
-    pass_b: [(&'static str, bool); 9],
+    pass: evaluator::Pass,
     relax_osc: bool,
     // L1: what a combo shares with its body's other combos is held once
     native: Option<std::sync::Arc<sizing::Native>>,
@@ -260,19 +259,19 @@ impl Parsed {
         macro_rules! nx { ($v:expr) => { match $v { Some(v) => v, None => return Ok(Err("not_exact")) } } }
         let Some((r, bd, c)) = crate::read_rbc(&h.run, &h.body, &h.combo)? else { return Ok(Err("not_exact")) };
         let e = |n: &str| get(&h.extra, n);
-        let mut pass_f = [("", 0.0f64); 7];
-        for (i, n) in ["ep_target_thrust_yr", "rtg_max_power_w", "mining_hardware_kg", "return_vehicle_dry_kg",
-                       "station_keeping_floor_yr", "mine_rate_kg_per_day", "ice_frac"].into_iter().enumerate() {
-            pass_f[i] = (n, nx!(num(&e(n)?)));
-        }
-        let mut pass_b = [("", false); 9];
-        for (i, n) in ["carry_ep_home", "model_isru_feed_budget", "size_ep_on_flown_load",
-                       "model_raw_excavation_power", "model_water_liberation", "model_volatile_containment",
-                       "refit_rtg_ceiling", "has_refinery", "has_phases"].into_iter().enumerate() {
-            pass_b[i] = (n, nx!(bx(&e(n)?)));
-        }
-        let pf = |n: &str| pass_f.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v).unwrap_or(f64::NAN);
-        let pb = |n: &str| pass_b.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v).unwrap_or(false);
+        macro_rules! pf { ($n:literal) => { nx!(num(&e($n)?)) } }
+        macro_rules! pb { ($n:literal) => { nx!(bx(&e($n)?)) } }
+        let pass = evaluator::Pass {
+            ep_target_thrust_yr: pf!("ep_target_thrust_yr"), rtg_max_power_w: pf!("rtg_max_power_w"),
+            mining_hardware_kg: pf!("mining_hardware_kg"), return_vehicle_dry_kg: pf!("return_vehicle_dry_kg"),
+            station_keeping_floor_yr: pf!("station_keeping_floor_yr"), mine_rate_kg_per_day: pf!("mine_rate_kg_per_day"),
+            ice_frac: pf!("ice_frac"), carry_ep_home: pb!("carry_ep_home"),
+            model_isru_feed_budget: pb!("model_isru_feed_budget"), size_ep_on_flown_load: pb!("size_ep_on_flown_load"),
+            model_raw_excavation_power: pb!("model_raw_excavation_power"),
+            model_water_liberation: pb!("model_water_liberation"),
+            model_volatile_containment: pb!("model_volatile_containment"),
+            refit_rtg_ceiling: pb!("refit_rtg_ceiling"), has_refinery: pb!("has_refinery"), has_phases: pb!("has_phases"),
+        };
         let relax_osc = nx!(bx(&e("relax_oscillating_sizing")?));
         let native = sizing::native_from(&e("cargo")?).map(std::sync::Arc::new);
         let g1 = |n: &str| get(&h.s1, n);
@@ -289,14 +288,14 @@ impl Parsed {
             fairing_m3: nx!(fx(&g1("fairing_m3")?)),
             feed_budget: nx!(bx(&g1("model_isru_feed_budget")?)),
             reclose: nx!(bx(&g1("reclose_volume_capped_hold")?)),
-            has_refinery: pb("has_refinery"), has_phases: pb("has_phases"),
-            water_lib: pb("model_water_liberation"), contain: pb("model_volatile_containment"),
-            carry_ep_home: pb("carry_ep_home"), ice_frac: pf("ice_frac"),
-            rvd: pf("return_vehicle_dry_kg"),
-            mhk: pf("mining_hardware_kg"), mine_rate: pf("mine_rate_kg_per_day"),
-            floor: pf("station_keeping_floor_yr"), rtg_max: pf("rtg_max_power_w"),
-            raw_ex: pb("model_raw_excavation_power"), refit_rtg: pb("refit_rtg_ceiling"),
-            flown: pb("size_ep_on_flown_load"),
+            has_refinery: pass.has_refinery, has_phases: pass.has_phases,
+            water_lib: pass.model_water_liberation, contain: pass.model_volatile_containment,
+            carry_ep_home: pass.carry_ep_home, ice_frac: pass.ice_frac,
+            rvd: pass.return_vehicle_dry_kg,
+            mhk: pass.mining_hardware_kg, mine_rate: pass.mine_rate_kg_per_day,
+            floor: pass.station_keeping_floor_yr, rtg_max: pass.rtg_max_power_w,
+            raw_ex: pass.model_raw_excavation_power, refit_rtg: pass.refit_rtg_ceiling,
+            flown: pass.size_ep_on_flown_load,
             g0: nx!(fx(&get(&h.run, "g0")?)),
             rtol: nx!(fx(&g1("launch_capacity_rtol")?)),
             rep_over: nx!(bx(&g1("repair_settled_overshoot")?)),
@@ -351,12 +350,12 @@ impl Parsed {
                 g0: r.g0, model_tank_mass: r.model_tank_mass,
                 model_propellant_boiloff: r.model_propellant_boiloff,
                 station_keeping_floor_yr: r.station_keeping_floor_yr,
-                mining_hardware_kg: pf("mining_hardware_kg"),
-                return_vehicle_dry_kg: pf("return_vehicle_dry_kg"),
-                ep_target_thrust_yr: pf("ep_target_thrust_yr"),
+                mining_hardware_kg: pass.mining_hardware_kg,
+                return_vehicle_dry_kg: pass.return_vehicle_dry_kg,
+                ep_target_thrust_yr: pass.ep_target_thrust_yr,
             },
             bound_applies: bx(&g2("combo_bound_applies")?),
-            r, bd, c, pass_f, pass_b, relax_osc, native,
+            r, bd, c, pass, relax_osc, native,
         };
         let mut p = p;
         p.phases2 = std::sync::Arc::new(p.phases5.iter().map(|(n, _f, pr, _m, _k)| (n.clone(), *pr)).collect());
@@ -418,10 +417,6 @@ pub(crate) fn eval_frame(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args:
     Ok(ans)
 }
 
-/// The names `After` reads off the loop's inputs, in `get_f`'s order (M10).
-const AFTER_F: [&str; 7] = ["mining_hardware_kg", "rtg_max_power_w", "station_keeping_floor_yr",
-                            "throughput_cap_kg", "mineable_kg", "window_wait_yr", "isru_plant_rate"];
-
 fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args, t: &mut Tally) -> PyResult<Ans> {
     t.frames += 1;
     if t.frames > MAX_FRAMES {
@@ -476,41 +471,15 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
         evaluator::Exit::HandBack(why) => return Ok(Err(why)),
         evaluator::Exit::Loop(li) => li,
     };
-    let Some(input) = sizing::in_from_parts([&li.f, &p.pass_f], [&li.b, &p.pass_b], args.cap)
-        else { return Ok(Err("loop_inputs")) };
+    let input = sizing::in_from_parts(&li, &p.pass, args.cap);
     let ran = sizing::run_native(p.r.g0, &input, p.native.as_deref(), hold_cb, water_cb)?;
-    // the first match in `to_loop`'s list, then the passthrough's
-    let scan_f = |name: &str| li.f.iter().chain(p.pass_f.iter()).find(|(k, _)| crate::same(k, name))
-        .map(|(_, v)| *v).unwrap_or(f64::NAN);
-    // M10: `to_loop`'s list is one literal and the passthrough one array, so
-    // each name's first place in the two is the same on every frame: found
-    // once (`AFTER_AT`), checked by name on every read, scanned for otherwise
-    static AFTER_AT: std::sync::OnceLock<[usize; AFTER_F.len()]> = std::sync::OnceLock::new();
-    let at = AFTER_AT.get_or_init(|| {
-        let mut at = [usize::MAX; AFTER_F.len()];
-        for (j, n) in AFTER_F.iter().enumerate() {
-            if let Some(i) = li.f.iter().chain(p.pass_f.iter()).position(|(k, _)| crate::same(k, n)) {
-                at[j] = i;
-            }
-        }
-        at
-    });
-    let get_f = |j: usize| {
-        let name = AFTER_F[j];
-        let i = at[j];
-        let e = if i < li.f.len() { li.f.get(i) } else { p.pass_f.get(i.wrapping_sub(li.f.len())) };
-        match e {
-            Some((k, v)) if crate::same(k, name) => *v,
-            _ => scan_f(name),
-        }
-    };
     let a = evaluator::After {
         relax_oscillating_sizing: p.relax_osc, repair_depth: args.depth, max_repairs: if args.may_finish { p.r.max_settle_repairs } else { p.r.max_settle_repairs.min(evaluator::EXACT_REPAIRS) }, damped_steps: args.damped,
         relax: args.relax, resize_load: args.resize, payload_cap: args.cap,
-        mining_hardware_kg: get_f(0), rtg_max_power_w: get_f(1),
-        station_keeping_floor_yr: get_f(2),
-        throughput_cap_kg: get_f(3), mineable_kg: get_f(4),
-        window_wait_yr: get_f(5), isru_plant_rate: get_f(6),
+        mining_hardware_kg: p.pass.mining_hardware_kg, rtg_max_power_w: p.pass.rtg_max_power_w,
+        station_keeping_floor_yr: p.pass.station_keeping_floor_yr,
+        throughput_cap_kg: li.throughput_cap_kg, mineable_kg: li.mineable_kg,
+        window_wait_yr: li.window_wait_yr, isru_plant_rate: li.isru_plant_rate,
     };
     let on_profit = p.on_profit;
 
@@ -547,15 +516,10 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
         evaluator::Next::Continue { .. } => {}
     }
 
-    let lf_scan = |n: &str| li.f.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v);
-    let lb_scan = |n: &str| li.b.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v);
-    // `to_loop`'s lists are fixed: read at the name's place when it is there
-    let lf = |i: usize, n: &str| match li.f.get(i) { Some((k, v)) if crate::same(k, n) => Some(*v), _ => lf_scan(n) };
-    let lb = |i: usize, n: &str| match li.b.get(i) { Some((k, v)) if crate::same(k, n) => Some(*v), _ => lb_scan(n) };
     // M3c1
-    let (Some(isru), Some(beneficiate), Some(models_boiloff), Some(target_ratio)) =
-        (lb(3, "isru"), lb(4, "beneficiate"), lb(1, "models_boiloff"), lf(25, "target_ratio")) else { return Ok(Err("m3a")) };
-    let Some(flown_stage) = lb(2, "is_electric").map(|e| e && p.flown) else { return Ok(Err("m3a")) };
+    let (isru, beneficiate, models_boiloff, target_ratio) =
+        (li.isru, li.beneficiate, li.models_boiloff, li.target_ratio);
+    let flown_stage = li.is_electric && p.flown;
     let (piece_m3, hold_most) = p.c.hold(x0.aero.unwrap_or(p.r.uses_tps));
     let usable_return_m3 = piece_m3 * hold_most as f64;
     let x1 = evaluator::Settle1 {
@@ -587,22 +551,21 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
             evaluator::Next1::Continue(d) => break d,
         }
     };
-    let df = |n: &str| done.f.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v).unwrap_or(f64::NAN);
-    let m_payload = df("m_payload");
-    let feed_kg = df("feed_kg");
+    let m_payload = done.m_payload;
+    let feed_kg = done.feed_kg;
 
     // M3c2a: the containment settle
-    let Some(containment_per_kg) = lf(28, "containment_per_kg") else { return Ok(Err("m3a")) };
+    let containment_per_kg = li.containment_per_kg;
     let need = p.water_lib || (p.contain && containment_per_kg > 0.0);
     let Some((hold, cargo_water)) = sizing::hold_and_water(
         p.native.as_deref(), hold_cb, water_cb, p.has_refinery, p.has_phases,
         beneficiate, need, p.ice_frac, m_payload, feed_kg)? else { return Ok(Err("knapsack")) };
     let (k_ret, k_out) = ran.k_ret_out();
-    let (Some(tps_frac), Some(tank_frac), Some(structure_frac), Some(fpp), Some(wpp), Some(separate_ep)) = (
-        lf(5, "tps_frac"), lf(6, "tank_frac"), lf(7, "structure_frac"), lf(20, "isru_feed_per_kg_prop"),
-        lf(21, "isru_water_per_kg_prop"), lb(0, "separate_ep")) else { return Ok(Err("m3a")) };
+    let (tps_frac, tank_frac, structure_frac, fpp, wpp, separate_ep) = (
+        li.tps_frac, li.tank_frac, li.structure_frac, li.isru_feed_per_kg_prop,
+        li.isru_water_per_kg_prop, li.separate_ep);
     let x2 = evaluator::Settle2a {
-        m_payload, feed_kg, r_ret: df("r_ret"), k_ret, k_out, refine_wh: hold.wh, hold_water: hold.water,
+        m_payload, feed_kg, r_ret: done.r_ret, k_ret, k_out, refine_wh: hold.wh, hold_water: hold.water,
         refine_work_kg: hold.work_kg, cold_kg: hold.cold_kg, cargo_water_kg: cargo_water, model_volatile_containment: p.contain, containment_per_kg,
         structure_frac, return_vehicle_dry_kg: p.rvd, ep_system_kg: ran.ep_system_kg,
         ep_ret_share: ran.ep_ret_share(), separate_ep, carry_ep_home: p.carry_ep_home, tps_frac, tank_frac,
@@ -619,24 +582,23 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
         evaluator::Next2::Recurse(r) => return recurse(Args::settle(&r), t),
         evaluator::Next2::Continue(vals, _hw) => vals,
     };
-    let v2 = |n: &str| vals.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v).unwrap_or(f64::NAN);
 
     // M3c2b: the plant settle
-    let (Some(dig_wh), Some(benef_wh), Some(water_wh), Some(refinery_rate), Some(isru_plant_rate),
-         Some(iproc), Some(plant_w), Some(isp), Some(dv_out), Some(leo_cap)) = (
-        lf(26, "dig_wh"), lf(27, "benef_wh"), lf(29, "water_wh"), lf(24, "refinery_rate"), lf(23, "isru_plant_rate"),
-        lf(22, "isru_process_wh_per_kg"), lf(30, "plant_w_per_kg"), lf(1, "isp_s_val"), lf(2, "dv_out_m_s"),
-        lf(0, "leo_cap")) else { return Ok(Err("m3a")) };
-    let (Some(rtg), Some(is_electric)) = (lb(5, "power_is_rtg"), lb(2, "is_electric")) else { return Ok(Err("m3a")) };
+    let (dig_wh, benef_wh, water_wh, refinery_rate, isru_plant_rate,
+         iproc, plant_w, isp, dv_out, leo_cap) = (
+        li.dig_wh, li.benef_wh, li.water_wh, li.refinery_rate, li.isru_plant_rate,
+        li.isru_process_wh_per_kg, li.plant_w_per_kg, li.isp_s_val, li.dv_out_m_s,
+        li.leo_cap);
+    let (rtg, is_electric) = (li.power_is_rtg, li.is_electric);
     let x3 = evaluator::Settle2b {
-        m_payload, feed_kg, fairing_m3: p.fairing_m3, r_ret: df("r_ret"), r_out: df("r_out"),
-        cargo_water_kg: v2("cargo_water_kg"), refine_wh: v2("refine_wh"),
-        refine_work_kg: v2("refine_work_kg"),
-        structure_frac_eff: v2("structure_frac_eff"), m_dry_return: v2("m_dry_return"),
-        carried_ep_kg: v2("carried_ep_kg"), m_tps: v2("m_tps"), k_ret: v2("k_ret_c"),
-        k_out: v2("k_out_c"), m_return_prop: v2("m_return_prop"),
-        m_tank_return: v2("m_tank_return"), isru_prop_kg: v2("isru_prop_kg"),
-        isru_feed_kg: v2("isru_feed_kg"), isru_water_kg: v2("isru_water_kg"),
+        m_payload, feed_kg, fairing_m3: p.fairing_m3, r_ret: done.r_ret, r_out: done.r_out,
+        cargo_water_kg: vals.cargo_water_kg, refine_wh: vals.refine_wh,
+        refine_work_kg: vals.refine_work_kg,
+        structure_frac_eff: vals.structure_frac_eff, m_dry_return: vals.m_dry_return,
+        carried_ep_kg: vals.carried_ep_kg, m_tps: vals.m_tps, k_ret: vals.k_ret_c,
+        k_out: vals.k_out_c, m_return_prop: vals.m_return_prop,
+        m_tank_return: vals.m_tank_return, isru_prop_kg: vals.isru_prop_kg,
+        isru_feed_kg: vals.isru_feed_kg, isru_water_kg: vals.isru_water_kg,
         dig_wh, benef_wh, water_wh, refinery_rate, isru_plant_rate,
         isru_process_wh_per_kg: iproc, plant_w_per_kg: plant_w, power_is_rtg: rtg,
         isp_s_val: isp, dv_out_m_s: dv_out, dv_ret_eff: ran.dv_ret_eff(),
@@ -658,7 +620,6 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
         evaluator::Next2::Recurse(r) => return recurse(Args::settle(&r), t),
         evaluator::Next2::Continue(vals3, _) => vals3,
     };
-    let v3 = |n: &str| vals3.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v).unwrap_or(f64::NAN);
 
     // M3d: the delivered value and the mission shape
     let mix = if beneficiate && p.has_phases {
@@ -669,15 +630,15 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
     } else {
         Some(None)
     };
-    let (Some(dv_out2), Some(is_el)) = (lf(2, "dv_out_m_s"), lb(2, "is_electric")) else { return Ok(Err("m3a")) };
+    let (dv_out2, is_el) = (li.dv_out_m_s, li.is_electric);
     let mut x4 = evaluator::Shape {
         m_payload, feed_kg, beneficiate, has_phases: p.has_phases, mix,
-        bulk_value_per_kg: p.bulk_value, bulk_density_kg_per_l: df("bulk_density_kg_per_L"),
-        usable_return_m3: df("usable_return_m3"), return_volume_m3: df("return_volume_m3"),
+        bulk_value_per_kg: p.bulk_value, bulk_density_kg_per_l: done.bulk_density_kg_per_L,
+        usable_return_m3: done.usable_return_m3, return_volume_m3: done.return_volume_m3,
         model_cargo_volume: p.cargo_vol, phase_density: &p.dens5,
-        mining_yr: v3("mining_yr"), window_wait_yr: a.window_wait_yr,
+        mining_yr: vals3.mining_yr, window_wait_yr: a.window_wait_yr,
         dv_out_m_s: dv_out2, dv_ret_m_s: li.dv_ret_m_s, is_electric: is_el,
-        ep_thrust_yr: v3("ep_thrust_yr"), max_mission_duration_yr: p.max_dur,
+        ep_thrust_yr: vals3.ep_thrust_yr, max_mission_duration_yr: p.max_dur,
         model_launch_windows: p.windows, synodic_yr: p.synodic,
         model_rig_service_life: p.svc_life, life_yr: p.life_yr, max_trips_raw: p.max_trips,
         model_rig_calendar_cadence: p.cal_cad, model_rig_trip_limit: p.trip_lim,
@@ -698,18 +659,16 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
     // else reads them off `sh`
     let sale_terms = std::mem::take(&mut sh.sale_terms);
     let payload_mix = std::mem::take(&mut sh.payload_mix);
-    let sf = |n: &str| sh.f.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v);
-    let sb = |n: &str| sh.b.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v);
 
     // calc 1.52.0: each piece of a ship too heavy to come up in one has to
     // arrive; a tank of fuel that is lost is sent again
     let (launches_most, leo_cap) = (p.c.launches, p.c.leo_cap);
-    let bare = v3("m_launch") - v3("m_outbound_prop") - (if isru { 0.0 } else { v2("m_return_prop") });
-    let (Some(launches), Some(pieces)) = (cost::launches_for(v3("m_launch"), leo_cap, launches_most),
+    let bare = vals3.m_launch - vals3.m_outbound_prop - (if isru { 0.0 } else { vals.m_return_prop });
+    let (Some(launches), Some(pieces)) = (cost::launches_for(vals3.m_launch, leo_cap, launches_most),
                                           cost::launches_for(bare, leo_cap, launches_most))
         else { return Ok(Err("launches")) };
     // and a launch for every piece of the hold, light as it is
-    let Some(hold_pieces) = sf("return_volume_m3").and_then(|v| cost::launches_for(v, usable_return_m3, hold_most))
+    let Some(hold_pieces) = cost::launches_for(sh.n.return_volume_m3, usable_return_m3, hold_most)
         else { return Ok(Err("hold")) };
     if hold_pieces <= p.c.hold_over {
         return Ok(Ok(None));
@@ -719,14 +678,10 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
 
     // M3e: the cost prologue, the programme choice and the key
     let Some(rig) = sh.rig_trips else { return Ok(Err("rig_trips")) };
-    let (Some(mission_duration_yr), Some(stay_yr), Some(cadence_yr), Some(gross_base),
-         Some(p_launch), Some(p_cruise), Some(p_first), Some(rel_alpha), Some(p_mature),
-         Some(surplus_frac)) = (
-        sf("mission_duration_yr"), sf("stay_yr"), sf("cadence_yr"), sf("gross_base"),
-        sf("p_launch"), sf("p_cruise"), sf("p_first"), sf("rel_alpha"), sf("p_mature"),
-        sf("surplus_frac")) else { return Ok(Err("m3d")) };
-    let (Some(capacity_applies), Some(saturation_applies)) = (sb("capacity_applies"), sb("saturation_applies"))
-        else { return Ok(Err("m3d")) };
+    let evaluator::Numbers {
+        mission_duration_yr, stay_yr, cadence_yr, gross_base, p_launch, p_cruise, p_first, rel_alpha, p_mature,
+        surplus_frac, capacity_applies, saturation_applies, ..
+    } = sh.n;
     let one_launch = p_launch;
     let mut p_launch = p_launch;
     if p.rel {
@@ -741,24 +696,24 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
     if big(rig.0) || big(rig.1) || rig.2.is_some_and(big) {
         return Ok(Err("prologue_inputs"));
     }
-    cin.m_launch = v3("m_launch");
-    cin.m_outbound_prop = v3("m_outbound_prop");
-    cin.m_return_prop = v2("m_return_prop");
-    cin.refinery_kg = v3("refinery_kg");
-    cin.isru_plant_kg = v3("isru_plant_kg");
-    cin.m_dry_return = v2("m_dry_return");
+    cin.m_launch = vals3.m_launch;
+    cin.m_outbound_prop = vals3.m_outbound_prop;
+    cin.m_return_prop = vals.m_return_prop;
+    cin.refinery_kg = vals3.refinery_kg;
+    cin.isru_plant_kg = vals3.isru_plant_kg;
+    cin.m_dry_return = vals.m_dry_return;
     cin.m_payload = m_payload;
     cin.launches = launches;
-    cin.k_ret = v2("k_ret_c");
-    cin.r_ret = df("r_ret");
+    cin.k_ret = vals.k_ret_c;
+    cin.r_ret = done.r_ret;
     cin.p_ship_back = p_launch * p_cruise;
-    cin.m_tank_return = v2("m_tank_return");
-    cin.m_tank_outbound = v3("m_tank_outbound");
-    cin.m_tps = v2("m_tps");
-    cin.m_at_asteroid_strict = Some(v3("m_at_asteroid"));
-    cin.m_tank_outbound_strict = Some(v3("m_tank_outbound"));
+    cin.m_tank_return = vals.m_tank_return;
+    cin.m_tank_outbound = vals3.m_tank_outbound;
+    cin.m_tps = vals.m_tps;
+    cin.m_at_asteroid_strict = Some(vals3.m_at_asteroid);
+    cin.m_tank_outbound_strict = Some(vals3.m_tank_outbound);
     cin.mission_duration_yr = mission_duration_yr;
-    cin.processing_power_w = v3("processing_power_watts");
+    cin.processing_power_w = vals3.processing_power_watts;
     cin.stay_yr = stay_yr;
     cin.ep_power_w = ran.ep_power_watts();
     cin.cadence_yr = Some(cadence_yr);
@@ -780,7 +735,7 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
     let x = ladder::ProgIn {
         dials: helpers::ProgrammeDials { single_mission: sh.market_mode == "single_mission", ..p.dials },
         model_body_resource_budget: p.budget, body_kg: p.body_kg,
-        feed_kg, isru_feed_kg: v2("isru_feed_kg"), resize_load: a.resize_load,
+        feed_kg, isru_feed_kg: vals.isru_feed_kg, resize_load: a.resize_load,
         capacity_applies, saturation_applies, gross_base, m_payload,
         sale_terms, payload_mix,
         phases: p.phases2.clone(),
@@ -810,7 +765,7 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
             let damped = a.damped_steps + ran.damped_here as i64;
             let fpp = if beneficiate { target_ratio } else { 1.0 };
             repeats::saw(repeats::RATIO);
-            let (fuel, sfe, dry) = (v2("isru_feed_kg"), v2("structure_frac_eff"), ran.return_dry_kg);
+            let (fuel, sfe, dry) = (vals.isru_feed_kg, vals.structure_frac_eff, ran.return_dry_kg);
             let step = std::cmp::max(1, over.len() / LOAD_RESIZE_TRIES);
             let mut cands: Vec<Option<Key>> = Vec::with_capacity(1 + over.len());
             let mut loads: Vec<Option<Key>> = Vec::new();
@@ -1085,13 +1040,8 @@ impl M3fHandle {
         p.has_refinery = has_refinery;
         p.has_phases = !p5.is_empty();
         p.ice_frac = f!(6);
-        for (k, v) in p.pass_f.iter_mut() {
-            if *k == "ice_frac" { *v = p.ice_frac; }
-        }
-        for (k, v) in p.pass_b.iter_mut() {
-            if *k == "has_refinery" { *v = has_refinery; }
-            if *k == "has_phases" { *v = !p5.is_empty(); }
-        }
+        p.pass.ice_frac = p.ice_frac;
+        (p.pass.has_refinery, p.pass.has_phases) = (p.has_refinery, p.has_phases);
         p.native = sizing::native_from(&cargo).map(std::sync::Arc::new);
         p.density_gcm3 = fo!(8);
         p.bulk_value = f!(9);

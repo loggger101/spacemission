@@ -51,7 +51,7 @@ const DAMP_EXTRA_PASSES: u32 = 36;
 const DAMP_MOST_PASSES: u32 = 156;
 
 // Float inputs, by the name calc.py passes them under (`name=name`).
-const F_NAMES: [&str; 49] = [
+pub(crate) const F_NAMES: [&str; 49] = [
     "leo_cap", "isp_s_val", "dv_out_m_s", "dv_ret_stored", "dv_ret_eff",
     "tps_frac", "tank_frac", "structure_frac", "structure_frac_eff",
     "mineable_kg", "throughput_cap_kg", "window_wait_yr", "stay_est_yr",
@@ -79,7 +79,7 @@ const F_INT_OK: [&str; 19] = [
     "water_wh", "plant_w_per_kg", "rtg_max_power_w", "mining_hardware_kg",
     "return_vehicle_dry_kg",
 ];
-const B_NAMES: [&str; 19] = [
+pub(crate) const B_NAMES: [&str; 19] = [
     "models_boiloff", "is_electric", "isru", "beneficiate", "power_is_rtg",
     "damp", "relax", "carry_ep_home", "model_isru_feed_budget",
     "size_ep_on_flown_load", "model_raw_excavation_power",
@@ -400,9 +400,29 @@ const fn konst_eq(a: &str, b: &str) -> bool {
     true
 }
 
-fn b_idx(name: &str) -> usize {
-    B_NAMES.iter().position(|n| *n == name).unwrap()
+/// A name's place in a table; no such name does not compile where it is asked of a constant.
+pub(crate) const fn place(names: &[&str], name: &str) -> usize {
+    let mut i = 0;
+    while !konst_eq(names[i], name) {
+        i += 1;
+    }
+    i
 }
+
+/// `fill`: a struct's fields into the slots of the loop's inputs that have their names.
+macro_rules! fills {
+    ($name:ident { $($f:ident),* $(,)? } { $($b:ident),* $(,)? }) => {
+        impl $name {
+            pub(crate) fn fill(&self, x: &mut crate::sizing::In) {
+                $(x.f[const { crate::sizing::place(&crate::sizing::F_NAMES, stringify!($f)) }] = self.$f;)*
+                $(x.b[const { crate::sizing::place(&crate::sizing::B_NAMES, stringify!($b)) }] = self.$b;)*
+            }
+            /// how many slots it fills
+            pub(crate) const SLOTS: (usize, usize) = ([$(stringify!($f)),*].len(), [$(stringify!($b)),*].len());
+        }
+    };
+}
+pub(crate) use fills;
 
 /// Python's `min(a, b, c)`: left to right, first minimal wins.
 #[inline(always)]
@@ -486,8 +506,8 @@ impl Cascade {
 }
 
 pub(crate) struct In {
-    f: [f64; F_NAMES.len()],
-    b: [bool; B_NAMES.len()],
+    pub(crate) f: [f64; F_NAMES.len()],
+    pub(crate) b: [bool; B_NAMES.len()],
     payload_cap: Option<f64>,
 }
 
@@ -805,7 +825,7 @@ fn run_loop(
     native: Option<&NativeView<'_>>,
 ) -> PyResult<Exit> {
     let f = |n: usize| x.f[n];
-    let bv = |n: &str| x.b[b_idx(n)];
+    macro_rules! bv { ($n:literal) => { x.b[const { place(&B_NAMES, $n) }] } }
     let isp = f(idx!("isp_s_val"));
     let tps = f(idx!("tps_frac"));
     let tank = f(idx!("tank_frac"));
@@ -816,10 +836,10 @@ fn run_loop(
     let target_ratio = f(idx!("target_ratio"));
     let floor_yr = f(idx!("station_keeping_floor_yr"));
     let mine_rate = f(idx!("mine_rate_kg_per_day"));
-    let (isru, beneficiate, is_electric) = (bv("isru"), bv("beneficiate"), bv("is_electric"));
-    let (damp, relax) = (bv("damp"), bv("relax"));
-    let separate_ep = bv("separate_ep");
-    let held = (bv("hold_one"), bv("hold_two"));
+    let (isru, beneficiate, is_electric) = (bv!("isru"), bv!("beneficiate"), bv!("is_electric"));
+    let (damp, relax) = (bv!("damp"), bv!("relax"));
+    let separate_ep = bv!("separate_ep");
+    let held = (bv!("hold_one"), bv!("hold_two"));
     let isru_plant_rate = f(idx!("isru_plant_rate"));
     let containment_per_kg = f(idx!("containment_per_kg"));
 
@@ -830,7 +850,7 @@ fn run_loop(
     let mut pass_limit: u32 = 12;
     while passes < pass_limit {
         passes += 1;
-        if bv("models_boiloff") {
+        if bv!("models_boiloff") {
             let hold_yr = f(idx!("outbound_yr")) + st.stay_est_yr;
             let bf = tryf!(crate::py_exp_at(2, f(idx!("boiloff_pct")) / 100.0 * hold_yr * 365.25));
             let r_ret_raw = tryf!(crate::py_exp_at(3, tryf!(py_div(f(idx!("dv_ret_stored")), isp * g0))));
@@ -848,7 +868,7 @@ fn run_loop(
             + st.ep_system_kg + st.refinery_kg + plant_kg;
         st.carried_ep_kg = if separate_ep {
             st.ep_system_kg * st.ep_ret_share
-        } else if bv("carry_ep_home") {
+        } else if bv!("carry_ep_home") {
             st.ep_system_kg
         } else {
             0.0
@@ -918,12 +938,12 @@ fn run_loop(
             new_isru_prop = (trial_payload + st.return_dry_kg
                              + st.structure_frac_eff * trial_payload)
                 * (1.0 + tps) * (r_ret - 1.0);
-            if bv("model_isru_feed_budget") {
+            if bv!("model_isru_feed_budget") {
                 new_isru_prop *= c.k_ret();
             }
             new_isru_feed = new_isru_prop * f(idx!("isru_feed_per_kg_prop"));
             if new_isru_feed >= thr_cap || new_isru_feed >= mineable {
-                if bv("model_isru_feed_budget") {
+                if bv!("model_isru_feed_budget") {
                     repeats::saw(repeats::RATIO);
                     return Ok(Exit::RefitFeed(
                         trial_payload, new_isru_feed,
@@ -934,14 +954,14 @@ fn run_loop(
         }
 
         let lifts_less = trial_payload < c.max_payload();
-        if is_electric && bv("size_ep_on_flown_load") && (isru || lifts_less) {
+        if is_electric && bv!("size_ep_on_flown_load") && (isru || lifts_less) {
             // `_stage(fuel, layout)`: the flown loads, the cascade's k_ret, r_ret
             let stage = |mo: f64, mr: f64, layout: (bool, bool)| -> Option<Stage> {
                 if separate_ep {
                     ep_units(g0, mo, mr, c.k_ret(), c.r_ret(), tps, tank, isru, layout, x)
                 } else {
                     let r = ep_stage(g0, mo, mr, x)?;
-                    Some((r.0, r.1, r.2, r.3, if bv("carry_ep_home") { 1.0 } else { 0.0 }))
+                    Some((r.0, r.1, r.2, r.3, if bv!("carry_ep_home") { 1.0 } else { 0.0 }))
                 }
             };
             let (mo, mr) = flown_prop(
@@ -985,7 +1005,7 @@ fn run_loop(
         let trial_dur = py_max(md, floor_yr);
 
         let mut ppw = 0.0;
-        if beneficiate || isru || bv("model_raw_excavation_power") {
+        if beneficiate || isru || bv!("model_raw_excavation_power") {
             // processing_power_w
             let feed = trial_feed + new_isru_feed;
             let conc = if beneficiate { trial_payload } else { 0.0 };
@@ -997,9 +1017,9 @@ fn run_loop(
                 tryf!(py_div(e, trial_dur * 365.25 * 24.0))
             };
         }
-        let need_cargo_water = bv("model_water_liberation")
-            || (bv("model_volatile_containment") && containment_per_kg > 0.0);
-        let hold = if bv("has_refinery") {
+        let need_cargo_water = bv!("model_water_liberation")
+            || (bv!("model_volatile_containment") && containment_per_kg > 0.0);
+        let hold = if bv!("has_refinery") {
             match native {
                 Some(nv) => {
                     st.knap_native += 1;
@@ -1024,7 +1044,7 @@ fn run_loop(
                     if trial_payload <= 0.0 {
                         0.0
                     } else if beneficiate {
-                        if !bv("has_phases") {
+                        if !bv!("has_phases") {
                             0.0
                         } else {
                             match native {
@@ -1047,11 +1067,11 @@ fn run_loop(
             0.0
         };
         let mut new_containment_frac = 0.0;
-        if bv("model_volatile_containment") && trial_payload > 0.0 {
+        if bv!("model_volatile_containment") && trial_payload > 0.0 {
             new_containment_frac = containment_per_kg
                 * py_min(1.0, tryf!(py_div(trial_cargo_water + hold.cold_kg, trial_payload)));
         }
-        if trial_dur > 0.0 && bv("model_water_liberation") {
+        if trial_dur > 0.0 && bv!("model_water_liberation") {
             let mut trial_water = if isru {
                 new_isru_prop * f(idx!("isru_water_per_kg_prop"))
             } else {
@@ -1077,8 +1097,8 @@ fn run_loop(
 
         let new_power_kg;
         if ppw > 0.0 {
-            if bv("power_is_rtg") && ppw > f(idx!("rtg_max_power_w")) {
-                if bv("refit_rtg_ceiling") {
+            if bv!("power_is_rtg") && ppw > f(idx!("rtg_max_power_w")) {
+                if bv!("refit_rtg_ceiling") {
                     return Ok(Exit::RefitPlant(trial_payload, ppw, trial_dur));
                 }
                 return Ok(Exit::Refuse);
@@ -1127,7 +1147,7 @@ fn run_loop(
             st.damped_here += 1;
             pass_limit += DAMP_EXTRA_PASSES;
         }
-        if is_electric && bv("size_ep_on_flown_load") && st.damped_here > 0 && step < 0.5
+        if is_electric && bv!("size_ep_on_flown_load") && st.damped_here > 0 && step < 0.5
             && passes == pass_limit && pass_limit < DAMP_MOST_PASSES {
             step *= 2.0;
             pass_limit += DAMP_EXTRA_PASSES;
@@ -1359,6 +1379,19 @@ mod slot_tests {
 
     /// The generated match and the tables it was generated from agree on
     /// every name, both ways.
+    /// `LoopIn` and `Pass` between them have every input once.
+    #[test]
+    fn every_input_is_filled_once() {
+        use crate::evaluator::{LoopIn, Pass};
+        let (li, pass) = (LoopIn::SLOTS, Pass::SLOTS);
+        assert_eq!((li.0 + pass.0, li.1 + pass.1), (F_NAMES.len(), B_NAMES.len()));
+        let zero = unsafe { std::mem::zeroed::<LoopIn>() };
+        let rest = unsafe { std::mem::zeroed::<Pass>() };
+        let f: std::collections::HashSet<_> = zero.f().into_iter().chain(rest.f()).map(|p| p.0).collect();
+        let b: std::collections::HashSet<_> = zero.b().into_iter().chain(rest.b()).map(|p| p.0).collect();
+        assert!(F_NAMES.iter().all(|n| f.contains(n)) && B_NAMES.iter().all(|n| b.contains(n)));
+    }
+
     #[test]
     fn slot_matches_tables() {
         for (i, n) in F_NAMES.iter().enumerate() {
@@ -1402,57 +1435,12 @@ pub(crate) fn in_from_names(f: &[(&str, f64)], b: &[(&str, bool)], cap: Option<f
     if seen_f.iter().all(|s| *s) && seen_b.iter().all(|s| *s) { Some(x) } else { None }
 }
 
-/// `in_from_names` over the frame's two lists of each kind (`to_loop`'s and
-/// the passthrough), through a slot map computed once: the names come from
-/// fixed lists, and matching each against `slot`'s table on every frame was
-/// a tenth of a native search.  Each name is still checked against the map,
-/// and any difference takes `in_from_names` itself.
-pub(crate) fn in_from_parts(
-    fs: [&[(&'static str, f64)]; 2], bs: [&[(&'static str, bool)]; 2], cap: Option<f64>,
-) -> Option<In> {
-    type Map = Option<(Vec<(&'static str, usize)>, Vec<(&'static str, usize)>)>;
-    static IN_MAP: std::sync::OnceLock<Map> = std::sync::OnceLock::new();
-    let map = IN_MAP.get_or_init(|| {
-        let mut fm = Vec::new();
-        let mut seen_f = [false; F_NAMES.len()];
-        for (k, _) in fs[0].iter().chain(fs[1]) {
-            match slot(k)? {
-                Slot::F(i, _) => { fm.push((*k, i)); seen_f[i] = true; }
-                _ => return None,
-            }
-        }
-        let mut bm = Vec::new();
-        let mut seen_b = [false; B_NAMES.len()];
-        for (k, _) in bs[0].iter().chain(bs[1]) {
-            match slot(k)? {
-                Slot::B(i) => { bm.push((*k, i)); seen_b[i] = true; }
-                _ => return None,
-            }
-        }
-        if seen_f.iter().all(|s| *s) && seen_b.iter().all(|s| *s) { Some((fm, bm)) } else { None }
-    });
-    if let Some((fm, bm)) = map {
-        if fm.len() == fs[0].len() + fs[1].len() && bm.len() == bs[0].len() + bs[1].len() {
-            let mut x = In { f: [0.0; F_NAMES.len()], b: [false; B_NAMES.len()], payload_cap: cap };
-            let mut ok = true;
-            for ((k, v), (mk, i)) in fs[0].iter().chain(fs[1]).zip(fm) {
-                if !crate::same(k, mk) { ok = false; break; }
-                x.f[*i] = *v;
-            }
-            if ok {
-                for ((k, v), (mk, i)) in bs[0].iter().chain(bs[1]).zip(bm) {
-                    if !crate::same(k, mk) { ok = false; break; }
-                    x.b[*i] = *v;
-                }
-            }
-            if ok {
-                return Some(x);
-            }
-        }
-    }
-    let f: Vec<(&str, f64)> = fs.concat();
-    let b: Vec<(&str, bool)> = bs.concat();
-    in_from_names(&f, &b, cap)
+/// Every slot of the loop's inputs, from `to_loop`'s fields and the config's own.
+pub(crate) fn in_from_parts(li: &crate::evaluator::LoopIn, pass: &crate::evaluator::Pass, cap: Option<f64>) -> In {
+    let mut x = In { f: [0.0; F_NAMES.len()], b: [false; B_NAMES.len()], payload_cap: cap };
+    li.fill(&mut x);
+    pass.fill(&mut x);
+    x
 }
 
 pub(crate) fn native_from(v: &Bound<'_, PyAny>) -> Option<Native> {

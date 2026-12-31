@@ -934,12 +934,12 @@ fn m3a_loop_inputs<'py>(
         evaluator::Exit::HandBack(why) => back(why),
         evaluator::Exit::Loop(li) => {
             let d = PyDict::new(py);
-            for (k, v) in li.f {
+            for (k, v) in li.f().into_iter().filter(|p| p.0 != "dv_ret_m_s") {
                 #[cfg(feature = "planted_sec_m3a")]
                 let v = if k == "dv_ret_stored" { f64::from_bits(v.to_bits() ^ 1) } else { v };
                 d.set_item(k, v)?;
             }
-            for (k, v) in li.b {
+            for (k, v) in li.b() {
                 d.set_item(k, v)?;
             }
             Ok(PyTuple::new(py, ["loop".into_pyobject(py)?.into_any(), d.into_any()])?.into_any())
@@ -990,12 +990,13 @@ fn m3b_core<'py>(
         if n.abs() < (1i64 << 53) { Some(n as f64) } else { None }
     };
     let bx = |v: &Bound<'py, PyAny>| v.downcast_exact::<PyBool>().ok().map(|b| b.is_true());
-    let mut f = li.f.clone();
+    let mut f = li.f();
+    f.retain(|p| p.0 != "dv_ret_m_s");
     for n in ["ep_target_thrust_yr", "rtg_max_power_w", "mining_hardware_kg", "return_vehicle_dry_kg",
               "station_keeping_floor_yr", "mine_rate_kg_per_day", "ice_frac"] {
         match num(&item(n)?) { Some(v) => f.push((n, v)), None => return Ok(Err(Pre::HandBack("not_exact"))) }
     }
-    let mut b = li.b.clone();
+    let mut b = li.b();
     for n in ["carry_ep_home", "model_isru_feed_budget", "size_ep_on_flown_load",
               "model_raw_excavation_power", "model_water_liberation", "model_volatile_containment",
               "refit_rtg_ceiling", "has_refinery", "has_phases"] {
@@ -1076,7 +1077,7 @@ fn m3b_after_loop<'py>(
 fn flown_stage(li: &evaluator::LoopIn, extra: &Bound<'_, PyDict>) -> PyResult<Option<bool>> {
     let on = extra.get_item(crate::pykey(extra.py(), "size_ep_on_flown_load"))?
         .and_then(|v| v.downcast_exact::<PyBool>().ok().map(|b| b.is_true()));
-    let electric = li.b.iter().find(|(k, _)| crate::same(k, "is_electric")).map(|(_, v)| *v);
+    let electric = Some(li.is_electric);
     Ok(on.zip(electric).map(|(a, b)| a && b))
 }
 
@@ -1122,12 +1123,12 @@ fn m3c1_settle<'py>(
             evaluator::Next1::Try(r, then, _) => PyTuple::new(py, [s("try")?, rec(py, &r)?, render(py, *then)?])?.into_any(),
             evaluator::Next1::Continue(done) => {
                 let d = PyDict::new(py);
-                for (k, v) in done.f {
+                for (k, v) in done.f() {
                     #[cfg(feature = "planted_sec_m3c1")]
                     let v = if k == "feed_kg" { f64::from_bits(v.to_bits() ^ 1) } else { v };
                     d.set_item(k, v)?;
                 }
-                for (k, v) in done.b { d.set_item(k, v)?; }
+                for (k, v) in done.b() { d.set_item(k, v)?; }
                 PyTuple::new(py, [s("settled")?, d.into_any()])?.into_any()
             }
         })
@@ -1206,8 +1207,9 @@ fn m3c2a_settle<'py>(
         if n.abs() < (1i64 << 53) { Some(n as f64) } else { None }
     };
     let bx = |v: &Bound<'py, PyAny>| v.downcast_exact::<PyBool>().ok().map(|b| b.is_true());
-    let lf = |n: &str| li.f.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v);
-    let lb = |n: &str| li.b.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v);
+    let (li_f, li_b) = (li.f(), li.b());
+    let lf = |n: &str| li_f.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v);
+    let lb = |n: &str| li_b.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v);
     // M3c1, as m3c1_settle runs it
     let dens = get(&s1, "density_gcm3")?;
     let density_gcm3 = if dens.is_none() { None } else { match fx(&dens) { Some(v) => Some(v), None => return back("not_exact") } };
@@ -1238,7 +1240,8 @@ fn m3c2a_settle<'py>(
         evaluator::Next1::Continue(d) => d,
         _ => return Ok(PyTuple::new(py, [s("not_m3c2")?])?.into_any()),
     };
-    let df = |n: &str| done.f.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v).unwrap_or(f64::NAN);
+    let done = done.f();
+    let df = |n: &str| done.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v).unwrap_or(f64::NAN);
     let m_payload = df("m_payload");
     let feed_kg = df("feed_kg");
     // the knapsack step, as the loop takes it
@@ -1281,6 +1284,7 @@ fn m3c2a_settle<'py>(
             PyTuple::new(py, [s("recurse")?, r.into_any(), s(tag)?])?.into_any()
         }
         evaluator::Next2::Continue(vals, _hw) if through_plant => {
+            let vals = vals.f();
             let v2 = |n: &str| vals.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v).unwrap_or(f64::NAN);
             let (Some(dig_wh), Some(benef_wh), Some(water_wh), Some(refinery_rate), Some(isru_plant_rate),
                  Some(iproc), Some(plant_w), Some(isp), Some(dv_out), Some(leo_cap)) = (
@@ -1333,6 +1337,7 @@ fn m3c2a_settle<'py>(
                     PyTuple::new(py, [s("recurse")?, r.into_any(), s(tag)?])?.into_any()
                 }
                 evaluator::Next2::Continue(vals3, _) if through_shape => {
+                    let vals3 = vals3.f();
                     let v3 = |n: &str| vals3.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v).unwrap_or(f64::NAN);
                     let g = |n: &str| get(&s1, n);
                     let (Some(bulk_value), Some(max_dur), Some(synodic), Some(life_yr), Some(max_trips),
@@ -1387,12 +1392,12 @@ fn m3c2a_settle<'py>(
                         }
                         evaluator::Next3::Continue(sh) => {
                             let d = PyDict::new(py);
-                            for (k, v) in &sh.f {
+                            for (k, v) in &sh.n.f() {
                                 #[cfg(feature = "planted_sec_m3d")]
                                 let v = &(if *k == "mission_duration_yr" { f64::from_bits(v.to_bits() ^ 1) } else { *v });
                                 d.set_item(*k, *v)?;
                             }
-                            for (k, v) in &sh.b { d.set_item(*k, *v)?; }
+                            for (k, v) in &sh.n.b() { d.set_item(*k, *v)?; }
                             let mixd = PyDict::new(py);
                             for (k, v) in &sh.payload_mix { mixd.set_item(k, *v)?; }
                             d.set_item("payload_mix", mixd)?;
@@ -1424,7 +1429,7 @@ fn m3c2a_settle<'py>(
                 }
                 evaluator::Next2::Continue(vals3, _) => {
                     let d = PyDict::new(py);
-                    for (k, v) in vals3 {
+                    for (k, v) in vals3.f() {
                         #[cfg(feature = "planted_sec_m3c2b")]
                         let v = if k == "m_launch" { f64::from_bits(v.to_bits() ^ 1) } else { v };
                         d.set_item(k, v)?;
@@ -1435,7 +1440,7 @@ fn m3c2a_settle<'py>(
         }
         evaluator::Next2::Continue(vals, hw) => {
             let d = PyDict::new(py);
-            for (k, v) in vals {
+            for (k, v) in vals.f() {
                 #[cfg(feature = "planted_sec_m3c2a")]
                 let v = if k == "m_tps" { f64::from_bits(v.to_bits() ^ 1) } else { v };
                 d.set_item(k, v)?;
