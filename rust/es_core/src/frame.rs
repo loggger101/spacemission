@@ -1099,11 +1099,8 @@ impl M3fHandle {
     }
 
     /// `Parsed::reaches`: false only where nothing `x` can fly beats `key`.
-    pub(crate) fn reaches(&self, x: &evaluator::Cand, fl: &reach::Flight, key: Option<(f64, f64)>, slow: f64) -> bool {
-        match &self.p {
-            Ok(p) => p.reaches(x, fl, key, slow),
-            Err(_) => true,
-        }
+    pub(crate) fn reaches(&self, x: &evaluator::Cand, fl: &reach::Flight, key: Option<(f64, f64)>, slow: f64) -> Option<bool> {
+        self.p.as_ref().ok()?.reaches(x, fl, key, slow)
     }
 
     /// L2: `.search(cand)` for a candidate already read, untraced: the

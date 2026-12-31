@@ -426,8 +426,9 @@ impl LoopGrid {
 
         // calc 1.49.12: pass 1 collects every slot that reaches the power
         // sources, with its bound, in loop order; nothing is searched yet.
-        // `b` is the cheap half of the bound until `fine`: the rest is worked out
-        // for the slots the first half does not settle.
+        // `b` is the cheap half of the bound until `fine`.  The rest of it is worked out
+        // only where the closer test has nothing to say (`reaches`): it rules out little
+        // that this does not, and costs more than the better first guess it gives saves.
         struct Slot { ci: usize, di: usize, isru: bool, pm: usize, rtg: bool, b: Option<(f64, f64)>, fl: Option<frame::reach::Flight>, fine: bool, near: bool, out: bool, left_out: bool }
         let mut slots: Vec<Slot> = Vec::new();
         // which of them to look at, and of each which power sources: all, or `only`
@@ -573,9 +574,9 @@ impl LoopGrid {
         }
         // `Parsed::reaches`: the bound asked again, more closely, now that there is
         // a key to beat.  False only where this slot cannot beat it, or, with no key
-        // in hand, where it can fly nothing
-        let reaches = |s: &Slot, h: Option<&M3fHandle>, key: (f64, f64)| -> bool {
-            let (Some(hh), Some(d), Some(fl)) = (h, dv[s.di], &s.fl) else { return true };
+        // in hand, where it can fly nothing; None where it has no answer
+        let reaches = |s: &Slot, h: Option<&M3fHandle>, key: (f64, f64)| -> Option<bool> {
+            let (hh, d, fl) = (h?, dv[s.di]?, s.fl.as_ref()?);
             hh.reaches(&Cand {
                 dv_out_m_s: d.0, dv_ret_m_s: d.1, aero: Some(d.3), tps_frac: Some(d.2),
                 isru: s.isru, power_rtg: s.rtg, target_ratio: 1.0, beneficiate: None,
@@ -585,7 +586,7 @@ impl LoopGrid {
         if slow.is_some() {
             let mut at: Vec<(usize, usize, bool, u32)> = Vec::new();
             for s in &slots {
-                if !s.left_out && reaches(s, hold!(s.ci, s.isru), start) {
+                if !s.left_out && reaches(s, hold!(s.ci, s.isru), start) != Some(false) {
                     match at.last_mut() {
                         Some(a) if (a.0, a.1, a.2) == (s.ci, s.di, s.isru) => a.3 |= 1 << s.pm,
                         _ => at.push((s.ci, s.di, s.isru, 1 << s.pm)),
@@ -631,13 +632,14 @@ impl LoopGrid {
                 seed = Some(k);
                 break;
             }
-            // whether it is in reach costs less to know than the rest of its bound
             if !slots[k].near {
                 slots[k].near = true;
-                if !cfg!(feature = "audit_reach") && !reaches(&slots[k], hold!(slots[k].ci, slots[k].isru), start) {
+                let may = reaches(&slots[k], hold!(slots[k].ci, slots[k].isru), start);
+                if may == Some(false) && !audit {
                     slots[k].out = true;
                     continue;
                 }
+                slots[k].fine |= may.is_some();
             }
             if !slots[k].fine {
                 refine!(k);
@@ -673,12 +675,14 @@ impl LoopGrid {
                 rival = known.unwrap_or(best_key);
                 if let Some(known) = known {
                     let s = &slots[k];
-                    if !reaches(s, hold!(s.ci, s.isru), known) {
-                        if !cfg!(feature = "audit_reach") {
+                    let may = reaches(s, hold!(s.ci, s.isru), known);
+                    if may == Some(false) {
+                        if !audit {
                             continue;
                         }
                         beaten = Some(known);
                     }
+                    slots[k].fine |= may.is_some();
                 }
                 if !slots[k].fine {
                     refine!(k);

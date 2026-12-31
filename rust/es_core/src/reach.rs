@@ -195,14 +195,11 @@ impl Parsed {
     ///
     /// `slow`: this rig stands for a range of them, the slowest digging so much of what
     /// it does; 1.0 where it is one.
-    pub(crate) fn reaches(&self, x: &evaluator::Cand, fl: &Flight, key: Option<(f64, f64)>, slow: f64) -> bool {
-        match Reach::new(self, x, fl, key) {
-            Some(mut r) => {
-                (r.slowest, r.slow_floor) = (r.rate * slow, r.feed_floor * slow);
-                r.any()
-            }
-            None => true,
-        }
+    /// None where the model is set to something this does not price.
+    pub(crate) fn reaches(&self, x: &evaluator::Cand, fl: &Flight, key: Option<(f64, f64)>, slow: f64) -> Option<bool> {
+        let mut r = Reach::new(self, x, fl, key)?;
+        (r.slowest, r.slow_floor) = (r.rate * slow, r.feed_floor * slow);
+        Some(r.any())
     }
 }
 
