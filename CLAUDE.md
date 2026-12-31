@@ -365,8 +365,9 @@ there first. `rust.yml` runs the check on Linux.
   as long.
 - **A cost the model stops charging makes the engine's `reach.rs` wrong, and
   nothing in Python shows it**: that test has no twin here. After such a change
-  build it with `--features audit_reach` and fly every destination
-  (`rust/es_core/COMBO_LOOP.md`).
+  build it with `--features audit_reach` and fly thousands of asteroids at every
+  destination (`checks/reach_destinations.py`): a test wrong on one in 1,200
+  passed 150 at each.
 - A pre-filter proven against the loop is not proven against the problem: the
   prune and the loop can be wrong together and check 2 cannot see it.
 - A damped loop must converge; an undamped one may fly its last pass. At step

@@ -166,8 +166,9 @@ One new native entry point, called once per body:
   hand, and skipped on a no. A skipped slot is one that would have lost, so the
   loops still answer the same. The proof is in the file's head, and it is held by
   `--features audit_reach`, which searches the skipped slots too and raises if
-  one wins. After a change there, or to a cost the mission pays, fly that build
-  at every destination, not at cislunar alone.
+  one wins. The same question passes over single ratios (`frame::Solver`) and
+  load searches (`loads.rs`), under the same build. After a change there, or to
+  a cost the mission pays, run `checks/reach_destinations.py` with it.
 
 ## What reads the loop today (and must keep working)
 

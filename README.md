@@ -356,6 +356,7 @@ The rest, each on its own:
 | | what it answers |
 |---|---|
 | `checks/bound_destinations.py` | check 8 at all eight destinations. A bound right at one can be wrong at another; run it after any change to a bound |
+| `checks/reach_destinations.py` | the Rust engine's closer test, which has no twin in Python: an engine built to do so flies what the test rules out. Run it after any change to `reach.rs` or to what a mission pays |
 | `rust/es_core/gate/gate_all.sh` | the whole Rust gate: every ported part against the Python, and every planted fault caught. [Its README](rust/es_core/README.md) says how to run it |
 | `check_docs.py` | the documents still describe the code: counts, links, tables, pins and stamps, in about a second |
 | `tree_check.py` | the files on disk are the ones git holds; every harness runs it first |
@@ -409,6 +410,7 @@ stage4.py              Run the model from here
 verify.py              The checks every change to the model runs
 checks/                Checks run on their own:
     bound_destinations.py     the bounds at every destination
+    reach_destinations.py     what the engine's closer test rules out, flown
     cargo_golden.py           records the calls tests/test_cargo_golden.py replays
     cargo_codec.py            how those calls are written down and read back
     catalog_cache_check.py    the opt-in catalog cache against the CSV

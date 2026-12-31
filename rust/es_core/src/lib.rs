@@ -1622,6 +1622,7 @@ fn built_from() -> Option<&'static str> {
 fn es_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add("SOURCE", env!("ES_CORE_SOURCE"))?; // build.rs: which Rust this is
+    m.add("AUDIT_REACH", cfg!(feature = "audit_reach"))?; // checks/reach_destinations.py
     m.add_function(wrap_pyfunction!(built_from, m)?)?;
     m.add_class::<Solver>()?;
     m.add_class::<sizing::SizingLoop>()?;
