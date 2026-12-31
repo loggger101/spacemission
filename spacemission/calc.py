@@ -9442,9 +9442,10 @@ def _isru_ratios(asteroid_row, combos, props, config, isru_allowed, kept):
 def _native_loop(asteroid_row, combos, config, dv_resolved, power_modes,
                  bound_on, window_wait_yr, ctx, isru_allowed,
                  bulk_value, ops_df, phases, markets, market_mode, refinery,
-                 best_phase_value, start_key, kept):
+                 best_phase_value, start_key, kept, only=None, slow=None):
     """`evaluate_asteroid`'s combo loop through `es_core.LoopGrid.run`:
-    `(best_key, best, won)` as the loop leaves them."""
+    `(best_key, best, won)` as the loop leaves them, looking at `only` those combos.
+    With `slow`, `_search_combos`'s, the combos worth looking at."""
     grid, props = _native_loop_grid(combos, config, kept)
     isru_modes, isru_ratios = _isru_ratios(asteroid_row, combos, props, config,
                                            isru_allowed, kept)
@@ -9510,12 +9511,17 @@ def _native_loop(asteroid_row, combos, config, dv_resolved, power_modes,
             return None
         return (result, selection_key(result, config))
 
-    best_key, best, won_i, counts = grid.run(
+    ans = grid.run(
         isru_modes, dv_resolved, [m == "rtg" for m in power_modes], bound_on,
         window_wait_yr, prefilter2, ctx.ops, ctx.solar_w_per_kg,
         ctx.structure_frac, handle, stage1, stage2, bound, combo, isru_ratios, body,
         # None, the call it always was, where there is no key in hand
-        **({} if start_key == (-np.inf, -np.inf) else {"start_key": start_key}))
+        **({} if start_key == (-np.inf, -np.inf) else {"start_key": start_key}),
+        **({} if only is None else {"only": only}),
+        **({} if slow is None else {"slow": slow}))
+    if slow is not None:
+        return ans
+    best_key, best, won_i, counts = ans
     _PREFILTER_COUNTS[0] += counts[0]
     _BOUND_COUNTS[0] += counts[1]
     _FRAME_COUNTS[0] += counts[2]
@@ -9533,7 +9539,7 @@ def _native_loop(asteroid_row, combos, config, dv_resolved, power_modes,
 def _search_combos(asteroid_row, combos, config, dv_resolved, power_modes, ctx,
                    isru_allowed, bulk_value, ops_df, phases, markets,
                    market_mode, refinery, best_phase_value,
-                   start_key=(-np.inf, -np.inf), kept=None):
+                   start_key=(-np.inf, -np.inf), kept=None, only=None, slow=None):
     """`evaluate_asteroid`'s loop over (vehicle x propellant x Delta-v option x
     ISRU x power source), for one rig: `(best_key, best, won)`.
 
@@ -9544,6 +9550,11 @@ def _search_combos(asteroid_row, combos, config, dv_resolved, power_modes, ctx,
 
     `kept` is a dict the searches of one body share, for `_native_loop`: what does
     not change with the rig.  Without one everything is read again.
+
+    With `slow` this config's rig stands for a range of them, the slowest digging that
+    share of what it does (`_every_rig`), and nothing is searched: the answer is which
+    combos may beat `start_key` with any of them, for `only`, or None where that is not
+    known.  Only the Rust loop asks, so without it every combo is looked at every time.
     """
     # ── Candidate pre-filter (v1.14.1) ───────────────────────────────────────
     # The launch-window wait is part of the shortest stay the sizing loop can
@@ -9595,7 +9606,9 @@ def _search_combos(asteroid_row, combos, config, dv_resolved, power_modes, ctx,
             asteroid_row, combos, config, dv_resolved, power_modes, bound_on,
             window_wait_yr, ctx, isru_allowed, bulk_value, ops_df,
             phases, markets, market_mode, refinery, best_phase_value,
-            start_key, {} if kept is None else kept)
+            start_key, {} if kept is None else kept, only, slow)
+    if slow is not None:
+        return None
     # calc 1.49.6: the pre-filter's second stage in Rust; see `_closes_stage2`
     prefilter2 = (_ES_CORE.Prefilter(_prefilter2_cfg(config))
                   if _ES_CORE is not None and _NATIVE_PREFILTER else None)
@@ -10010,6 +10023,23 @@ _HOLD_WITHIN = 1.5
 _USUAL_RIG_KG = 6_700.0
 
 
+def _every_rig(config: CalcConfig, run) -> Tuple[CalcConfig, float]:
+    """One rig that no size and no burn time of the search does better than, for asking
+    which combos can win at all, and what the slowest of them digs of what it digs.
+
+    It is as light as the lightest, digs as fast as the heaviest and burns for as long
+    as any.  `rust/es_core/src/reach.rs` says why that is enough, and why the power has
+    to be the slowest's.
+    """
+    rigs, eps = run["rigs"].values(), 1e-9
+    light, heavy = min(rigs), max(rigs)
+    out = copy.copy(config)
+    out.mining_hardware_kg = light
+    out.mining_rate_kg_per_day_per_kg_rig *= heavy / light * (1.0 + eps)
+    out.ep_target_thrust_yr = max(run["times"].values())
+    return out, light / heavy * (1.0 - 2.0 * eps)
+
+
 def _within(key, share):
     """The key of a mission worse than `key`'s by `share`."""
     return key[0], key[1] * share if key[1] < 0 else key[1] / share
@@ -10021,7 +10051,7 @@ def _search_settings(search, config, supplies: List[_Supply],
     """The best rig, burn time and power supply for one body: every mission that
     beat all before it, best first.
 
-    `search(config, supply, start_key)` is `_search_combos` for this body.  The
+    `search(config, supply, start_key, only, slow)` is `_search_combos` for this body.  The
     configured rig and time on solar power go first and start from nothing, so they
     answer exactly what a run without this search answers; everything after starts
     from the best key so far and can only improve on it.  No body gets worse.
@@ -10053,10 +10083,29 @@ def _search_settings(search, config, supplies: List[_Supply],
     coarse = 2 ** max(0, int(config.rig_size_narrowing_rounds))
     usual = coarse * math.log2(_USUAL_RIG_KG / rigs[0]) if len(rigs) > 1 else 0
     found: List[_Flown] = []
+    # whether combos are asked about at every rig at once: what is asked is priced so
+    ask = (len(rigs) > 1 and config.size_ep_on_flown_load and _NATIVE_LOOP
+           and bool(getattr(config, "prune_dominated_combos", True)))
     tried = set()
     best_key = (-np.inf, -np.inf)
     best = None                                     # (supply, rig, time) rungs
     grid, native = _LOOP_GRID, _NATIVE_RUN
+    left: Dict[int, Any] = {}                       # `worth`'s, by supply
+
+    def worth(p):
+        """The combos that may beat the best key so far on one supply, at some rig and
+        burn time: None for all.  Asked once and then, of those left, for each better key."""
+        global _LOOP_GRID, _NATIVE_RUN
+        key, only = left.get(p, (None, None))
+        if key != best_key:
+            held = at.get((p, "every", joined))
+            if held is None:
+                cfg, slow = _every_rig(reactor_config(config) if p else config, run)
+                held = at[p, "every", joined] = ((cfg, slow), {}, {})
+            (cfg, slow), _LOOP_GRID, _NATIVE_RUN = held
+            only = search(cfg, _on_rig(supplies[p], cfg), best_key, only=only, slow=slow)
+            left[p] = best_key, only
+        return only
 
     def fly(p, k, j):
         """Price one rig and burn time on one supply, from the best key so far."""
@@ -10065,6 +10114,11 @@ def _search_settings(search, config, supplies: List[_Supply],
         if k not in rigs or j not in times or (p, k, j) in tried:
             return
         tried.add((p, k, j))
+        only = None
+        if ask and best_key != (-np.inf, -np.inf) and (found or start is None):
+            only = worth(p)
+            if only is not None and not len(only) and not _ES_CORE.AUDIT_REACH:
+                return
         if (p, k, j) == (0, 0, 0) and not joined:
             cfg, _LOOP_GRID, _NATIVE_RUN = config, grid, native
         else:
@@ -10076,7 +10130,7 @@ def _search_settings(search, config, supplies: List[_Supply],
                 held = at[p, k, j, joined] = (cfg, {}, {})
             cfg, _LOOP_GRID, _NATIVE_RUN = held
         supply = _on_rig(supplies[p], cfg)
-        key, mission, won = search(cfg, supply, best_key)
+        key, mission, won = search(cfg, supply, best_key, only=only)
         if mission is not None:
             best_key, best = key, (p, k, j)
             found.insert(0, _Flown(key, mission, won, cfg, supply, best))
@@ -10395,12 +10449,12 @@ def evaluate_asteroid(
     whole = _Body(asteroid_row, bulk_value, phases, refinery, best_phase_value)
     kept: Dict[Any, Any] = {}           # what this body's searches share (`_search_combos`)
 
-    def search(cfg, supply, start_key=(-np.inf, -np.inf), body=whole):
+    def search(cfg, supply, start_key=(-np.inf, -np.inf), body=whole, only=None, slow=None):
         """This body's combos under one config and supply, from the best key in hand."""
         return _search_combos(
             body.row, supply.combos, cfg, dv_resolved, supply.modes, supply.ctx,
             isru_allowed, body.bulk, supply.ops_df, body.phases, markets, market_mode,
-            body.refinery, body.best, start_key, kept)
+            body.refinery, body.best, start_key, kept, only, slow)
 
     key_only = _KEY_ONLY_SEARCH
     # calc 1.52.0: the rig, the burn time and the supply are searched like

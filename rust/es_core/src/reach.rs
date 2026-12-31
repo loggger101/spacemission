@@ -42,8 +42,20 @@
 //! that feed gives, and what a load takes is that of the lightest work, no store and
 //! the densest phase, whatever is in it.  The making takes power and a plant.
 //!
-//! The question is asked in three places: of a combo before its search
-//! (`combo_loop.rs`), of one ratio inside a search (`may_at`, `frame::Solver`), and of a
+//! A RANGE OF RIGS is asked about as one (`slow`, `LoopGrid.run`).  Everything here is
+//! asked at some load and some amount dug, and at both a bigger rig costs more, lifts
+//! less, digs sooner and may dig more.  So a rig as light and cheap as the lightest,
+//! that digs as fast as the fastest, costs no more and flies no less than any of them,
+//! but for its power: that is what the digging takes at the slowest one's rate, and
+//! what runs over the longest dig has the slowest one's time (`work`, `plant`).  A ship
+//! is back soonest at one end of the stays there are, which are from the fastest's at
+//! `lo` to the slowest's at `hi` (`lines`).  The cost bends twice, where each of the two
+//! has dug its first stay out: down at the slowest's, which leaves it concave, and up at
+//! the fastest's, where the stretches are cut.  A range of burn times is one at the
+//! longest: a stage that burns for less is priced as any that does.
+//!
+//! The question is asked in four places: of a combo at every rig and burn time at once,
+//! of a combo before its search (both `combo_loop.rs`), of one ratio inside a search (`may_at`, `frame::Solver`), and of a
 //! mission kept before its loads are searched (`loads.rs`).  A no leaves it unpriced and
 //! nothing else changes: `audit_reach` prices it all the same and stops the run if it
 //! wins.
@@ -157,6 +169,8 @@ pub(crate) struct Reach<'a> {
     per_kg: f64, hub_kg: f64, out_tank: f64, freight: f64, capsule_kg: f64, stage_w_usd: f64,
     // the dig
     rate: f64, feed_floor: f64, feed_ub: f64, stay_least: f64, travel: f64,
+    /// the slowest rig's: `rate` and `feed_floor` but for a range of rigs
+    slowest: f64, slow_floor: f64,
     plant_kg_w: f64, plant_usd_w: f64, dig_w: f64, ben_wh: f64, dig_raw: f64, isru: bool,
     /// kg dug, Wh and kg-years of plant for the fuel that lands a kilogram
     q: f64, made_wh: f64, made_yr: f64,
@@ -178,9 +192,15 @@ pub(crate) struct Reach<'a> {
 impl Parsed {
     /// False only where nothing `x` can fly has a key above `key`.
     /// `key` None: false only where `x` can fly nothing.
-    pub(crate) fn reaches(&self, x: &evaluator::Cand, fl: &Flight, key: Option<(f64, f64)>) -> bool {
+    ///
+    /// `slow`: this rig stands for a range of them, the slowest digging so much of what
+    /// it does; 1.0 where it is one.
+    pub(crate) fn reaches(&self, x: &evaluator::Cand, fl: &Flight, key: Option<(f64, f64)>, slow: f64) -> bool {
         match Reach::new(self, x, fl, key) {
-            Some(r) => r.any(),
+            Some(mut r) => {
+                (r.slowest, r.slow_floor) = (r.rate * slow, r.feed_floor * slow);
+                r.any()
+            }
             None => true,
         }
     }
@@ -341,7 +361,7 @@ impl<'a> Reach<'a> {
             budget: c.leo_cap * (1.0 + p.rtol) * UP / (k_out * r_out) - p.mhk - home * d0,
             d0, per_kg, hub_kg, out_tank, freight: freight.unwrap_or(0.0), capsule_kg,
             stage_w_usd: o.power_per_w * ep_rated + o.ep_drive_per_kw / 1000.0,
-            rate, feed_floor, feed_ub, stay_least, travel: py_max(0.0, fl.duration_floor - stay_least) / UP,
+            rate, slowest: rate, slow_floor: feed_floor, feed_floor, feed_ub, stay_least, travel: py_max(0.0, fl.duration_floor - stay_least) / UP,
             plant_kg_w, plant_usd_w: if plant_usd_w >= 0.0 { plant_usd_w } else { 0.0 }, dig_w,
             ben_wh: py_max(0.0, bd.ops[1]),
             dig_raw: if x.isru || p.raw_ex { dig_w } else { 0.0 }, isru: x.isru, q, made_wh, made_yr,
@@ -373,7 +393,7 @@ impl<'a> Reach<'a> {
     /// is bought as the rig is, for `m` that comes to `load`.
     fn plant(&self, m: f64, w: &Work, conc: bool, load: &Load) -> (f64, f64, f64) {
         let lands = self.grow * m + self.d0;
-        let watts = (if conc { self.dig_w } else { self.dig_raw }) * py_min(w.dug, self.feed_floor)
+        let watts = (if conc { self.dig_w } else { self.dig_raw }) * py_min(w.dug, self.slow_floor)
             + w.per_wh * (load.wh + if conc { self.ben_wh * m } else { 0.0 } + self.made_wh * lands);
         let bought = w.per_yr * (self.refines * load.work + self.made_yr * lands);
         (watts, if self.plant_kg_w > 0.0 { watts / self.plant_kg_w } else { 0.0 } + bought, bought)
@@ -634,7 +654,7 @@ impl<'a> Reach<'a> {
         let Some(work) = self.work(lo, hi) else { return seen() };
         let mut room = [Line::default(); LINES];
         let n = if self.x.is_none() { 0 } else {
-            match self.lines(self.stay(lo), self.stay(hi), &mut room) {
+            match self.lines(self.stay(lo), self.stay_most(hi), &mut room) {
                 Some(n) => n,
                 None => return Seen { wins: Some(hi), m3: f64::INFINITY },
             }
@@ -727,7 +747,7 @@ impl<'a> Reach<'a> {
     /// where the two limits meet.
     fn roomiest(&self) -> f64 {
         let hi = py_max(self.feed_floor, self.feed_ub);
-        let longest = hi / self.rate * UP;
+        let longest = hi / self.slowest * UP;
         let work = Work { dug: 0.0, per_wh: 1.0 / (longest * 365.25 * 24.0), per_yr: 1.0 / longest };
         let feeds = |share: f64| (hi - self.q * self.d0) / (1.0 + self.q * self.grow * share);
         let raw = self.largest(&work, false).map_or(0.0, |most| py_min(feeds(1.0), most) * self.raw.m3);
@@ -817,7 +837,7 @@ impl<'a> Reach<'a> {
             if !(least <= most && each.m3 * most > self.over_m3) {
                 continue;
             }
-            let Some(n) = self.lines(self.stay(lo), self.stay(hi), &mut room) else { return true };
+            let Some(n) = self.lines(self.stay(lo), self.stay_most(hi), &mut room) else { return true };
             let at = |m: f64| self.wins(m, py_max(lo, py_min(m * r, hi)), conc, &each.mix(m, &each, 0.0), &work, &room[..n]);
             let dug = if at(most) { most * r } else if at(least) { lo } else { continue };
             if !(lo > 0.0) || hi <= lo * NARROW || looked >= STRETCHES || left + 2 > STRETCHES {
@@ -843,7 +863,7 @@ impl<'a> Reach<'a> {
             return false;
         }
         let mut room = [Line::default(); LINES];
-        let Some(n) = self.lines(self.stay(end), self.stay(end), &mut room) else { return true };
+        let Some(n) = self.lines(self.stay(end), self.stay_most(end), &mut room) else { return true };
         let (mut below, mut had) = (0.0f64, Load::default());
         for p in self.fill.iter() {
             let (m, load) = (p.share * end, p.all.mix(end, &p.each, 0.0));
@@ -877,12 +897,16 @@ impl<'a> Reach<'a> {
         self.stay_least + py_max(0.0, dug - self.feed_floor) / self.rate
     }
 
+    fn stay_most(&self, dug: f64) -> f64 {
+        self.stay_least + py_max(0.0, dug - self.slow_floor) / self.slowest
+    }
+
     /// The work of digging between `lo` and `hi`; None where even `lo` takes too long.
     fn work(&self, lo: f64, hi: f64) -> Option<Work> {
         if self.fl.duration_floor + self.stay(lo) - self.stay_least > self.p.max_dur * UP {
             return None;
         }
-        let longest = py_max(hi, self.feed_floor) / self.rate * UP;
+        let longest = py_max(hi, self.slow_floor) / self.slowest * UP;
         Some(Work { dug: lo, per_wh: 1.0 / (longest * 365.25 * 24.0), per_yr: 1.0 / longest })
     }
 

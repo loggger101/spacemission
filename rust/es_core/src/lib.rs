@@ -1643,6 +1643,7 @@ fn es_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<frame::M3fHandle>()?;
     m.add_class::<prefilter::Prefilter>()?;
     m.add_class::<combo_loop::LoopGrid>()?;
+    m.add_class::<combo_loop::Left>()?;
     m.add_class::<frame::loads::Won>()?;
     m.add_class::<dv::DvOptions>()?;
     // the kinds of `m3f_key`'s check 8 events; calc refuses a build without them

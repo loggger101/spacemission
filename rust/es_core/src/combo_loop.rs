@@ -168,6 +168,20 @@ fn closes_with(leo: f64, terms: (bool, f64, f64, f64)) -> Option<bool> {
     Some(py_div(leo, a)? - b - c > 0.0)
 }
 
+/// The combos of a grid that some rig may still win with: `(combo, Delta-v option, ISRU,
+/// a bit for each power source)`, in the loop's order.
+#[pyclass(frozen, module = "es_core")]
+pub struct Left {
+    at: Vec<(usize, usize, bool, u32)>,
+}
+
+#[pymethods]
+impl Left {
+    fn __len__(&self) -> usize {
+        self.at.len()
+    }
+}
+
 #[pymethods]
 impl LoopGrid {
     /// calc 1.49.15: it takes calc's `_m3f_combo_static` per combo.  calc
@@ -301,13 +315,18 @@ impl LoopGrid {
     /// `stage2(ci, di, isru)` -> bool; `bound(ci, di, isru)` -> key;
     /// `combo(ci, di, isru, pm)` -> (result, key) or None.
     ///
+    /// `only`: the combos to look at, a `Left`; the others are passed over.  `slow`: the
+    /// rig of this grid and of `body_base` stands for a range of them (`reach.rs`), and
+    /// nothing is searched: the answer is the `Left` of what may beat `start_key` with
+    /// any of them.
+    ///
     /// Returns (best_key, best, won, counts): `best` the winning result as
     /// `evaluate_combo` returns it, `won` (ci, di, isru, pm) or None, and
     /// counts (stage 2 in Rust, bounds in Rust, candidates searched in Rust,
     /// searches in Rust) for calc's banner.
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (isru_modes, dvs, power_rtg, bound_on, window_wait_yr, prefilter2, ops, solar,
-                        structure, handle, stage1, stage2, bound, combo, isru_ratios, body_base, start_key=None))]
+                        structure, handle, stage1, stage2, bound, combo, isru_ratios, body_base, start_key=None, only=None, slow=None))]
     fn run<'py>(
         &self, py: Python<'py>, isru_modes: Vec<Vec<bool>>, dvs: Bound<'py, PyList>, power_rtg: Vec<bool>,
         bound_on: bool, window_wait_yr: Bound<'py, PyAny>, prefilter2: Bound<'py, PyAny>,
@@ -315,10 +334,14 @@ impl LoopGrid {
         handle: Bound<'py, PyAny>, stage1: Bound<'py, PyAny>, stage2: Bound<'py, PyAny>,
         bound: Bound<'py, PyAny>, combo: Bound<'py, PyAny>, isru_ratios: Vec<Option<f64>>,
         body_base: Option<Bound<'py, M3fHandle>>, start_key: Option<(f64, f64)>,
+        only: Option<Bound<'py, Left>>, slow: Option<f64>,
     ) -> PyResult<Bound<'py, PyAny>> {
         use pyo3::exceptions::PyTypeError;
         if isru_modes.len() != self.props.len() || isru_ratios.len() != self.props.len() {
             return Err(PyTypeError::new_err("LoopGrid.run: isru_modes per propellant"));
+        }
+        if power_rtg.len() > 32 || slow.is_some_and(|s| !(s > 0.0 && s <= 1.0) || start_key.is_none()) {
+            return Err(PyTypeError::new_err("LoopGrid.run: slow, or more power sources than 32"));
         }
         // the Delta-v options: (dv_out, dv_ret, tps, aero, capture), each
         // None where a value is not exact (that option asks Python)
@@ -405,95 +428,107 @@ impl LoopGrid {
         // sources, with its bound, in loop order; nothing is searched yet.
         // `b` is the cheap half of the bound until `fine`: the rest is worked out
         // for the slots the first half does not settle.
-        struct Slot { ci: usize, di: usize, isru: bool, pm: usize, rtg: bool, b: Option<(f64, f64)>, fl: Option<frame::reach::Flight>, fine: bool, near: bool, out: bool }
+        struct Slot { ci: usize, di: usize, isru: bool, pm: usize, rtg: bool, b: Option<(f64, f64)>, fl: Option<frame::reach::Flight>, fine: bool, near: bool, out: bool, left_out: bool }
         let mut slots: Vec<Slot> = Vec::new();
-        for (ci, &(pi, leo, leo_ok)) in self.combos.iter().enumerate() {
-            let prop = &self.props[pi];
-            let modes = &isru_modes[pi];
-            for di in first_dv..n_dv {
-                for &isru in modes {
-                    let Some(pf) = prop.pf else { continue };
-                    if !leo_ok {
-                        continue;
-                    }
-                    let native1 = match (pf, dv[di], wait, leo) {
-                        (Some(pf), Some(d), Some(w), Some(leo)) => {
-                            let slot = (pi * n_dv + di) * 2 + isru as usize;
-                            let terms = match terms_cache[slot] {
-                                Some(t) => Ok(t),
-                                None => match self.close_terms(pf, d.0, d.1, d.2, isru, w) {
-                                    Ok(t) => {
-                                        terms_cache[slot] = Some(t);
-                                        Ok(t)
-                                    }
-                                    Err(()) => Err(()),
-                                },
-                            };
-                            match terms {
-                                Ok(None) => Some(false),
-                                Ok(Some(t)) => closes_with(leo, t),
-                                Err(()) => None,
-                            }
-                        }
-                        _ => None,
-                    };
-                    let pass1 = match native1 {
-                        Some(v) => v,
-                        None => stage1.call1((ci, di, isru))?.is_truthy()?,
-                    };
-                    if !pass1 {
-                        continue;
-                    }
-                    if let Some(sc) = prop.sc {
-                        let native2 = match (sc, pf2, &ops_n, dv[di], wait, leo, solar_n, structure_n) {
-                            (Some(sc), Some(pf2), Some(o), Some(d), Some(w), Some(leo), Some(sw), Some(sf)) => {
-                                pf2.closes_native(leo, sc, o, sw, sf, w, d.0, d.1, d.2, isru)
-                            }
-                            _ => None,
-                        };
-                        let pass2 = match native2 {
-                            Some(v) => {
-                                counts[0] += 1;
-                                v
-                            }
-                            None => stage2.call1((ci, di, isru))?.is_truthy()?,
-                        };
-                        if !pass2 {
-                            continue;
-                        }
-                    }
-                    // the first half of the bound reads no power source: one for them all
-                    let mut fl = None;
-                    let mut native = None;
-                    if let (true, Some(d)) = (bound_on, dv[di]) {
-                        native = hold!(ci, isru).and_then(|hh| hh.bound_native(&Cand {
-                            dv_out_m_s: d.0, dv_ret_m_s: d.1, aero: Some(d.3), tps_frac: Some(d.2),
-                            isru, power_rtg: false, target_ratio: 1.0, beneficiate: None,
-                            dv_capture_m_s: d.4, relax: false, layout: 0,
-                        }, &mut fl));
-                        if native.is_none() {
-                            fl = None;
-                        }
-                    }
-                    for (pm, &rtg) in power_rtg.iter().enumerate() {
-                        // calc 1.49.14: the bound is each power source's own
-                        let mut bkey: Option<(f64, f64)> = None;
-                        if bound_on {
-                            bkey = Some(match native {
-                                Some(k) => {
-                                    counts[1] += 1;
-                                    k
-                                }
-                                None => bound.call1((ci, di, isru, pm))?.extract::<(f64, f64)>()?,
-                            });
-                            // no better than the key in hand: passed over below in any case
-                            if start_key.is_some() && tup_le(bkey.unwrap(), start) {
-                                continue;
-                            }
-                        }
-                        slots.push(Slot { ci, di, isru, pm, rtg, b: bkey, fine: fl.is_none(), fl, near: false, out: false });
+        // which of them to look at, and of each which power sources: all, or `only`
+        // those.  The audit looks at all, and stops where one left out wins
+        let audit = cfg!(feature = "audit_reach");
+        let only = only.as_ref().map(|o| &o.get().at);
+        let mut look: Vec<(usize, usize, bool, u32)> = Vec::new();
+        match only {
+            Some(at) if !audit => look.clone_from(at),
+            _ => for (ci, &(pi, _, leo_ok)) in self.combos.iter().enumerate() {
+                if leo_ok && self.props[pi].pf.is_some() {
+                    for di in first_dv..n_dv {
+                        look.extend(isru_modes[pi].iter().map(|&isru| (ci, di, isru, u32::MAX)));
                     }
                 }
+            },
+        }
+        for (ci, di, isru, pms) in look {
+            let (pi, leo, _) = self.combos[ci];
+            let prop = &self.props[pi];
+            let Some(pf) = prop.pf else { continue };
+            let native1 = match (pf, dv[di], wait, leo) {
+                (Some(pf), Some(d), Some(w), Some(leo)) => {
+                    let slot = (pi * n_dv + di) * 2 + isru as usize;
+                    let terms = match terms_cache[slot] {
+                        Some(t) => Ok(t),
+                        None => match self.close_terms(pf, d.0, d.1, d.2, isru, w) {
+                            Ok(t) => {
+                                terms_cache[slot] = Some(t);
+                                Ok(t)
+                            }
+                            Err(()) => Err(()),
+                        },
+                    };
+                    match terms {
+                        Ok(None) => Some(false),
+                        Ok(Some(t)) => closes_with(leo, t),
+                        Err(()) => None,
+                    }
+                }
+                _ => None,
+            };
+            let pass1 = match native1 {
+                Some(v) => v,
+                None => stage1.call1((ci, di, isru))?.is_truthy()?,
+            };
+            if !pass1 {
+                continue;
+            }
+            if let Some(sc) = prop.sc {
+                let native2 = match (sc, pf2, &ops_n, dv[di], wait, leo, solar_n, structure_n) {
+                    (Some(sc), Some(pf2), Some(o), Some(d), Some(w), Some(leo), Some(sw), Some(sf)) => {
+                        pf2.closes_native(leo, sc, o, sw, sf, w, d.0, d.1, d.2, isru)
+                    }
+                    _ => None,
+                };
+                let pass2 = match native2 {
+                    Some(v) => {
+                        counts[0] += 1;
+                        v
+                    }
+                    None => stage2.call1((ci, di, isru))?.is_truthy()?,
+                };
+                if !pass2 {
+                    continue;
+                }
+            }
+            // the first half of the bound reads no power source: one for them all
+            let mut fl = None;
+            let mut native = None;
+            if let (true, Some(d)) = (bound_on, dv[di]) {
+                native = hold!(ci, isru).and_then(|hh| hh.bound_native(&Cand {
+                    dv_out_m_s: d.0, dv_ret_m_s: d.1, aero: Some(d.3), tps_frac: Some(d.2),
+                    isru, power_rtg: false, target_ratio: 1.0, beneficiate: None,
+                    dv_capture_m_s: d.4, relax: false, layout: 0,
+                }, &mut fl));
+                if native.is_none() {
+                    fl = None;
+                }
+            }
+            for (pm, &rtg) in power_rtg.iter().enumerate() {
+                if pms & 1 << pm == 0 {
+                    continue;
+                }
+                // calc 1.49.14: the bound is each power source's own
+                let mut bkey: Option<(f64, f64)> = None;
+                if bound_on {
+                    bkey = Some(match native {
+                        Some(k) => {
+                            counts[1] += 1;
+                            k
+                        }
+                        None => bound.call1((ci, di, isru, pm))?.extract::<(f64, f64)>()?,
+                    });
+                    // no better than the key in hand: passed over below in any case
+                    if start_key.is_some() && tup_le(bkey.unwrap(), start) {
+                        continue;
+                    }
+                }
+                let left_out = audit && only.is_some_and(|at| !at.iter().any(|a| (a.0, a.1, a.2) == (ci, di, isru) && a.3 & 1 << pm != 0));
+                slots.push(Slot { ci, di, isru, pm, rtg, b: bkey, fine: fl.is_none(), fl, near: false, out: false, left_out });
             }
         }
         // one slot's search: the native search where it answers, else Python's
@@ -545,8 +580,20 @@ impl LoopGrid {
                 dv_out_m_s: d.0, dv_ret_m_s: d.1, aero: Some(d.3), tps_frac: Some(d.2),
                 isru: s.isru, power_rtg: s.rtg, target_ratio: 1.0, beneficiate: None,
                 dv_capture_m_s: d.4, relax: false, layout: 0,
-            }, fl, if key.0 == f64::NEG_INFINITY { None } else { Some(key) })
+            }, fl, if key.0 == f64::NEG_INFINITY { None } else { Some(key) }, slow.unwrap_or(1.0))
         };
+        if slow.is_some() {
+            let mut at: Vec<(usize, usize, bool, u32)> = Vec::new();
+            for s in &slots {
+                if !s.left_out && reaches(s, hold!(s.ci, s.isru), start) {
+                    match at.last_mut() {
+                        Some(a) if (a.0, a.1, a.2) == (s.ci, s.di, s.isru) => a.3 |= 1 << s.pm,
+                        _ => at.push((s.ci, s.di, s.isru, 1 << s.pm)),
+                    }
+                }
+            }
+            return Ok(Bound::new(py, Left { at })?.into_any());
+        }
         // the rest of a slot's bound
         macro_rules! refine {
             ($k:expr) => {{
@@ -651,6 +698,10 @@ impl LoopGrid {
                     return Err(PyTypeError::new_err(format!(
                         "audit_reach: {:?} was out of reach of {known:?} and has {key:?}", (s.ci, s.di, s.isru, s.pm))));
                 }
+            }
+            if s.left_out && tup_gt(key, start) {
+                return Err(PyTypeError::new_err(format!(
+                    "audit_reach: {:?} was out of reach of {start:?} at every rig and has {key:?}", (s.ci, s.di, s.isru, s.pm))));
             }
             if tup_gt(key, best_key) {
                 best_key = key;

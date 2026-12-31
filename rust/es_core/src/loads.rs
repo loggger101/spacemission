@@ -35,7 +35,7 @@ impl Won {
     fn may(&self, key: (f64, f64)) -> bool {
         let mut fl = None;
         self.p.bound_on_the_way(&self.x, &mut fl);
-        fl.map_or(true, |fl| self.p.reaches(&self.x, &fl, Some(key)))
+        fl.map_or(true, |fl| self.p.reaches(&self.x, &fl, Some(key), 1.0))
     }
 }
 
