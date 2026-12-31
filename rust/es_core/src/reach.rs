@@ -42,8 +42,11 @@
 //! that feed gives, and what a load takes is that of the lightest work, no store and
 //! the densest phase, whatever is in it.  The making takes power and a plant.
 //!
-//! A no leaves the combo unsearched and nothing else changes: `audit_reach`
-//! searches it all the same and stops the run if it wins (`combo_loop.rs`).
+//! The question is asked in three places: of a combo before its search
+//! (`combo_loop.rs`), of one ratio inside a search (`may_at`, `frame::Solver`), and of a
+//! mission kept before its loads are searched (`loads.rs`).  A no leaves it unpriced and
+//! nothing else changes: `audit_reach` prices it all the same and stops the run if it
+//! wins.
 use crate::frame::Parsed;
 use crate::prefilter::{self, FlownFloor, Sc};
 use crate::{cargo, cost, evaluator, py_max, py_min, Outcome};

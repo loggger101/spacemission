@@ -9997,11 +9997,17 @@ def _supplies(ctx, ops_df, combos, modes, config) -> List[_Supply]:
     return out
 
 
-# A hold in more pieces is flown on only from missions within this much of the best
-# that needs fewer.  They are compared before their loads are tuned, and tuning
-# helps some more than others: of 1,970 bodies at the five places in orbit the 374
-# won by such a hold all came from within 1.47 (2026-12-30).
+# A mission with a bigger hold is kept only where it comes within this much of the best
+# that needs a smaller one.  The two are compared before their loads are searched, and
+# that helps some more than others: of 1,970 bodies at the five places in orbit the 374
+# won by a bigger hold all came from within 1.47.  At 2.0, three of 8,870 were better,
+# by 0.3% at the most, and the search 1% to 5% longer (2026-12-30).
 _HOLD_WITHIN = 1.5
+# The size of rig the coarse search begins from at the longest burn: at every
+# destination but `earth_surface` most of the best are within a factor of three.  The
+# order decides what is searched and hardly what is found: with each body's own best
+# size first the search is 0.5% to 9% shorter (2026-12-30).
+_USUAL_RIG_KG = 6_700.0
 
 
 def _within(key, share):
@@ -10020,10 +10026,10 @@ def _search_settings(search, config, supplies: List[_Supply],
     answer exactly what a run without this search answers; everything after starts
     from the best key so far and can only improve on it.  No body gets worse.
 
-    For each supply: every doubling and halving of the rig inside its limits,
-    nearest first, at the longest burn; then steps from the best, one rig size or
-    one burn time either way, for as long as one helps, and again with the rig's
-    step halved, `rig_size_narrowing_rounds` times.
+    For each supply: every doubling and halving of the rig inside its limits, at the
+    longest burn and from `_USUAL_RIG_KG` outwards; then steps from the best, one rig
+    size or one burn time either way, for as long as one helps, and again with the
+    rig's step halved, `rig_size_narrowing_rounds` times.
 
     The longest burn and not the configured one, because most bodies end there and
     the best rig is another one there: choosing the rig at 3 years left three
@@ -10037,16 +10043,15 @@ def _search_settings(search, config, supplies: List[_Supply],
 
     `joined` says which of `_Combos.joined` the supplies carry, 0 for none: each has
     tables of its own.  `near` is the best mission with a smaller hold.  One with a
-    bigger is looked for on its supply and at its burn time, at the coarse sizes and
-    then by steps, and only among those worse than it by `_HOLD_WITHIN` at the most.
+    bigger hold is looked for on its supply and at its burn time, at the coarse sizes
+    from its rig outwards and then by steps, and begins from a key worse than its own
+    by `_HOLD_WITHIN`: what is found may be worse, until its load is searched.
     """
     global _LOOP_GRID, _NATIVE_RUN
     run = _settings_run(config)
     rigs, times, at = run["rigs"], run["times"], run["at"]
     coarse = 2 ** max(0, int(config.rig_size_narrowing_rounds))
-    near_first = lambda rungs: sorted(rungs, key=lambda k: (abs(k), -k))
-    if near is not None:                            # of two as near, the smaller first
-        near_first = lambda rungs: sorted(rungs, key=lambda k: (abs(k - near.at[1]), k))
+    usual = coarse * math.log2(_USUAL_RIG_KG / rigs[0]) if len(rigs) > 1 else 0
     found: List[_Flown] = []
     tried = set()
     best_key = (-np.inf, -np.inf)
@@ -10077,11 +10082,15 @@ def _search_settings(search, config, supplies: List[_Supply],
             found.insert(0, _Flown(key, mission, won, cfg, supply, best))
 
     def every_rig(p, j):
-        """The coarse sizes at one burn time, nearest the configured one first."""
-        order = near_first
-        if near is None and j:
-            order = lambda rungs: sorted(rungs, key=lambda k: (abs(k - 7), k))
-        for k in order(k for k in rigs if k % coarse == 0):
+        """The coarse sizes at one burn time, nearest first: to the smaller hold's rig,
+        to the usual one, or at the configured time to the configured one."""
+        if near is not None:
+            order = lambda k: (abs(k - near.at[1]), k)
+        elif j:
+            order = lambda k: (abs(k - usual), k)
+        else:
+            order = lambda k: (abs(k), -k)
+        for k in sorted((k for k in rigs if k % coarse == 0), key=order):
             fly(p, k, j)
 
     def step_from_best():
@@ -10414,8 +10423,8 @@ def evaluate_asteroid(
             body = _body_of(apart[0], minerals, config, share, apart[1])
             found[:0] = [f._replace(body=body) for f in _search_settings(
                 functools.partial(search, body=body), config, supplies, found[0])]
-    # calc 1.52.0: and with a hold in two pieces, in four...  Each from nothing and not
-    # from the best so far: a bigger hold often wants less in it, which only the load
+    # calc 1.52.0: and with a hold in two pieces, in four...  Each from somewhat worse
+    # than the best so far: a bigger hold often wants less in it, which only the load
     # search below finds, and that one may use as few pieces as it likes.
     body = found[0].body
     for i, joined in enumerate(getattr(combos, "joined", ()), 1):

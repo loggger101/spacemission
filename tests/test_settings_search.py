@@ -14,29 +14,23 @@ CONFIG = calc.CONFIG
 NOTHING = (-math.inf, -math.inf)
 
 
-class Ctx:
-    """The one thing the search changes about a body."""
-
-    cap = None
-
-    def _replace(self, throughput_cap_kg):
-        """The cap for the size being priced."""
-        out = Ctx()
-        out.cap = throughput_cap_kg
-        return out
+def supply(name):
+    """One supply for a body of which nothing is known."""
+    return calc._Supply(name, None, None, ["solar"],
+                        calc.AsteroidContext(*range(len(calc.AsteroidContext._fields))))
 
 
-def search(cost, supplies=("solar",), **settings):
+def search(cost, supplies=("solar",), near=None, **settings):
     """(what won, everything in the order priced) for a cost by (kg, years, supply)."""
     config = dataclasses.replace(CONFIG, **settings)
-    asked, held = [], [NOTHING]
+    asked, held = [], [NOTHING if near is None else calc._within(near.key, calc._HOLD_WITHIN)]
 
     def one(cfg, supply, start_key):
         """One choice: a mission only where it beats the key in hand."""
         at = (cfg.mining_hardware_kg, cfg.ep_target_thrust_yr, supply.name)
         asked.append(at)
         assert start_key == held[0]                 # always the best so far
-        assert supply.ctx.cap == calc.max_payload_by_throughput_kg(cfg)
+        assert supply.ctx.throughput_cap_kg == calc.max_payload_by_throughput_kg(cfg)
         extra = config.reactor_fixed_kg if supply.name == "fission" else 0.0
         assert cfg.return_vehicle_dry_kg == config.return_vehicle_dry_kg + extra
         c = cost(*at)
@@ -47,8 +41,9 @@ def search(cost, supplies=("solar",), **settings):
         return key, {"at": at}, "won"
 
     found = calc._search_settings(
-        one, config, [calc._Supply(s, None, None, ["solar"], Ctx()) for s in supplies])
-    assert asked[0] == (config.mining_hardware_kg, config.ep_target_thrust_yr, "solar")
+        one, config, [supply(s) for s in supplies], joined=int(near is not None), near=near)
+    if near is None:
+        assert asked[0] == (config.mining_hardware_kg, config.ep_target_thrust_yr, "solar")
     assert len(asked) == len(set(asked))            # each once
     if not found:
         return None, asked
@@ -58,7 +53,8 @@ def search(cost, supplies=("solar",), **settings):
     f = found[0]
     assert (f.config.mining_hardware_kg, f.config.ep_target_thrust_yr,
             f.supply.name) == f.best["at"]
-    assert f.supply.ctx.cap == calc.max_payload_by_throughput_kg(f.config)
+    assert f.supply.ctx == supply(f.supply.name).ctx._replace(
+        throughput_cap_kg=calc.max_payload_by_throughput_kg(f.config))
     return f.best["at"], asked
 
 
@@ -74,6 +70,27 @@ def test_it_ends_near_the_best_size_and_tries_each_once(at):
     assert asked[:7] == [2000, 4000, 1000, 8000, 500, 16000, 32000]
     assert len(asked) <= 11
     assert abs(math.log2(best / at)) <= 0.13
+
+
+def test_at_the_longest_burn_the_sizes_that_win_most_go_first():
+    """Whatever the configured rig and however fine its steps."""
+    at = lambda **s: [a[0] for a in search(lambda *_: 2.0, **s)[1] if a[1] == 5.87]
+    assert at()[:7] == [8000, 4000, 16000, 2000, 32000, 1000, 500]
+    assert at(rig_size_narrowing_rounds=1)[:7] == at()[:7]
+    assert at(mining_hardware_kg=1000.0)[:7] == at()[:7]
+
+
+def test_a_bigger_hold_starts_from_the_smaller_ones_best():
+    """On its supply, at its burn, from its rig outwards, and kept where it is worse."""
+    best, _ = search(lambda k, y, s: 2.0 + math.log(k / 4000) ** 2 + (y < 5) + (s == "solar"),
+                     ("solar", "fission"))
+    assert best == (4000, 5.87, "fission")
+    near = calc._Flown((0.0, -2.0), {}, None, None, supply("fission"), (1, 4, 2))
+    best, asked = search(lambda k, *_: 2.9 + math.log(k / 8000) ** 2, ("solar", "fission"), near)
+    assert asked[:4] == [(k, 5.87, "fission") for k in (4000, 2000, 8000, 1000)]
+    assert best == (8000, 5.87, "fission")
+    none, asked = search(lambda *_: 3.1, ("solar", "fission"), near)
+    assert none is None and len(asked) == 7         # the coarse sizes and no steps
 
 
 def test_two_good_sizes_are_both_looked_at():
