@@ -10023,20 +10023,19 @@ _HOLD_WITHIN = 1.5
 _USUAL_RIG_KG = 6_700.0
 
 
-def _every_rig(config: CalcConfig, run) -> Tuple[CalcConfig, float]:
-    """One rig that no size and no burn time of the search does better than, for asking
-    which combos can win at all, and what the slowest of them digs of what it digs.
+def _every_rig(config: CalcConfig, rigs, times) -> Tuple[CalcConfig, float]:
+    """One rig that none of `rigs` does better than at any of `times`, for asking which
+    combos can win at all, and what the slowest of them digs of what it digs.
 
     It is as light as the lightest, digs as fast as the heaviest and burns for as long
     as any.  `rust/es_core/src/reach.rs` says why that is enough, and why the power has
     to be the slowest's.
     """
-    rigs, eps = run["rigs"].values(), 1e-9
-    light, heavy = min(rigs), max(rigs)
+    light, heavy, eps = min(rigs), max(rigs), 1e-9
     out = copy.copy(config)
     out.mining_hardware_kg = light
     out.mining_rate_kg_per_day_per_kg_rig *= heavy / light * (1.0 + eps)
-    out.ep_target_thrust_yr = max(run["times"].values())
+    out.ep_target_thrust_yr = max(times)
     return out, light / heavy * (1.0 - 2.0 * eps)
 
 
@@ -10083,9 +10082,11 @@ def _search_settings(search, config, supplies: List[_Supply],
     coarse = 2 ** max(0, int(config.rig_size_narrowing_rounds))
     usual = coarse * math.log2(_USUAL_RIG_KG / rigs[0]) if len(rigs) > 1 else 0
     found: List[_Flown] = []
-    # whether combos are asked about at every rig at once: what is asked is priced so
+    # whether combos are asked about at every rig at once (what is asked is priced so),
+    # and after how many rigs: the usual one's key is the first that rules much out
     ask = (len(rigs) > 1 and config.size_ep_on_flown_load and _NATIVE_LOOP
            and bool(getattr(config, "prune_dominated_combos", True)))
+    after = 0 if near is not None else 1 if start is not None else 2
     tried = set()
     best_key = (-np.inf, -np.inf)
     best = None                                     # (supply, rig, time) rungs
@@ -10094,13 +10095,15 @@ def _search_settings(search, config, supplies: List[_Supply],
 
     def worth(p):
         """The combos that may beat the best key so far on one supply, at some rig and
-        burn time: None for all.  Asked once and then, of those left, for each better key."""
+        burn time: None for all.  Asked once and then, of those left, each time the key
+        is better by a tenth."""
         global _LOOP_GRID, _NATIVE_RUN
         key, only = left.get(p, (None, None))
-        if key != best_key:
+        if key is None or best_key > _within(key, 0.9):
             held = at.get((p, "every", joined))
             if held is None:
-                cfg, slow = _every_rig(reactor_config(config) if p else config, run)
+                cfg, slow = _every_rig(reactor_config(config) if p else config,
+                                       rigs.values(), times.values())
                 held = at[p, "every", joined] = ((cfg, slow), {}, {})
             (cfg, slow), _LOOP_GRID, _NATIVE_RUN = held
             only = search(cfg, _on_rig(supplies[p], cfg), best_key, only=only, slow=slow)
@@ -10115,7 +10118,7 @@ def _search_settings(search, config, supplies: List[_Supply],
             return
         tried.add((p, k, j))
         only = None
-        if ask and best_key != (-np.inf, -np.inf) and (found or start is None):
+        if ask and len(tried) > after and best_key != (-np.inf, -np.inf):
             only = worth(p)
             if only is not None and not len(only) and not _ES_CORE.AUDIT_REACH:
                 return
