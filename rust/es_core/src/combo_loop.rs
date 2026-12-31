@@ -432,7 +432,8 @@ impl LoopGrid {
         struct Slot { ci: usize, di: usize, isru: bool, pm: usize, rtg: bool, b: Option<(f64, f64)>, fl: Option<frame::reach::Flight>, fine: bool, near: bool, out: bool, left_out: bool }
         let mut slots: Vec<Slot> = Vec::new();
         // which of them to look at, and of each which power sources: all, or `only`
-        // those.  The audit looks at all, and stops where one left out wins
+        // those.  The audit looks at all, and stops where one ruled out by the key it
+        // starts from (`left_out`) beats that
         let audit = cfg!(feature = "audit_reach");
         let only = only.as_ref().map(|o| &o.get().at);
         let mut look: Vec<(usize, usize, bool, u32)> = Vec::new();
@@ -635,9 +636,12 @@ impl LoopGrid {
             if !slots[k].near {
                 slots[k].near = true;
                 let may = reaches(&slots[k], hold!(slots[k].ci, slots[k].isru), start);
-                if may == Some(false) && !audit {
-                    slots[k].out = true;
-                    continue;
+                if may == Some(false) {
+                    if !audit {
+                        slots[k].out = true;
+                        continue;
+                    }
+                    slots[k].left_out = true;
                 }
                 slots[k].fine |= may.is_some();
             }
@@ -705,7 +709,7 @@ impl LoopGrid {
             }
             if s.left_out && tup_gt(key, start) {
                 return Err(PyTypeError::new_err(format!(
-                    "audit_reach: {:?} was out of reach of {start:?} at every rig and has {key:?}", (s.ci, s.di, s.isru, s.pm))));
+                    "audit_reach: {:?} was out of reach of {start:?} from the start and has {key:?}", (s.ci, s.di, s.isru, s.pm))));
             }
             if tup_gt(key, best_key) {
                 best_key = key;

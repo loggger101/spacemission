@@ -54,9 +54,9 @@
 //! the fastest's, where the stretches are cut.  A range of burn times is one at the
 //! longest: a stage that burns for less is priced as any that does.
 //!
-//! The question is asked in four places: of a combo at every rig and burn time at once,
-//! of a combo before its search (both `combo_loop.rs`), of one ratio inside a search (`may_at`, `frame::Solver`), and of a
-//! mission kept before its loads are searched (`loads.rs`).  A no leaves it unpriced and
+//! The question is asked in four places: of a combo at every rig and burn time at once
+//! and before its search (both `combo_loop.rs`), of one ratio inside a search (`may_at`,
+//! `frame::Solver`), and of a mission kept before its loads are searched (`loads.rs`).  A no leaves it unpriced and
 //! nothing else changes: `audit_reach` prices it all the same and stops the run if it
 //! wins.
 use crate::frame::Parsed;
@@ -194,8 +194,8 @@ impl Parsed {
     /// `key` None: false only where `x` can fly nothing.
     ///
     /// `slow`: this rig stands for a range of them, the slowest digging so much of what
-    /// it does; 1.0 where it is one.
-    /// None where the model is set to something this does not price.
+    /// it does; 1.0 where it is one.  None where the model is set to something this does
+    /// not price.
     pub(crate) fn reaches(&self, x: &evaluator::Cand, fl: &Flight, key: Option<(f64, f64)>, slow: f64) -> Option<bool> {
         let mut r = Reach::new(self, x, fl, key)?;
         (r.slowest, r.slow_floor) = (r.rate * slow, r.feed_floor * slow);
