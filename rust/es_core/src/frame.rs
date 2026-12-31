@@ -901,7 +901,7 @@ impl M3fHandle {
             (Ok(p), Some(x)) => match &p.search {
                 None => (Err("not_exact"), 0, None),
                 Some(sp) => {
-                    let mut sv = Solver { py, p, x, t, candidates: 0, tried: Vec::with_capacity(32), near: None };
+                    let mut sv = Solver { py, p, x, t, candidates: 0, tried: Vec::with_capacity(32), near: None, reach: None, known: None };
                     let a = search(&mut sv, sp)?;
                     (a, sv.candidates, sv.t.trace)
                 }
@@ -1124,15 +1124,29 @@ impl M3fHandle {
 
     /// L2: `.search(cand)` for a candidate already read, untraced: the
     /// answer (`Err` a handback) and the candidates it evaluated.
-    pub(crate) fn search_native(&self, py: Python<'_>, x: evaluator::Cand) -> PyResult<(Ans, u64)> {
+    ///
+    /// `fl` and `known`, the key of a mission in hand, only say which candidates to
+    /// leave out and which to price first (`Solver::settled`): the answer is the same
+    /// without them, and `audit_reach` checks that it is.
+    pub(crate) fn search_native(&self, py: Python<'_>, x: evaluator::Cand, fl: &Option<reach::Flight>,
+                                known: Option<(f64, f64)>) -> PyResult<(Ans, u64)> {
         let p = match &self.p {
             Err(why) => return Ok((Err(*why), 0)),
             Ok(p) => p,
         };
         let Some(sp) = &p.search else { return Ok((Err("not_exact"), 0)) };
         let t = Tally { frames: 0, trace: None, kept: Vec::with_capacity(16) };
-        let mut sv = Solver { py, p, x, t, candidates: 0, tried: Vec::with_capacity(32), near: None };
+        let reach = fl.as_ref().and_then(|fl| reach::Reach::new(p, &x, fl, None));
+        let mut sv = Solver { py, p, x, t, candidates: 0, tried: Vec::with_capacity(32), near: None, reach, known };
         let a = search(&mut sv, sp)?;
+        if cfg!(feature = "audit_reach") && sv.reach.is_some() {
+            let t = Tally { frames: 0, trace: None, kept: Vec::with_capacity(16) };
+            let mut all = Solver { py, p, x, t, candidates: 0, tried: Vec::with_capacity(32), near: None, reach: None, known: None };
+            let b = search(&mut all, sp)?;
+            if format!("{a:?}") != format!("{b:?}") {
+                return Err(PyTypeError::new_err(format!("audit_reach: a search that leaves ratios out has {a:?} and one that does not {b:?}")));
+            }
+        }
         Ok((a, sv.candidates))
     }
 
@@ -1285,6 +1299,15 @@ fn saturation_ratio(phases: &[(String, f64, f64, f64, String)], recovery: f64, c
     crate::py_max(1.0, crate::py_min(1.0 / denom, cap))
 }
 
+/// The arguments `evaluate_combo` prices a candidate with.
+const FIRST: Args = Args { cap: None, depth: 0, damped: 0, relax: None, resize: true, layout: 0, may_finish: true };
+
+// the kinds of rung `sweep` goes on from
+fn unrepaired(k: &Key) -> bool { k.settle_repairs == 0 && k.sizing_damped == 0 }
+/// calc 1.50.0: a rung the last repair rescued is not a centre of theirs
+fn exact(k: &Key) -> bool { k.settle_repairs <= evaluator::EXACT_REPAIRS }
+fn undamped(k: &Key) -> bool { exact(k) && k.sizing_damped == 0 }
+
 /// The search's candidates' own arguments, and their running count.
 struct Solver<'a, 'py> {
     py: Python<'py>,
@@ -1295,13 +1318,30 @@ struct Solver<'a, 'py> {
     /// calc 1.51.0, `evaluate_combo`'s `tried`, `near_r` and `near_key`
     tried: Vec<f64>,
     near: Option<(f64, (f64, f64))>,
+    /// spacemission 0.7.0: what tells a ratio that cannot matter, and the key of the
+    /// mission in hand (`settled`)
+    reach: Option<reach::Reach<'a>>,
+    known: Option<(f64, f64)>,
 }
+
+/// A candidate's answer and its key; None where it was not priced.
+type Rung = Option<(Option<Key>, (f64, f64))>;
 
 impl Solver<'_, '_> {
     /// `priced(r)`: one concentrated candidate and its selection key,
-    /// remembered for `narrow`.
+    /// remembered for `narrow`.  No answer where it cannot beat the best so far:
+    /// `narrow` would not go on from it, and the best of all is no worse.
     fn priced(&mut self, r: f64) -> PyResult<Result<(Option<Key>, (f64, f64)), &'static str>> {
+        if self.beaten(r, true, self.near.map_or(NO_KEY, |n| n.1))? {
+            self.tried.push(r);
+            return Ok(Ok((None, NO_KEY)));
+        }
         let res = match self.solve(r, true)? { Ok(v) => v, Err(why) => return Ok(Err(why)) };
+        self.note(r, res)
+    }
+
+    /// The candidate at `r`, already priced, as `priced` remembers it.
+    fn note(&mut self, r: f64, res: Option<Key>) -> PyResult<Result<(Option<Key>, (f64, f64)), &'static str>> {
         let key = selection_key(&res, self.p.on_profit);
         self.tried.push(r);
         if res.is_some() {
@@ -1313,6 +1353,118 @@ impl Solver<'_, '_> {
         Ok(Ok((res, key)))
     }
 
+    /// True only where the candidate at `r` has no key above `key`.
+    fn beaten(&mut self, r: f64, b: bool, key: (f64, f64)) -> PyResult<bool> {
+        let Some(q) = &mut self.reach else { return Ok(false) };
+        // one already made costs less than the question
+        if key == NO_KEY || (b && self.t.kept.iter().any(|f| r >= f.from && f.args.same(&FIRST))) || q.may_at(r, b, key) {
+            return Ok(false);
+        }
+        if cfg!(feature = "audit_reach") {
+            if let Ok(res) = self.solve(r, b)? {
+                let has = selection_key(&res, self.p.on_profit);
+                if key_gt(has, key) != Some(false) {
+                    return Err(PyTypeError::new_err(format!("audit_reach: ratio {r} ({b}) was out of reach of {key:?} and has {has:?}")));
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// Prices those of `rungs` that say how the search goes on, `None` for the rest.
+    ///
+    /// A rung matters where it is the best concentrated one so far (`near`), and where
+    /// it is the best of one of `kinds`, for the two ratios half a step from it are
+    /// priced next (`h`).  Those two change nothing where they cannot be the best and
+    /// are not next to it (`idle`).  So what is priced is every rung that may be the
+    /// best, every one whose two are not idle, and, where the best of a kind has two
+    /// that are not, every one that may be better of its kind.
+    ///
+    /// The ones that may beat the mission in hand go first, being the best there are:
+    /// the better those, the fewer the rest.
+    fn settled(&mut self, rungs: &[(f64, bool)], h: f64, kinds: &[fn(&Key) -> bool]) -> PyResult<Result<Vec<Rung>, &'static str>> {
+        let mut got: Vec<Rung> = vec![None; rungs.len()];
+        macro_rules! price {
+            ($i:expr) => {{
+                let (r, b) = rungs[$i];
+                let res = match self.solve(r, b)? { Ok(v) => v, Err(why) => return Ok(Err(why)) };
+                got[$i] = Some((res, selection_key(&res, self.p.on_profit)));
+            }};
+        }
+        if self.reach.is_none() {
+            for i in 0..rungs.len() {
+                price!(i);
+            }
+            return Ok(Ok(got));
+        }
+        let before = self.near.unwrap_or((f64::NAN, NO_KEY));
+        let near = |got: &[Rung]| {
+            let mut near = before;
+            for (rung, &(r, b)) in got.iter().zip(rungs) {
+                if let (Some((Some(_), key)), true) = (rung, b) {
+                    if key_gt(*key, near.1) == Some(true) {
+                        near = (r, *key);
+                    }
+                }
+            }
+            near
+        };
+        for ahead in [self.known, None] {
+            for (i, &(r, b)) in rungs.iter().enumerate() {
+                if got[i].is_none() {
+                    let best = near(&got).1;
+                    let ahead = ahead.filter(|k| key_gt(*k, best) == Some(true));
+                    if !self.beaten(r, b, ahead.unwrap_or(best))? {
+                        price!(i);
+                    }
+                }
+            }
+        }
+        let (at, best) = near(&got);
+        // a hundredth under the best, so that of two ratios as good as one neither is
+        let under = (best.0, best.1 - 0.01 * best.1.abs());
+        let mut idle = vec![false; rungs.len()];
+        for (i, &(r, _)) in rungs.iter().enumerate() {
+            let mut still = true;
+            for q in [r / h, r * h] {
+                let (mut below, mut above) = (f64::NEG_INFINITY, f64::INFINITY);
+                for t in self.tried.iter().copied().chain(rungs.iter().map(|x| x.0)) {
+                    if t < q { below = below.max(t) } else { above = above.min(t) }
+                }
+                still = still && !(below <= at && at <= above) && self.beaten(q, true, under)?;
+            }
+            idle[i] = still;
+            if !still && got[i].is_none() {
+                price!(i);
+            }
+        }
+        for kind in kinds {
+            loop {
+                let mut top: Option<(usize, (f64, f64))> = None;
+                for (i, rung) in got.iter().enumerate() {
+                    if let Some((Some(k), key)) = rung {
+                        if kind(k) && key_gt(*key, top.map_or(NO_KEY, |t| t.1)) == Some(true) {
+                            top = Some((i, *key));
+                        }
+                    }
+                }
+                let Some((_, key)) = top.filter(|t| !idle[t.0]) else { break };
+                let mut more = false;
+                for (i, &(r, b)) in rungs.iter().enumerate() {
+                    if got[i].is_none() && !self.beaten(r, b, key)? {
+                        price!(i);
+                        more = true;
+                        break;
+                    }
+                }
+                if !more {
+                    break;
+                }
+            }
+        }
+        Ok(Ok(got))
+    }
+
     /// `solve(r, b)`: one candidate, as `evaluate_combo`'s lambda calls it.
     fn solve(&mut self, r: f64, b: bool) -> PyResult<Ans> {
         self.candidates += 1;
@@ -1320,7 +1472,7 @@ impl Solver<'_, '_> {
         x.target_ratio = r;
         x.beneficiate = Some(b);
         self.t.frames = 0;
-        eval_frame(self.py, self.p, &x, Args { cap: None, depth: 0, damped: 0, relax: None, resize: true, layout: 0, may_finish: true }, &mut self.t)
+        eval_frame(self.py, self.p, &x, FIRST, &mut self.t)
     }
 }
 
@@ -1378,33 +1530,37 @@ fn narrow(s: &mut Solver<'_, '_>, sp: &Search, mut best: Option<Key>) -> PyResul
 fn sweep(s: &mut Solver<'_, '_>, sp: &Search) -> PyResult<Ans> {
     let on_profit = s.p.on_profit;
     let sk = |k: &Option<Key>| selection_key(k, on_profit);
-    let mut best = ask!(s.solve(1.0, false));
+    let r_max = saturation_ratio(&s.p.phases5, sp.recovery, sp.max_ratio);
+    if r_max.is_nan() {
+        return Ok(Err("nan"));
+    }
+    let n = sp.steps.max(2);
+    let nm1 = (n - 1) as f64;
+    let mut rungs = Vec::with_capacity(n as usize + 1);
+    rungs.push((1.0, false));
+    if r_max > 1.0 {
+        for i in 0..n {
+            rungs.push((pw!(cost::py_pow(r_max, i as f64 / nm1)), true));
+        }
+    }
+    let h = pw!(half_power(pw!(cost::py_pow(r_max, 1.0 / nm1))));
+    let got = ask!(s.settled(&rungs, h, &[unrepaired, undamped, exact]));
+    let mut best = got[0].and_then(|g| g.0);
     let mut best_key = sk(&best);
     let mut best_r = 1.0f64;
     let mut old_found = matches!(best, Some(k) if k.settle_repairs == 0 && k.sizing_damped == 0);
     let mut old_key = if old_found { best_key } else { NO_KEY };
     let mut old_r = 1.0f64;
-    // calc 1.50.0: a rung the last repair rescued is not a centre of theirs
-    let exact = |k: &Key| k.settle_repairs <= evaluator::EXACT_REPAIRS;
     let mut ex_found = matches!(&best, Some(k) if exact(k));
     let mut ex_key = if ex_found { best_key } else { NO_KEY };
     let mut ex_r = 1.0f64;
     let mut und_found = matches!(&best, Some(k) if exact(k) && k.sizing_damped == 0);
     let mut und_key = if und_found { best_key } else { NO_KEY };
     let mut und_r = 1.0f64;
-    let r_max = saturation_ratio(&s.p.phases5, sp.recovery, sp.max_ratio);
-    if r_max.is_nan() {
-        return Ok(Err("nan"));
-    }
     if r_max > 1.0 {
-        let n = sp.steps.max(2);
-        let nm1 = (n - 1) as f64;
-        let mut candidates = Vec::with_capacity(n as usize);
-        for i in 0..n {
-            candidates.push(pw!(cost::py_pow(r_max, i as f64 / nm1)));
-        }
-        for r in candidates {
-            let (res, key) = ask!(s.priced(r));
+        for (&(r, _), rung) in rungs[1..].iter().zip(&got[1..]) {
+            let Some((res, _)) = *rung else { s.tried.push(r); continue };
+            let (res, key) = ask!(s.note(r, res));
             if let Some(k) = res {
                 if gt!(key, best_key) {
                     best_key = key;
@@ -1464,18 +1620,19 @@ fn sweep(s: &mut Solver<'_, '_>, sp: &Search) -> PyResult<Ans> {
         return Ok(Ok(best));
     }
     let lo = crate::py_max(1.0, r_max);
-    let n = sp.steps.max(2);
     let step = pw!(cost::py_pow(top / lo, 1.0 / (n - 1) as f64));
     let mut rs = Vec::with_capacity(n as usize);
     for i in 1..n {
-        rs.push(lo * pw!(cost::py_pow(step, i as f64)));
+        rs.push((lo * pw!(cost::py_pow(step, i as f64)), true));
     }
+    let got = ask!(s.settled(&rs, pw!(half_power(step)), &[|_| true, exact]));
     let mut best_past: Option<f64> = None;
     let mut past_key = NO_KEY;
     let mut ex_past: Option<f64> = None;
     let mut ex_past_key = NO_KEY;
-    for r in rs {
-        let (res, key) = ask!(s.priced(r));
+    for (&(r, _), rung) in rs.iter().zip(&got) {
+        let Some((res, _)) = *rung else { s.tried.push(r); continue };
+        let (res, key) = ask!(s.note(r, res));
         if res.is_some() && gt!(key, past_key) {
             best_past = Some(r);
             past_key = key;

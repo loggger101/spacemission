@@ -141,7 +141,7 @@ struct Line {
     dear: f64,
 }
 
-struct Reach<'a> {
+pub(crate) struct Reach<'a> {
     p: &'a Parsed,
     cin: &'a cost::In,
     /// a mission wins where `cost < x.0 * sale + x.1`; None asks only whether one flies
@@ -183,23 +183,28 @@ impl Parsed {
     }
 }
 
+/// `Reach::x` of a key; None where it is no question for a `Reach`.
+fn asks(on_profit: bool, key: (f64, f64)) -> Option<(f64, f64)> {
+    let x = match key {
+        (_, g) if on_profit && g.is_finite() => (1.0, -g),
+        (1.0, g) if g.is_finite() => (1.0, -g),
+        (0.0, k) if k <= -1.0 && k.is_finite() => (-k, 0.0),
+        _ => return None,
+    };
+    // a mission of nothing sells for enough where a loss will do
+    if x.1 > 0.0 { None } else { Some(x) }
+}
+
 impl<'a> Reach<'a> {
     /// None where the model is set to something not priced here.
-    fn new(p: &'a Parsed, x: &evaluator::Cand, fl: &Flight, key: Option<(f64, f64)>) -> Option<Reach<'a>> {
+    pub(crate) fn new(p: &'a Parsed, x: &evaluator::Cand, fl: &Flight, key: Option<(f64, f64)>) -> Option<Reach<'a>> {
         let cin = p.cin.as_ref()?;
         let o = &cin.ops;
         let (c, bd, r) = (&p.c, &p.bd, &p.r);
         let x_ = match key {
             None => None,
-            Some((_, g)) if p.on_profit && g.is_finite() => Some((1.0, -g)),
-            Some((1.0, g)) if g.is_finite() => Some((1.0, -g)),
-            Some((0.0, k)) if k <= -1.0 && k.is_finite() => Some((-k, 0.0)),
-            _ => return None,
+            Some(key) => Some(asks(p.on_profit, key)?),
         };
-        // a mission of nothing sells for enough where a loss will do
-        if x_.map_or(false, |(_, spare)| spare > 0.0) {
-            return None;
-        }
         let d = &p.dials;
         let electric = r.model_low_thrust_time && c.dv_penalty > 1.0;
         let rate = p.mine_rate * 365.25;
@@ -618,15 +623,10 @@ impl<'a> Reach<'a> {
     fn stretch(&self, lo: f64, hi: f64) -> Seen {
         let (won, m3) = (std::cell::Cell::new(None), std::cell::Cell::new(0.0f64));
         let seen = || Seen { wins: won.get(), m3: m3.get() };
-        let stay = |dug: f64| self.stay_least + py_max(0.0, dug - self.feed_floor) / self.rate;
-        if self.fl.duration_floor + stay(lo) - self.stay_least > self.p.max_dur * UP {
-            return seen();
-        }
-        let longest = py_max(hi, self.feed_floor) / self.rate * UP;
-        let work = Work { dug: lo, per_wh: 1.0 / (longest * 365.25 * 24.0), per_yr: 1.0 / longest };
+        let Some(work) = self.work(lo, hi) else { return seen() };
         let mut room = [Line::default(); LINES];
         let n = if self.x.is_none() { 0 } else {
-            match self.lines(stay(lo), stay(hi), &mut room) {
+            match self.lines(self.stay(lo), self.stay(hi), &mut room) {
                 Some(n) => n,
                 None => return Seen { wins: Some(hi), m3: f64::INFINITY },
             }
@@ -739,6 +739,131 @@ impl<'a> Reach<'a> {
             (share, all) = (f.share, f.all.m3);
         }
         most * UP
+    }
+
+    /// False only where no mission has a key above `key` that asks for `r` kg of feed
+    /// a kilogram of load (`conc`), or that loads the rock as it is dug.
+    ///
+    /// Its feed is `r` times the load, or the most that is dug where that is less, and
+    /// never less than the load (`settle1`).  So what is dug for a load lies on one of
+    /// three lines, and each is asked about as `any` asks.
+    pub(crate) fn may_at(&mut self, r: f64, conc: bool, key: (f64, f64)) -> bool {
+        self.x = asks(self.p.on_profit, key);
+        if self.isru || self.x.is_none() || (conc && self.fill.is_empty()) {
+            return true;
+        }
+        let most = py_min(self.p.bd.throughput_cap_kg, self.p.bd.mineable_kg);
+        if !conc {
+            return self.may_along(self.raw, 1.0, false, 0.0, most);
+        }
+        let Some((each, by)) = self.mixed(r) else { return true };
+        if self.may_along(each, by, true, 0.0, most) || self.may_full(most, r) {
+            return true;
+        }
+        if !(self.feed_ub > most) {
+            return false;
+        }
+        let Some((each, by)) = self.mixed(1.0) else { return true };
+        self.may_along(each, by, true, most, self.feed_ub)
+    }
+
+    /// A kilogram of the best mix `r` kg of feed gives for each kilogram asked for, and
+    /// the feed it takes: more than `r` where there is not a kilogram in that.
+    fn mixed(&self, r: f64) -> Option<(Load, f64)> {
+        let (mut left, mut had, mut load) = (1.0f64, 0.0f64, Load::default());
+        for p in self.fill.iter() {
+            let take = py_min(left, (p.share - had) * r);
+            load = load.mix(1.0, &p.each, take);
+            left -= take;
+            had = p.share;
+            if !(left > 0.0) {
+                break;
+            }
+        }
+        let loaded = if left > 0.0 { 1.0 - left } else { 1.0 };
+        if !(loaded > 0.0) {
+            return None;
+        }
+        Some((load.mix(1.0 / loaded, &load, 0.0), r / loaded))
+    }
+
+    /// Whether a load of `each`, `r` kg dug for a kilogram of it, may win where from
+    /// `from` to `end` is dug.
+    fn may_along(&self, each: Load, r: f64, conc: bool, from: f64, end: f64) -> bool {
+        let mut todo = [(0.0f64, 0.0f64); STRETCHES];
+        let mut left = 1;
+        todo[0] = (from, end);
+        if from < self.feed_floor && self.feed_floor < end {
+            (todo[0], todo[1]) = ((self.feed_floor, end), (from, self.feed_floor));
+            left = 2;
+        }
+        let mut looked = 0;
+        let mut room = [Line::default(); LINES];
+        while left > 0 {
+            left -= 1;
+            looked += 1;
+            let (lo, hi) = todo[left];
+            let Some(work) = self.work(lo, hi) else { continue };
+            let Some(most) = self.largest(&work, conc) else { continue };
+            let (least, most) = (lo / r, py_min(py_min(most, hi / r), self.room_m3 / each.m3));
+            if !(least <= most && each.m3 * most > self.over_m3) {
+                continue;
+            }
+            let Some(n) = self.lines(self.stay(lo), self.stay(hi), &mut room) else { return true };
+            let at = |m: f64| self.wins(m, py_max(lo, py_min(m * r, hi)), conc, &each.mix(m, &each, 0.0), &work, &room[..n]);
+            let dug = if at(most) { most * r } else if at(least) { lo } else { continue };
+            if !(lo > 0.0) || hi <= lo * NARROW || looked >= STRETCHES || left + 2 > STRETCHES {
+                return true;
+            }
+            let mid = (lo * hi).sqrt();
+            let (first, then) = if dug < mid { ((lo, mid), (mid, hi)) } else { ((mid, hi), (lo, mid)) };
+            todo[left] = then;
+            todo[left + 1] = first;
+            left += 2;
+        }
+        false
+    }
+
+    /// Whether a load may win that all of `end` is dug for, and is more than `r` asks.
+    fn may_full(&self, end: f64, r: f64) -> bool {
+        let Some(work) = self.work(end, end) else { return false };
+        let Some(most) = self.largest(&work, true) else { return false };
+        if !(end / r < most * UP) {
+            return false;
+        }
+        let mut room = [Line::default(); LINES];
+        let Some(n) = self.lines(self.stay(end), self.stay(end), &mut room) else { return true };
+        let (mut below, mut had) = (0.0f64, Load::default());
+        for p in self.fill.iter() {
+            let (m, load) = (p.share * end, p.all.mix(end, &p.each, 0.0));
+            // a phase that runs out under the ratio asked is on the line of that
+            if m * UP > end / r && m > below {
+                let part = py_min(1.0, py_min((most - below) / (m - below), (self.room_m3 - had.m3) / (load.m3 - had.m3)));
+                let part = if part > 0.0 { part } else { 0.0 };
+                let load = had.mix(1.0 - part, &load, part);
+                if load.m3 > self.over_m3 && self.wins(below + part * (m - below), end, true, &load, &work, &room[..n]) {
+                    return true;
+                }
+                if part < 1.0 {
+                    break;
+                }
+            }
+            (below, had) = (m, load);
+        }
+        false
+    }
+
+    fn stay(&self, dug: f64) -> f64 {
+        self.stay_least + py_max(0.0, dug - self.feed_floor) / self.rate
+    }
+
+    /// The work of digging between `lo` and `hi`; None where even `lo` takes too long.
+    fn work(&self, lo: f64, hi: f64) -> Option<Work> {
+        if self.fl.duration_floor + self.stay(lo) - self.stay_least > self.p.max_dur * UP {
+            return None;
+        }
+        let longest = py_max(hi, self.feed_floor) / self.rate * UP;
+        Some(Work { dug: lo, per_wh: 1.0 / (longest * 365.25 * 24.0), per_yr: 1.0 / longest })
     }
 
     /// Whether any mission may win.

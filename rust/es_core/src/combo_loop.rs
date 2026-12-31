@@ -498,8 +498,9 @@ impl LoopGrid {
         }
         // one slot's search: the native search where it answers, else Python's
         macro_rules! search_slot {
-            ($s:expr) => {{
+            ($s:expr, $known:expr) => {{
                 let s = $s;
+                let known: (f64, f64) = $known;
                 let h = hold!(s.ci, s.isru);
                 let mut answered: Option<(Option<Bound<'py, PyAny>>, (f64, f64))> = None;
                 if let (Some(hh), Some(d), Some(on_profit)) = (h, dv[s.di], h.and_then(|x| x.on_profit())) {
@@ -507,7 +508,7 @@ impl LoopGrid {
                         dv_out_m_s: d.0, dv_ret_m_s: d.1, aero: Some(d.3), tps_frac: Some(d.2),
                         isru: s.isru, power_rtg: s.rtg, target_ratio: 1.0, beneficiate: None,
                         dv_capture_m_s: d.4, relax: false, layout: 0,
-                    })?;
+                    }, &s.fl, if known.0 == f64::NEG_INFINITY { None } else { Some(known) })?;
                     if let Ok(k) = ans {
                         counts[2] += n;
                         counts[3] += 1;
@@ -597,13 +598,14 @@ impl LoopGrid {
             ranked.push(Ranked(slots[k].b.unwrap(), k));
         }
         let seeded = match seed {
-            Some(k) => Some((k, search_slot!(&slots[k]))),
+            Some(k) => Some((k, search_slot!(&slots[k], start))),
             None => None,
         };
         let seed_key = seeded.as_ref().map(|(_, (_, key))| *key);
         let mut seeded = seeded;
         for k in 0..slots.len() {
             let mut beaten = None;
+            let mut rival = best_key;
             if slots[k].out {
                 continue;
             }
@@ -621,6 +623,7 @@ impl LoopGrid {
                     (Some((q, _)), Some(sk)) if k < *q && tup_gt(sk, best_key) => Some(sk),
                     _ => Some(best_key),
                 };
+                rival = known.unwrap_or(best_key);
                 if let Some(known) = known {
                     let s = &slots[k];
                     if !reaches(s, hold!(s.ci, s.isru), known) {
@@ -640,7 +643,7 @@ impl LoopGrid {
             let s = &slots[k];
             let (result, key) = match &mut seeded {
                 Some((q, a)) if *q == k => (a.0.take(), a.1),
-                _ => search_slot!(s),
+                _ => search_slot!(s, rival),
             };
             let Some(result) = result else { continue };
             if let Some(known) = beaten {
