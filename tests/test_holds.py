@@ -66,7 +66,37 @@ def test_the_engine_is_told_the_same():
     assert told == dict(hold_piece_m3=100.0, hold_most=4, hold_over=2)
 
 
-def test_a_winner_is_free_of_its_pieces_and_one_priced_in_full_has_none():
+def test_a_winner_is_freed_of_its_pieces():
     assert calc._any_pieces(({"hold_over": 2, "launches": 4}, "fuel", 3)) == (
         {"hold_over": 0, "launches": 4}, "fuel", 3)
-    assert calc._any_pieces(None) is None
+    whole = ({"launches": 4}, "fuel", 3)
+    assert calc._any_pieces(whole) is whole
+
+
+@pytest.mark.parametrize("lighter_wins", [True, False])
+def test_only_a_load_found_afterwards_may_use_fewer_pieces(lighter_wins):
+    """A mission is written as the search flew it.
+
+    Asteroid 170967 with the burn time fixed (2026-12-31): one repair of the ship with
+    two pieces of hold fits in one, which the search refuses it, and it went on to
+    another mission.  Flown again free of that, the repair was taken and the row was not
+    the mission the search chose, which stops the run.
+    """
+    row = {"hold_over": 1, "launches": 4}
+    mission = dict(profit_usd=-3.0, gross_value_usd=1.0, total_cost_usd=4.0,
+                   max_payload_kg=100.0, _target_ratio=1.0, _beneficiate=False)
+    f = calc._Flown(calc.selection_key(mission, at("leo")), mission, (row, "fuel"),
+                    at("leo"), None)
+    asked = []
+
+    def solver(f):
+        """Every smaller load is a better mission, or none is."""
+        asked.append(calc._hold_over(f.won[0]))
+        return lambda ratio, conc, kg: dict(mission, max_payload_kg=kg, total_cost_usd=(
+            2.0 + kg / 100.0 if lighter_wins else 5.0))
+
+    out = calc._load_searched(f, None, solver)
+    assert asked == [0]
+    assert (out.best["max_payload_kg"] < 100.0) == lighter_wins
+    assert calc._hold_over(out.won[0]) == (0 if lighter_wins else 1)
+    assert row["hold_over"] == 1

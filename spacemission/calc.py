@@ -10204,8 +10204,11 @@ _NATIVE_LOADS = True
 def _load_searched(f: _Flown, beat, solve) -> Optional[_Flown]:
     """One mission kept, with its load searched (`_search_load`), from Rust where it answers.
 
-    None where it cannot get above `beat`, the key of another, whatever it loads.
+    None where it cannot get above `beat`, the key of another, whatever it loads.  A load
+    found here may use as few pieces of hold as it likes; the mission as it was keeps the
+    row that priced it, or the last look at it would fly another.
     """
+    free = _any_pieces(f.won)
     combo = f.best.get("_combo") if _NATIVE_LOADS else None
     if combo is not None:
         octaves = [2.0 ** -(3 + i) for i in range(max(0, int(f.config.load_search_rounds)))]
@@ -10218,9 +10221,10 @@ def _load_searched(f: _Flown, beat, solve) -> Optional[_Flown]:
         if got is not None:
             priced, key, better = got
             _FRAME_COUNTS[0] += priced
-            return f if better is None else f._replace(key=key, best=_at_load(*better))
-    key, best = _search_load(solve(f), f.best, f.config)
-    return f._replace(key=key, best=best)
+            return f if better is None else f._replace(
+                key=key, won=free, best=_at_load(*better))
+    key, best = _search_load(solve(f._replace(won=free)), f.best, f.config)
+    return f if best is f.best else f._replace(key=key, won=free, best=best)
 
 
 def _candidate_solver(asteroid_row, won, config, ctx, bulk_value, ops_df,
@@ -10257,10 +10261,8 @@ def _candidate_solver(asteroid_row, won, config, ctx, bulk_value, ops_df,
 
 
 def _any_pieces(won):
-    """A winner's vehicle, free to use as few pieces of hold as it likes from here on.
-
-    None where the search priced every candidate in full: nothing is left to fly again."""
-    return won and (dict(won[0], hold_over=0), *won[1:])
+    """A winner's combo, free to use as few pieces of hold as it likes."""
+    return (dict(won[0], hold_over=0), *won[1:]) if _hold_over(won[0]) else won
 
 
 def evaluate_asteroid(
@@ -10428,12 +10430,11 @@ def evaluate_asteroid(
     # search below finds, and that one may use as few pieces as it likes.
     body = found[0].body
     for i, joined in enumerate(getattr(combos, "joined", ()), 1):
-        more = [f._replace(body=body, won=_any_pieces(f.won))
-                  for f in _search_settings(
-                      functools.partial(search, body=body), config,
-                      [s._replace(combos=joined if s.name == "solar" else joined.on_reactor)
-                       for s in supplies], joined=i,
-                      near=max(found, key=lambda f: f.key))]
+        more = [f._replace(body=body) for f in _search_settings(
+                    functools.partial(search, body=body), config,
+                    [s._replace(combos=joined if s.name == "solar" else joined.on_reactor)
+                     for s in supplies], joined=i,
+                    near=max(found, key=lambda f: f.key))]
         if not more:
             break                       # nor does a hold in more pieces come near
         found += more

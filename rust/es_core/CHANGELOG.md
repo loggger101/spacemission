@@ -49,13 +49,22 @@ For spacemission 0.7.0.
     changed, the engines' layout or the ratio asked for.
   - `reach.rs`: once a mission is in hand, each combo the bound leaves open is asked again
     whether any mission it can fly is better, one stretch of digging at a time. A no is
-    never searched.
+    never searched. Inside a search each ratio is asked the same, and one that can neither
+    be the best nor say where to look next is not priced (`frame::Solver::settled`).
   - Only the cheap half of a combo's bound is worked out for every combo, and the rest
     where the closer test says yes. The bound itself is what it was, and calc's Python
     twin of it is held to the same bits.
+  - The combos wait in a heap and not in a sorted list, since few are ever reached.
+  - A candidate's steps hand on structs of numbers (`numbers!`) and not lists of names and
+    values, and names are borrowed. `every_input_is_filled_once` holds the structs to the
+    loop's inputs.
+  - A repair that no ratio changes is worked out once a search, and `M3fHandle.on_rig` gives
+    a body's handle for another rig without reading the body again.
+- `Won.loads`, calc's search over the load a mission carries, in one call.
 - `audit_reach`, a build that searches what `reach.rs` rules out as well and stops the run
   if any of it wins, and `planted_reach_defect`, the gate's fault in it. `reach.rs` has no
-  twin in Python: this is what holds it.
+  twin in Python: this is what holds it, flown by `checks/reach_destinations.py`, which asks
+  `es_core.AUDIT_REACH` whether it was built so.
 
 ## 1.0.0 - 2026-12-26
 
