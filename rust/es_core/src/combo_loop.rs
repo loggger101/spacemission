@@ -77,6 +77,27 @@ fn tup_le(a: (f64, f64), b: (f64, f64)) -> bool {
     true
 }
 
+/// A slot by its bound, the first of equals the greatest.
+#[derive(PartialEq)]
+struct Ranked((f64, f64), usize);
+
+impl Eq for Ranked {}
+
+impl Ord for Ranked {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        // + 0.0: no key is told from another by the sign of a zero
+        let by = |k: (f64, f64)| (k.0 + 0.0, k.1 + 0.0);
+        let (a, b) = (by(self.0), by(other.0));
+        a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)).then(other.1.cmp(&self.1))
+    }
+}
+
+impl PartialOrd for Ranked {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 /// `a > b` for the same keys.
 fn tup_gt(a: (f64, f64), b: (f64, f64)) -> bool {
     if a.0 != b.0 {
@@ -441,22 +462,23 @@ impl LoopGrid {
                             continue;
                         }
                     }
+                    // the first half of the bound reads no power source: one for them all
+                    let mut fl = None;
+                    let mut native = None;
+                    if let (true, Some(d)) = (bound_on, dv[di]) {
+                        native = hold!(ci, isru).and_then(|hh| hh.bound_native(&Cand {
+                            dv_out_m_s: d.0, dv_ret_m_s: d.1, aero: Some(d.3), tps_frac: Some(d.2),
+                            isru, power_rtg: false, target_ratio: 1.0, beneficiate: None,
+                            dv_capture_m_s: d.4, relax: false, layout: 0,
+                        }, &mut fl));
+                        if native.is_none() {
+                            fl = None;
+                        }
+                    }
                     for (pm, &rtg) in power_rtg.iter().enumerate() {
                         // calc 1.49.14: the bound is each power source's own
                         let mut bkey: Option<(f64, f64)> = None;
-                        let mut fl = None;
                         if bound_on {
-                            let native = match (hold!(ci, isru), dv[di]) {
-                                (Some(hh), Some(d)) => hh.bound_native(&Cand {
-                                    dv_out_m_s: d.0, dv_ret_m_s: d.1, aero: Some(d.3), tps_frac: Some(d.2),
-                                    isru, power_rtg: rtg, target_ratio: 1.0, beneficiate: None,
-                                    dv_capture_m_s: d.4, relax: false, layout: 0,
-                                }, &mut fl),
-                                _ => None,
-                            };
-                            if native.is_none() {
-                                fl = None;
-                            }
                             bkey = Some(match native {
                                 Some(k) => {
                                     counts[1] += 1;
@@ -464,6 +486,10 @@ impl LoopGrid {
                                 }
                                 None => bound.call1((ci, di, isru, pm))?.extract::<(f64, f64)>()?,
                             });
+                            // no better than the key in hand: passed over below in any case
+                            if start_key.is_some() && tup_le(bkey.unwrap(), start) {
+                                continue;
+                            }
                         }
                         slots.push(Slot { ci, di, isru, pm, rtg, b: bkey, fine: fl.is_none(), fl, near: false, out: false });
                     }
@@ -546,18 +572,11 @@ impl LoopGrid {
         // slots BEFORE its place (calc's `evaluate_asteroid` says why the winner
         // cannot move)
         let mut seed: Option<usize> = None;
-        while bound_on {
-            let mut top: Option<usize> = None;
-            for (k, s) in slots.iter().enumerate() {
-                if let (Some(b), false) = (s.b, s.out) {
-                    if top.map_or(true, |q| tup_gt(b, slots[q].b.unwrap())) {
-                        top = Some(k);
-                    }
-                }
-            }
-            let Some(k) = top else { break };
+        let mut ranked: std::collections::BinaryHeap<Ranked> =
+            slots.iter().enumerate().filter_map(|(k, s)| s.b.map(|b| Ranked(b, k))).collect();
+        while let Some(Ranked(b, k)) = ranked.pop() {
             // no bound beats the key in hand: every slot is passed over below
-            if start_key.is_some() && tup_le(slots[k].b.unwrap(), start) {
+            if start_key.is_some() && tup_le(b, start) {
                 break;
             }
             if slots[k].fine && slots[k].near {
@@ -575,6 +594,7 @@ impl LoopGrid {
             if !slots[k].fine {
                 refine!(k);
             }
+            ranked.push(Ranked(slots[k].b.unwrap(), k));
         }
         let seeded = match seed {
             Some(k) => Some((k, search_slot!(&slots[k]))),

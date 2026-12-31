@@ -1649,6 +1649,27 @@ impl Ran {
 /// load (zero value, no mix, no dominant phase); `None` hands back (the
 /// Python raises, or a NaN in the answer).
 #[allow(clippy::type_complexity)]
+/// `full_mix`'s value alone; None where it has to say more, or nothing.
+pub(crate) fn mix_value(native: &Native, p: f64, f: f64) -> Option<f64> {
+    if cfg!(feature = "planted_knapsack_defect") || !(p > 0.0 && p.is_finite()) {
+        return None;
+    }
+    let (mut left, mut total) = (p, 0.0f64);
+    for &i in &native.order {
+        if left <= 0.0 {
+            break;
+        }
+        let (_, frac, price) = &native.phases[i];
+        let take = crate::py_min(f * frac * native.recovery, left);
+        if take <= 0.0 {
+            continue;
+        }
+        total += take * price;
+        left -= take;
+    }
+    if p - left > 0.0 && total.is_finite() { Some(total) } else { None }
+}
+
 pub(crate) fn full_mix(native: &Native, p: f64, f: f64) -> Option<Option<(f64, f64, Vec<(String, f64)>, String, f64)>> {
     let nv = NativeView::new(native);
     match cargo::optimal_payload_mix::<cargo::CapsVec>(p, f, &nv.ordered, native.recovery, None, None, 0.0) {

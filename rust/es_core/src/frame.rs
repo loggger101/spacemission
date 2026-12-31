@@ -211,6 +211,8 @@ pub(crate) struct Parsed {
     phases2: std::sync::Arc<Vec<(String, f64)>>,
     /// `phases5` by price as `reach` reads it, built once a body
     fill: std::sync::Arc<std::sync::OnceLock<Option<Vec<reach::Fill>>>>,
+    /// what a kilogram of the body sells for at the most, unsorted (`bound_on_the_way`)
+    rough: std::sync::Arc<std::sync::OnceLock<(bool, f64)>>,
     relt: (f64, f64, f64, f64, f64),
     // M3e: the prologue's fixed keywords, parsed; the dials
     cin: Option<cost::In>,
@@ -317,6 +319,7 @@ impl Parsed {
             phases5: std::sync::Arc::new(g1("phases")?.extract()?),
             phases2: Default::default(),
             fill: Default::default(),
+            rough: Default::default(),
             relt: g1("reliability")?.extract()?,
             cin: crate::cost_in(&h.s2)?,
             on_profit: nx!(bx(&g2("on_profit")?)),
@@ -1090,6 +1093,7 @@ impl M3fHandle {
         p.phases2 = std::sync::Arc::new(p5.iter().map(|(n, _f, pr, _m, _k)| (n.clone(), *pr)).collect());
         p.phases5 = std::sync::Arc::new(p5);
         p.fill = Default::default();
+        p.rough = Default::default();
         Ok(Some(p))
     }
 
@@ -1641,19 +1645,20 @@ impl Parsed {
             }
         }
         let payload_ub = crate::py_min(crate::py_min(casc_payload, bd.mineable_kg), piece_m3 * hold_most as f64 * 1000.0 * density);
-        let bulk = p.bulk_value;
-        let prices: Vec<f64> = p.phases5.iter().map(|ph| ph.2).collect();
-        let mut gross_ub;
-        if bulk < 0.0 || !prices.iter().all(|&pr| pr >= 0.0) {
-            // `max([0.0, bulk] + [p for p in prices if p == p])`
-            let mut m = 0.0f64;
-            for v in std::iter::once(bulk).chain(prices.iter().copied().filter(|v| !v.is_nan())) {
-                if v > m {
-                    m = v;
+        // the body's own: (whether every price is one, the most a kilogram sells for unsorted)
+        let &(priced, per_kg) = p.rough.get_or_init(|| {
+            let bulk = p.bulk_value;
+            let prices: Vec<f64> = p.phases5.iter().map(|ph| ph.2).collect();
+            if bulk < 0.0 || !prices.iter().all(|&pr| pr >= 0.0) {
+                // `max([0.0, bulk] + [p for p in prices if p == p])`
+                let mut m = 0.0f64;
+                for v in std::iter::once(bulk).chain(prices.iter().copied().filter(|v| !v.is_nan())) {
+                    if v > m {
+                        m = v;
+                    }
                 }
+                return (false, m);
             }
-            gross_ub = payload_ub * m;
-        } else {
             let mut per_kg = bulk;
             let fracs: Vec<f64> = p.phases5.iter().map(|ph| ph.1).collect();
             let frac_sum = evaluator::py_sum(&fracs);
@@ -1661,10 +1666,17 @@ impl Parsed {
                 let fp: Vec<f64> = p.phases5.iter().map(|ph| ph.1 * ph.2).collect();
                 per_kg = crate::py_max(per_kg, evaluator::py_sum(&fp) / frac_sum);
             }
-            gross_ub = payload_ub * per_kg;
+            (true, per_kg)
+        });
+        let mut gross_ub = payload_ub * per_kg;
+        if priced {
             if r.use_beneficiation && !p.phases5.is_empty() && payload_ub > 0.0 {
                 let feed_ub = crate::py_max(payload_ub, crate::py_min(bd.throughput_cap_kg, bd.mineable_kg));
-                let (value, ..) = sizing::full_mix(p.native.as_deref()?, payload_ub, feed_ub)??;
+                let native = p.native.as_deref()?;
+                let value = match sizing::mix_value(native, payload_ub, feed_ub) {
+                    Some(v) => v,
+                    None => sizing::full_mix(native, payload_ub, feed_ub)??.0,
+                };
                 gross_ub = crate::py_max(gross_ub, value);
             }
         }
