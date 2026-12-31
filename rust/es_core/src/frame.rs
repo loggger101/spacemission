@@ -647,7 +647,7 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
     };
     let (dv_out2, is_el) = (li.dv_out_m_s, li.is_electric);
     let mut x4 = evaluator::Shape {
-        m_payload, feed_kg, beneficiate, has_phases: p.has_phases, mix,
+        m_payload, beneficiate, has_phases: p.has_phases, mix,
         bulk_value_per_kg: p.bulk_value, bulk_density_kg_per_l: done.bulk_density_kg_per_L,
         usable_return_m3: done.usable_return_m3, return_volume_m3: done.return_volume_m3,
         model_cargo_volume: p.cargo_vol, phase_density: &p.dens5,

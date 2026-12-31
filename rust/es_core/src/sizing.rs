@@ -418,6 +418,7 @@ macro_rules! fills {
                 $(x.b[const { crate::sizing::place(&crate::sizing::B_NAMES, stringify!($b)) }] = self.$b;)*
             }
             /// how many slots it fills
+            #[cfg(test)]
             pub(crate) const SLOTS: (usize, usize) = ([$(stringify!($f)),*].len(), [$(stringify!($b)),*].len());
         }
     };

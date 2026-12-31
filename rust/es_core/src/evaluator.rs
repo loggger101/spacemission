@@ -131,6 +131,7 @@ macro_rules! numbers {
         #[allow(non_snake_case)]
         pub struct $name { $(pub $f: f64,)* $(pub $b: bool,)* }
         impl $name {
+            #[allow(dead_code)]
             pub fn f(&self) -> Vec<(&'static str, f64)> { vec![$((stringify!($f), self.$f)),*] }
             #[allow(dead_code)]
             pub fn b(&self) -> Vec<(&'static str, bool)> { vec![$((stringify!($b), self.$b)),*] }
@@ -921,7 +922,6 @@ pub(crate) fn py_int(x: f64) -> Option<i64> {
 
 pub struct Shape<'a> {
     pub m_payload: f64,
-    pub feed_kg: f64,
     pub beneficiate: bool,
     pub has_phases: bool,
     /// the knapsack's answer when beneficiating with phases (`Some(None)`: the empty load)

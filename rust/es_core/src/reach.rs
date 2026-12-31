@@ -828,6 +828,9 @@ impl<'a> Reach<'a> {
     }
 
     /// Whether a load may win that all of `end` is dug for, and is more than `r` asks.
+    ///
+    /// Along a phase's part of that line both ends are asked, and the lightest load
+    /// there that needs more than `hold_over` pieces where the first end does not.
     fn may_full(&self, end: f64, r: f64) -> bool {
         let Some(work) = self.work(end, end) else { return false };
         let Some(most) = self.largest(&work, true) else { return false };
@@ -843,9 +846,18 @@ impl<'a> Reach<'a> {
             if m * UP > end / r && m > below {
                 let part = py_min(1.0, py_min((most - below) / (m - below), (self.room_m3 - had.m3) / (load.m3 - had.m3)));
                 let part = if part > 0.0 { part } else { 0.0 };
-                let load = had.mix(1.0 - part, &load, part);
-                if load.m3 > self.over_m3 && self.wins(below + part * (m - below), end, true, &load, &work, &room[..n]) {
+                let at = |part: f64| {
+                    let load = had.mix(1.0 - part, &load, part);
+                    load.m3 * UP > self.over_m3 && self.wins(below + part * (m - below), end, true, &load, &work, &room[..n])
+                };
+                if at(part) {
                     return true;
+                }
+                if had.m3 < self.over_m3 {
+                    let over = py_max((self.over_m3 - had.m3) / (load.m3 - had.m3), (end / r - below) / (m - below));
+                    if over < part && at(over) {
+                        return true;
+                    }
                 }
                 if part < 1.0 {
                     break;

@@ -923,7 +923,6 @@ fn m3a_loop_inputs<'py>(
     py: Python<'py>, run: Bound<'py, PyDict>, body: Bound<'py, PyDict>,
     combo: Bound<'py, PyDict>, cand: Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    use pyo3::exceptions::PyTypeError;
     let back = |why: &str| -> PyResult<Bound<'py, PyAny>> {
         Ok(PyTuple::new(py, ["handback".into_pyobject(py)?.into_any(),
                               why.into_pyobject(py)?.into_any()])?.into_any())
@@ -1366,7 +1365,7 @@ fn m3c2a_settle<'py>(
                     };
                     let (Some(dv_out2), Some(is_el)) = (lf("dv_out_m_s"), lb("is_electric")) else { return back("m3a") };
                     let mut x4 = evaluator::Shape {
-                        m_payload, feed_kg, beneficiate, has_phases, mix,
+                        m_payload, beneficiate, has_phases, mix,
                         bulk_value_per_kg: bulk_value, bulk_density_kg_per_l: df("bulk_density_kg_per_L"),
                         usable_return_m3: df("usable_return_m3"), return_volume_m3: df("return_volume_m3"),
                         model_cargo_volume: cargo_vol, phase_density: &dens,
