@@ -10081,6 +10081,13 @@ def _search_settings(search, config, supplies: List[_Supply],
     return found
 
 
+def _at_load(mission, m, r):
+    """A mission of the load search: evaluated again from the top under its ceiling,
+    repairs and all."""
+    return dict(mission, _link=(m, 0, 0, None, True, False, None),
+                _load=(m, r if mission["_beneficiate"] else None))
+
+
 def _search_load(solve, best, config: CalcConfig):
     """The load worth flying, from the winning mission's: `(key, best)`.
 
@@ -10116,14 +10123,10 @@ def _search_load(solve, best, config: CalcConfig):
         key = selection_key(res, config)
         if res is None or not key > best_key:
             return False
-        best, best_key, at = dict(res), key, (m, r)
-        # evaluated again from the top under this ceiling, repairs and all
-        best["_link"] = (m, 0, 0, None, True, False, None)
-        best["_load"] = (m, r if conc else None)
+        best, best_key, at = _at_load(res, m, r), key, (m, r)
         return True
 
-    for j in range(1, 5):
-        f = 2.0 ** (-j / 4.0)
+    for f in _FIRST_LOADS:
         attempt(load * f, ratio)
         if conc:
             attempt(load * f, ratio / f)
@@ -10137,6 +10140,34 @@ def _search_load(solve, best, config: CalcConfig):
                 break
         octave /= 2.0
     return best_key, best
+
+
+# The shares of the load `_search_load` tries first.
+_FIRST_LOADS = [2.0 ** (-j / 4.0) for j in range(1, 5)]
+# A measurement switch: False searches every load in Python, of every mission kept.
+_NATIVE_LOADS = True
+
+
+def _load_searched(f: _Flown, beat, solve) -> Optional[_Flown]:
+    """One mission kept, with its load searched (`_search_load`), from Rust where it answers.
+
+    None where it cannot get above `beat`, the key of another, whatever it loads.
+    """
+    combo = f.best.get("_combo") if _NATIVE_LOADS else None
+    if combo is not None:
+        octaves = [2.0 ** -(3 + i) for i in range(max(0, int(f.config.load_search_rounds)))]
+        got = combo.loads(
+            f.key, float(f.best["max_payload_kg"]), float(f.best["_target_ratio"]),
+            bool(f.best["_beneficiate"]), float(f.config.max_concentration_ratio),
+            _FIRST_LOADS, [(2.0 ** -o, 2.0 ** o) for o in octaves], beat)
+        if got is False:
+            return None
+        if got is not None:
+            priced, key, better = got
+            _FRAME_COUNTS[0] += priced
+            return f if better is None else f._replace(key=key, best=_at_load(*better))
+    key, best = _search_load(solve(f), f.best, f.config)
+    return f._replace(key=key, best=best)
 
 
 def _candidate_solver(asteroid_row, won, config, ctx, bulk_value, ops_df,
@@ -10352,32 +10383,40 @@ def evaluate_asteroid(
         if not more:
             break                       # nor does a hold in more pieces come near
         found += more
-    if config.search_load:
-        if not key_only:
-            raise RuntimeError("search_load needs the key-only search")
-        polished = []
-        for f in found:
-            with _tables_of(f.supply, run):
-                key, best = _search_load(
-                    _candidate_solver(f.body.row, f.won, f.config, f.supply.ctx,
-                                      f.body.bulk, f.supply.ops_df, f.body.phases,
-                                      markets, market_mode, f.body.refinery,
-                                      f.body.best),
-                    f.best, f.config)
-            polished.append(f._replace(key=key, best=best))
-        found = polished
-    # the first of equals, which is the order they were found in
-    found.sort(key=lambda f: f.key, reverse=True)
-    best = _written(found[0], markets, market_mode, key_only)
-    # A mission that melts rock and loads next to nothing from it only happened on
-    # a better load of what the body has anyway: the next one is the answer.
-    while (best is not None and found[0].body.apart
-           and _from_rock(best["payload_mix"], found[0].body.refinery[2]) < 0.01):
-        found.pop(0)
-        best = _written(found[0], markets, market_mode, key_only)
+    if config.search_load and not key_only:
+        raise RuntimeError("search_load needs the key-only search")
+
+    def solver(f):
+        """A mission's combo at other loads, in Python."""
+        return _candidate_solver(f.body.row, f.won, f.config, f.supply.ctx, f.body.bulk,
+                                 f.supply.ops_df, f.body.phases, markets, market_mode,
+                                 f.body.refinery, f.body.best)
+
+    loaded = [None if config.search_load else f for f in found]
+    while True:
+        # the best with its load searched, the first of equals; the best before that
+        # goes first, and then only those that may still pass it
+        first = None
+        for i in sorted(range(len(found)), key=lambda i: found[i].key, reverse=True):
+            if loaded[i] is None:
+                with _tables_of(found[i].supply, run):
+                    loaded[i] = _load_searched(
+                        found[i], None if first is None else loaded[first].key, solver)
+                if loaded[i] is None:
+                    continue
+            if first is None or (loaded[i].key, -i) > (loaded[first].key, -first):
+                first = i
+        flown = loaded[first]
+        best = _written(flown, markets, market_mode, key_only)
+        # A mission that melts rock and loads next to nothing from it only happened on
+        # a better load of what the body has anyway: the next one is the answer.
+        if not (best is not None and flown.body.apart
+                and _from_rock(best["payload_mix"], flown.body.refinery[2]) < 0.01):
+            break
+        del found[first], loaded[first]
     if best is None:                # counted, not raised: the gate's plant only
         return None
-    _key, search_best, _won, config, supply, _at, body = found[0]
+    _key, search_best, _won, config, supply, _at, body = flown
     load_limit, load_ratio = search_best.get("_load", (None, None))
     # A key never reaches a CSV.
     assert "vehicle" in best

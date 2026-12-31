@@ -24,6 +24,8 @@
 use crate::{cost, evaluator, helpers, ladder, repeats, sizing};
 #[path = "reach.rs"]
 pub(crate) mod reach;
+#[path = "loads.rs"]
+pub(crate) mod loads;
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyTuple};
@@ -874,7 +876,19 @@ pub(crate) struct M3fHandle {
     p: Result<Parsed, &'static str>,
 }
 
+/// One candidate under a ceiling on its load, as `M3fHandle.key(cand, cap)` prices it.
+pub(crate) fn price(py: Python<'_>, p: &Parsed, x: &evaluator::Cand, cap: f64) -> PyResult<Ans> {
+    let mut t = Tally { frames: 0, trace: None, kept: Vec::new() };
+    let args = Args { cap: Some(cap), depth: 0, damped: 0, relax: None, resize: true, layout: x.layout, may_finish: true };
+    eval_frame(py, p, x, args, &mut t)
+}
+
 impl M3fHandle {
+    /// This combo as the winner of its search.
+    pub(crate) fn won(&self, x: evaluator::Cand) -> Option<loads::Won> {
+        self.p.as_ref().ok().map(|p| loads::Won::new(p, x))
+    }
+
     pub(crate) fn from_dicts(h: &Handles<'_>) -> PyResult<M3fHandle> {
         Ok(M3fHandle { p: Parsed::from_dicts(h)? })
     }
@@ -1258,7 +1272,7 @@ impl Search {
 
 /// `key > best_key` on two selection keys, or None where a NaN makes the
 /// tuple comparison something this port does not reproduce.
-fn key_gt(a: (f64, f64), b: (f64, f64)) -> Option<bool> {
+pub(crate) fn key_gt(a: (f64, f64), b: (f64, f64)) -> Option<bool> {
     if a.0.is_nan() || a.1.is_nan() || b.0.is_nan() || b.1.is_nan() {
         return None;
     }
@@ -1714,7 +1728,7 @@ impl Parsed {
 
     /// `bound` as far as the cheapest mission there is with the most cargo there is,
     /// keeping what the rest and `reaches` go on from.  Never under `bound`.
-    fn bound_on_the_way(&self, x: &evaluator::Cand, keep: &mut Option<reach::Flight>) -> Option<(f64, f64)> {
+    pub(crate) fn bound_on_the_way(&self, x: &evaluator::Cand, keep: &mut Option<reach::Flight>) -> Option<(f64, f64)> {
         let p = self;
         if !p.bound_applies? {
             return Some(NO_BOUND);

@@ -658,6 +658,17 @@ impl LoopGrid {
                 won = Some((s.ci, s.di, s.isru, s.pm));
             }
         }
+        if let (Some(b), Some((ci, di, isru, pm))) = (&best, won) {
+            if let (Some(hh), Some(d)) = (hold!(ci, isru), dv[di]) {
+                if let Some(w) = hh.won(Cand {
+                    dv_out_m_s: d.0, dv_ret_m_s: d.1, aero: Some(d.3), tps_frac: Some(d.2),
+                    isru, power_rtg: power_rtg[pm], target_ratio: 1.0, beneficiate: None,
+                    dv_capture_m_s: d.4, relax: false, layout: 0,
+                }) {
+                    b.downcast::<PyDict>()?.set_item("_combo", w)?;
+                }
+            }
+        }
         let bk = PyTuple::new(py, [best_key.0, best_key.1])?;
         let b = match best {
             Some(b) => b,
