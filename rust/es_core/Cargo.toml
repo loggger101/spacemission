@@ -107,6 +107,9 @@ planted_start_defect = []
 # ...and in the closer test of a combo (reach.rs, engine 1.1.0): every cost a quarter
 # up, so a mission that beats the one in hand by less is never searched.
 planted_reach_defect = []
+# ...and in the same test of a range of rigs: the lightest is asked about as it is,
+# so a combo only a bigger one wins with is passed over at every size.
+planted_range_defect = []
 
 [profile.release]
 # No fast-math, no FMA contraction: rustc never fuses a*b+c unless asked, and

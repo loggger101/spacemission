@@ -199,6 +199,9 @@ impl Parsed {
     pub(crate) fn reaches(&self, x: &evaluator::Cand, fl: &Flight, key: Option<(f64, f64)>, slow: f64) -> Option<bool> {
         let mut r = Reach::new(self, x, fl, key)?;
         (r.slowest, r.slow_floor) = (r.rate * slow, r.feed_floor * slow);
+        if cfg!(feature = "planted_range_defect") {
+            (r.rate, r.feed_floor) = (r.slowest, r.slow_floor);
+        }
         Some(r.any())
     }
 }

@@ -577,6 +577,7 @@ fn planted_defect() -> bool {
         || cfg!(feature = "planted_loop_skip")
         || cfg!(feature = "planted_start_defect")
         || cfg!(feature = "planted_reach_defect")
+        || cfg!(feature = "planted_range_defect")
         || cfg!(feature = "planted_hold_defect")
         || cfg!(feature = "planted_records_defect")
         || cfg!(feature = "planted_prep_defect")
