@@ -66,6 +66,8 @@ const TRIPS: usize = 12;
 /// Burns looked at in a stretch, and lines.
 const BURNS: usize = 4;
 const LINES: usize = 1 + TRIPS * BURNS;
+/// Phases `none_near` has room for.
+const PHASES: usize = 32;
 const REL: f64 = 1e-9;
 const UP: f64 = 1.0 + REL;
 
@@ -166,6 +168,8 @@ struct Reach<'a> {
     least: Load,
     /// kg of refinery for a kg of its work in a year
     refines: f64,
+    /// a heavier load costs more, all else the same
+    rises: bool,
 }
 
 impl Parsed {
@@ -340,6 +344,10 @@ impl<'a> Reach<'a> {
                 + (if cin.charge_insurance && o.liability_cost > 0.0 { o.liability_cost } else { 0.0 }),
             nre: (o.nre_total * (1.0 - overlap) + o.autonomy_nre_total) / fleet as f64,
             fill, least: least_of,
+            // what flies grows by more than the ship does, and a ship by more than its
+            // landing gear is cheaper
+            rises: home >= 1.0 && hub_kg >= freight.unwrap_or(0.0) && (0.0..=1.0).contains(&cin.ship_refit_fraction)
+                && f * capsule_kg >= cin.landing.map_or(0.0, |l| l.1 * (capsule_kg - l.2)),
             refines: if bd.has_refinery && r.refinery_throughput > 0.0 { 1.0 / r.refinery_throughput } else { 0.0 },
             raw: Load { usd: raw_usd, m3: 1.0 / (density * 1000.0),
                         wh: refining.map_or(0.0, |(_, raw)| py_max(0.0, raw)) + water_wh * py_max(0.0, p.ice_frac),
@@ -509,6 +517,11 @@ impl<'a> Reach<'a> {
         if !(m > 0.0 && load.usd > 0.0) {
             return false;
         }
+        !(self.costs(m, dug, conc, load, w, lines) >= times * load.usd * UP + spare)
+    }
+
+    /// The least such a mission costs.
+    fn costs(&self, m: f64, dug: f64, conc: bool, load: &Load, w: &Work, lines: &[Line]) -> f64 {
         let (cin, o) = (self.cin, &self.cin.ops);
         let (plant_w, plant_kg, bought) = self.plant(m, &Work { dug, ..*w }, conc, load);
         // what the sealed store weighs, and what that comes to at the body
@@ -548,17 +561,66 @@ impl<'a> Reach<'a> {
             }
             usd = py_min(usd, line + runs);
         }
-        let total = (1.0 + cin.contingency_fraction) * (usd + rest) * (1.0 - REL)
-            * (if cfg!(feature = "planted_reach_defect") { 1.25 } else { 1.0 });
-        !(total >= times * load.usd * UP + spare)
+        (1.0 + cin.contingency_fraction) * (usd + rest) * (1.0 - REL)
+            * (if cfg!(feature = "planted_reach_defect") { 1.25 } else { 1.0 })
+    }
+
+    /// True only where no concentrate the stretch gives may win: its corners a few
+    /// at a time.
+    ///
+    /// Digging `hi` gives the best mix there is for every load, and digging `lo`,
+    /// with the lightest work and nothing sealed, costs the least.  That cost rises
+    /// with the load (`rises`), so a corner that costs enough for what a heavier one
+    /// sells for has settled every corner between them.
+    fn none_near(&self, lo: f64, hi: f64, m_max: f64, w: &Work, lines: &[Line]) -> bool {
+        let Some((times, spare)) = self.x else { return false };
+        if !self.rises {
+            return false;
+        }
+        let mut corners = [(0.0f64, 0.0f64); PHASES];
+        let (mut n, mut below, mut had) = (0, 0.0f64, 0.0f64);
+        for p in self.fill.iter() {
+            let feed = (hi - self.q * self.d0) / (1.0 + self.q * self.grow * p.share);
+            if !(feed > 0.0) {
+                break;
+            }
+            if n == PHASES {
+                return false;
+            }
+            let (m, usd) = (p.share * feed, p.all.usd * feed);
+            if m <= m_max {
+                (corners[n], below, had) = ((m, usd), m, usd);
+                n += 1;
+                continue;
+            }
+            let part = py_min(1.0, py_max(0.0, (m_max - below) / (m - below)));
+            corners[n] = (m_max, had + part * (usd - had));
+            n += 1;
+            break;
+        }
+        let mut k = 0;
+        while k < n {
+            let m = corners[k].0;
+            let load = Load { wh: self.least.wh * m, work: self.least.work * m, ..Load::default() };
+            let costs = self.costs(m, lo, true, &load, w, lines);
+            let from = k;
+            while k < n && costs >= times * corners[k].1 * UP + spare {
+                k += 1;
+            }
+            if k == from {
+                return false;
+            }
+        }
+        true
     }
 
     /// The corners of the loads that digging `[lo, hi]` gives.
     fn stretch(&self, lo: f64, hi: f64) -> Seen {
-        let mut seen = Seen { wins: None, m3: 0.0 };
+        let (won, m3) = (std::cell::Cell::new(None), std::cell::Cell::new(0.0f64));
+        let seen = || Seen { wins: won.get(), m3: m3.get() };
         let stay = |dug: f64| self.stay_least + py_max(0.0, dug - self.feed_floor) / self.rate;
         if self.fl.duration_floor + stay(lo) - self.stay_least > self.p.max_dur * UP {
-            return seen;
+            return seen();
         }
         let longest = py_max(hi, self.feed_floor) / self.rate * UP;
         let work = Work { dug: lo, per_wh: 1.0 / (longest * 365.25 * 24.0), per_yr: 1.0 / longest };
@@ -570,10 +632,10 @@ impl<'a> Reach<'a> {
             }
         };
         let lines = &room[..n];
-        let mut corner = |m: f64, dug: f64, conc: bool, load: Load| {
-            seen.m3 = py_max(seen.m3, load.m3);
-            if seen.wins.is_none() && self.wins(m, dug, conc, &load, &work, lines) {
-                seen.wins = Some(dug);
+        let corner = |m: f64, dug: f64, conc: bool, load: Load| {
+            m3.set(py_max(m3.get(), load.m3));
+            if won.get().is_none() && self.wins(m, dug, conc, &load, &work, lines) {
+                won.set(Some(dug));
             }
         };
         // what is dug for a feed of `f` and a load of `m`, and the feed there is
@@ -595,12 +657,15 @@ impl<'a> Reach<'a> {
             }
         }
         if self.fill.is_empty() {
-            return seen;
+            return seen();
         }
-        let Some(m_max) = self.largest(&work, true) else { return seen };
+        let Some(m_max) = self.largest(&work, true) else { return seen() };
+        if won.get().is_none() && self.none_near(lo, hi, m_max, &work, lines) {
+            return seen();
+        }
         // every load where so much is dug and a phase runs out, up to the most
         // there is the lift or the room for
-        let mut walk = |dug: f64| {
+        let walk = |dug: f64| {
             let (mut below, mut had) = (0.0f64, Load::default());
             for p in self.fill.iter() {
                 let feed = feeds(dug, p.share);
@@ -624,7 +689,7 @@ impl<'a> Reach<'a> {
         if lo > 0.0 {
             walk(lo);
         }
-        let mut inside = |dug: f64| {
+        let inside = |dug: f64| {
             if lo < dug && dug < hi {
                 walk(dug);
             }
@@ -642,7 +707,7 @@ impl<'a> Reach<'a> {
             }
             (share, all) = (p.share, p.all);
         }
-        seen
+        seen()
     }
 
     /// The most room any load fills, over what `hold_over` pieces of the hold have.
