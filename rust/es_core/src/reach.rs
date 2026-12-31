@@ -320,6 +320,11 @@ impl<'a> Reach<'a> {
         let least_of = if fill.is_empty() { Load::default() } else { Load { wh: least(|l| l.wh), work: least(|l| l.work), ..Load::default() } };
         let (least_wh, least_work) = (least_of.wh, least_of.work);
         let mut over_m3 = piece_m3 * c.hold_over as f64 / UP;
+        if let (false, Some(s)) = (p.cargo_vol && !p.dens5.is_empty(), p.search.as_ref()) {
+            // the room is then the whole load's, and up to this share of it is nothing
+            // that sells, which no load here has
+            over_m3 *= py_min(1.0, s.recovery);
+        }
         if x.isru && !fill.is_empty() {
             // whatever is in it (the module's note on fuel made there)
             let (m3, most) = (least(|l| l.m3), fill.iter().map(|f| f.each.m3).fold(0.0, f64::max));
