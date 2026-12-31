@@ -117,6 +117,10 @@ struct Book {
     past: Vec<f64>,
     /// no market binds in a window this long or longer
     free: f64,
+    /// a longer window never sells for less, by more than rounding (`load`)
+    rising: bool,
+    /// this ladder's sales: (window, value)
+    sold: Vec<(f64, f64)>,
 }
 
 /// What `left` and `past` hold for a market nothing has been sold in yet.
@@ -124,7 +128,20 @@ const NONE_YET: f64 = f64::NEG_INFINITY;
 
 impl Book {
     /// False where the general code must answer.
-    fn load(&mut self, terms: &[(f64, f64, f64, &str)], pool: &[(f64, f64)]) -> bool {
+    ///
+    /// **A longer window never sells for less** (`rising`).  The grant order is the
+    /// same at every window, so a market's kilograms queue the same way in each and
+    /// the x-th fetches its price times what is left of it at x / (ceiling a year x
+    /// window): 1 up to the ceiling; past it nothing, a fixed share of at most 1, or
+    /// (x / ceiling)^(-1/elasticity), which falls with x and so rises with the window.
+    /// No price is negative, so no kilogram fetches less.  In floats a sale is a sum of
+    /// such terms, none negative, each good to a few parts in 1e16; the curve's own
+    /// divides a difference by 1 - 1/elasticity, so a curve within a thousandth of that
+    /// being nothing is left out.  `ABOVE` is a million times what is left.
+    fn load(&mut self, terms: &[(f64, f64, f64, &str)], pool: &[(f64, f64)], frac: f64) -> bool {
+        self.sold.clear();
+        self.rising = terms.iter().all(|t| t.0 >= 0.0 && t.1 >= 0.0) && frac <= 1.0
+            && (frac >= 0.0 || (1.0 + 1.0 / frac).abs() > 1e-3);
         self.terms.clear();
         self.free = 0.0;
         if !terms.iter().all(|t| t.0.is_finite() && t.1.is_finite() && t.2 >= 0.0) {
@@ -132,7 +149,7 @@ impl Book {
         }
         let mut keys = 0usize;
         for (i, t) in terms.iter().enumerate() {
-            let key = match terms[..i].iter().position(|o| o.3 == t.3) {
+            let key = match terms[..i].iter().position(|o| crate::same(o.3, t.3)) {
                 Some(j) => self.terms[j].key,
                 None => { keys += 1; keys - 1 }
             };
@@ -159,6 +176,18 @@ impl Book {
             }
         }
         true
+    }
+
+    /// The most a sale over `window` can come to, by the sales already made.
+    fn at_most(&self, window: f64) -> f64 {
+        const ABOVE: f64 = 1.0 + 1e-9;
+        let mut most = f64::INFINITY;
+        for &(w, g) in &self.sold {
+            if w >= window && g < most {
+                most = g;
+            }
+        }
+        most * ABOVE
     }
 
     /// `capped_sale_value(terms, window, frac).0`
@@ -219,6 +248,8 @@ thread_local! {
 thread_local! {
     /// how many ladders were answered here
     pub(crate) static TOOK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// how many sales another settled
+    pub(crate) static SPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// What the ladder did, for verify.py check 8 (`ladder::LadderTrace`).
@@ -244,7 +275,7 @@ pub(crate) fn run(x: &In, p: &Pro, fleets: &[i64], every_fleet: bool, seen: Opti
         let mut b = b.try_borrow_mut().ok()?;
         let frac = if x.capacity_applies {
             let (terms, frac) = x.native_sale.as_ref()?;
-            if frac.is_nan() || !b.load(terms, &x.market_pool) {
+            if frac.is_nan() || !b.load(terms, &x.market_pool, *frac) {
                 return None;
             }
             *frac
@@ -300,10 +331,21 @@ fn climb(x: &In, p: &Pro, ladder: &[i64], every_fleet: bool, trips: i64, trip_ca
                         return Some(());
                     }
                 }
+                // a sale already made over a longer window may settle it.  Check 8 is
+                // shown every sale the general code makes, so there each is made
+                if seen.is_none() && book.rising && priced > 1 {
+                    let most = book.at_most(window);
+                    if most < f64::INFINITY && key_le(objective_key(most - total, most, total, x.on_profit), best_key) {
+                        #[cfg(test)]
+                        SPARED.with(|t| t.set(t.get() + 1));
+                        return Some(());
+                    }
+                }
                 g = planted_capped(book.sell(window, frac));
                 if g.is_nan() {
                     return None;
                 }
+                book.sold.push((window, g));
                 // the general code remembers a fleet's sale, so check 8 sees it once
                 if let Some(s) = seen.as_mut() {
                     if !sold.contains(&(n, f)) {

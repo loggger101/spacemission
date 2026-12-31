@@ -214,6 +214,8 @@ pub(crate) struct Parsed {
     fill: std::sync::Arc<std::sync::OnceLock<Option<Vec<reach::Fill>>>>,
     /// what a kilogram of the body sells for at the most, unsorted (`bound_on_the_way`)
     rough: std::sync::Arc<std::sync::OnceLock<(bool, f64)>>,
+    /// the least of the body's density and its phases', kg/L (`bound_on_the_way`)
+    lightest: std::sync::Arc<std::sync::OnceLock<f64>>,
     relt: (f64, f64, f64, f64, f64),
     // M3e: the prologue's fixed keywords, parsed; the dials
     cin: Option<cost::In>,
@@ -251,6 +253,7 @@ impl Parsed {
         p.bd.throughput_cap_kg = throughput_cap_kg;
         p.fill = Default::default();
         p.rough = Default::default();
+        p.lightest = Default::default();
         p
     }
 
@@ -336,6 +339,7 @@ impl Parsed {
             phases2: Default::default(),
             fill: Default::default(),
             rough: Default::default(),
+            lightest: Default::default(),
             relt: g1("reliability")?.extract()?,
             cin: crate::cost_in(&h.s2)?,
             on_profit: nx!(bx(&g2("on_profit")?)),
@@ -1073,6 +1077,7 @@ impl M3fHandle {
         p.phases5 = std::sync::Arc::new(p5);
         p.fill = Default::default();
         p.rough = Default::default();
+        p.lightest = Default::default();
         Ok(Some(p))
     }
 
@@ -1777,14 +1782,17 @@ impl Parsed {
         };
         if c.hold_over > 0 {
             // all it could load, at its lightest, in no more pieces than are refused
-            let mut lightest = density;
-            if p.cargo_vol {
-                for ph in p.phases5.iter() {
-                    if let Some((_, d)) = p.dens5.iter().find(|(n, _)| *n == ph.0) {
-                        lightest = crate::py_min(lightest, *d);
+            let lightest = *p.lightest.get_or_init(|| {
+                let mut lightest = density;
+                if p.cargo_vol {
+                    for ph in p.phases5.iter() {
+                        if let Some((_, d)) = p.dens5.iter().find(|(n, _)| *n == ph.0) {
+                            lightest = crate::py_min(lightest, *d);
+                        }
                     }
                 }
-            }
+                lightest
+            });
             let most_m3 = crate::py_min(casc_payload, bd.mineable_kg) / lightest / 1000.0 * (1.0 + p.bound_rel);
             if most_m3 <= piece_m3 * c.hold_over as f64 {
                 return Some(NO_RESULT);

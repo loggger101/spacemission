@@ -19,4 +19,4 @@ wants the version, should not pay for one.
 __version__ = "0.7.0"
 
 ES_CORE_VERSION = "1.1.0"
-ES_CORE_SOURCE = "f1d1b61b9b6bb9ae"
+ES_CORE_SOURCE = "2858d2ce7cedd228"

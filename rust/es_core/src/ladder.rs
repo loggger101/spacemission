@@ -563,13 +563,14 @@ pub(crate) fn ships_built(campaigns: i64, per_rig: i64, slots_away: i64, trips: 
     let (mut built, mut rigs) = (0i64, 0i64);
     if rigs_too {
         // every ship that is back leaves at once, so a launch takes the ship of
-        // the launch `slots_away` before it
-        for j in 0..campaigns {
-            if j / slots_away % trips == 0 {
-                built += 1;
-            } else if j % per_rig == 0 {
-                rigs += 1;
-            }
+        // the launch `slots_away` before it: of every `slots_away x trips` launches
+        // the first `slots_away` are of new ships
+        let whole = slots_away.saturating_mul(trips);
+        built = campaigns / whole * slots_away + (campaigns % whole).min(slots_away);
+        let mut j = 0;
+        while j < campaigns {
+            rigs += i64::from(j % whole >= slots_away);
+            j += per_rig;
         }
         return (built, rigs);
     }
@@ -1594,7 +1595,7 @@ fn key_by(x: &ProgIn<'_>, pro: &Pro, tr: Option<&mut LadderTrace>, flat: bool) -
     if x.capacity_applies {
         let mut keys: Vec<&str> = Vec::new();
         for (kg, _p, mkt, key) in &x.sale_terms {
-            match keys.iter().position(|k| k == key) {
+            match keys.iter().position(|k| crate::same(k, key)) {
                 Some(i) => market_pool[i] = (kg + market_pool[i].0, *mkt),
                 None => {
                     keys.push(key);
@@ -1784,7 +1785,8 @@ mod flat_tests {
         }
         let covered = crate::flat::TOOK.with(|t| t.get()) / 2;
         // a test that never reached a case proves nothing about it
-        assert!(compared > 4000 && sold > 1500 && rows_won > 300 && reused > 1500 && covered > 3500,
-                "{compared} {sold} {rows_won} {reused} {covered}");
+        let spared = crate::flat::SPARED.with(|t| t.get());
+        assert!(compared > 4000 && sold > 1500 && rows_won > 300 && reused > 1500 && covered > 3500 && spared > 5000,
+                "{compared} {sold} {rows_won} {reused} {covered} {spared}");
     }
 }

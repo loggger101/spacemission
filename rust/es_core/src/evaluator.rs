@@ -1005,7 +1005,7 @@ pub fn shape<'a>(x: &mut Shape<'a>) -> Next3<'a> {
     if x.model_cargo_volume && !payload_mix.is_empty() && !x.phase_density.is_empty() {
         let mut terms = Vec::with_capacity(payload_mix.len());
         for (name, kg) in payload_mix.iter() {
-            let d = x.phase_density.iter().find(|(n, _)| n.as_str() == *name).map(|(_, v)| *v).unwrap_or(bulk_density);
+            let d = x.phase_density.iter().find(|(n, _)| crate::same(n, name)).map(|(_, v)| *v).unwrap_or(bulk_density);
             let Some(t) = py_div(*kg, d) else { return Next3::HandBack("zero_div") };
             terms.push(t);
         }
@@ -1077,7 +1077,7 @@ pub fn shape<'a>(x: &mut Shape<'a>) -> Next3<'a> {
                 let mut v: Vec<(&str, f64)> = Vec::new();
                 for p in x.phases {
                     let kg = x.m_payload * p.1 / frac_sum;
-                    match v.iter_mut().find(|(n, _)| *n == p.0) {
+                    match v.iter_mut().find(|(n, _)| crate::same(n, &p.0)) {
                         Some(e) => e.1 = kg,
                         None => v.push((p.0.as_str(), kg)),
                     }
@@ -1089,7 +1089,7 @@ pub fn shape<'a>(x: &mut Shape<'a>) -> Next3<'a> {
         };
         sale_terms.reserve_exact(sold.len());
         for (phase, kg) in sold {
-            let Some(m) = x.phases.iter().find(|p| p.0 == phase) else { return Next3::HandBack("market_unknown") };
+            let Some(m) = x.phases.iter().find(|p| crate::same(&p.0, phase)) else { return Next3::HandBack("market_unknown") };
             sale_terms.push((kg, m.2, m.3, m.4.as_str()));
         }
     }

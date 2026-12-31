@@ -173,7 +173,7 @@ pub fn optimal_payload_mix<'a, C: Caps>(
             full_tier = true;
             had = 0.0;
         } else {
-            let h = tier_taken.iter().find(|(n, _)| *n == p.name).map(|(_, v)| *v).unwrap_or(-1.0);
+            let h = tier_taken.iter().find(|(n, _)| crate::same(n, p.name)).map(|(_, v)| *v).unwrap_or(-1.0);
             full_tier = h < 0.0;
             if full_tier {
                 had = 0.0;
@@ -196,7 +196,7 @@ pub fn optimal_payload_mix<'a, C: Caps>(
         }
         if tiered_mode {
             let v = had + take;
-            match tier_taken.iter_mut().find(|(n, _)| *n == p.name) {
+            match tier_taken.iter_mut().find(|(n, _)| crate::same(n, p.name)) {
                 Some(e) => e.1 = v,
                 None => tier_taken.push((p.name, v)),
             }
@@ -213,12 +213,12 @@ pub fn optimal_payload_mix<'a, C: Caps>(
             continue;
         }
         if full_tier {
-            match mix.iter_mut().find(|(n, _)| *n == p.name) {
+            match mix.iter_mut().find(|(n, _)| crate::same(n, p.name)) {
                 Some(e) => e.1 = take,
                 None => mix.push((p.name, take)),
             }
         } else {
-            match mix.iter_mut().find(|(n, _)| *n == p.name) {
+            match mix.iter_mut().find(|(n, _)| crate::same(n, p.name)) {
                 Some(e) => e.1 += take,
                 None => mix.push((p.name, 0.0 + take)),
             }

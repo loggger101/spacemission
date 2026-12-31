@@ -659,6 +659,13 @@ fn ep_units(
         // `1.0 if m_out <= 0.0 < m_ret else 0.0`
         return Some((kg, w, n, yr, if m_out <= 0.0 && 0.0 < m_ret { 1.0 } else { 0.0 }));
     }
+    let (hold_one, hold_two) = layout;
+    if hold_one {
+        // Python works both out: with every load and time positive nothing in two
+        // units can raise that one does not
+        let (kg, w, n, yr) = ep_stage(g0, m_out, m_ret, x)?;
+        return Some((kg, w, n, yr, 1.0));
+    }
     let w_ret = 1.0 + tps
         + ((tank + (if isru { 0.0 } else { 1.0 })) * k_ret * (1.0 + tps) * (r_ret - 1.0));
     let a_out = py_sqrt(m_out)?;
@@ -669,12 +676,11 @@ fn ep_units(
     let (ret_kg, ret_w, ret_n) = ep_leg(g0, m_ret, t_ret, x)?;
     let total_kg = out_kg + ret_kg;
     let (shared_kg, shared_w, shared_n, shared_yr) = ep_stage(g0, m_out, m_ret, x)?;
-    let (hold_one, hold_two) = layout;
-    let lighter = !hold_one && !hold_two && w_ret * shared_kg <= out_kg + w_ret * ret_kg;
-    if !hold_one && !hold_two {
+    let lighter = !hold_two && w_ret * shared_kg <= out_kg + w_ret * ret_kg;
+    if !hold_two {
         repeats::saw(if lighter { repeats::ONE_STAGE } else { repeats::TWO_STAGES });
     }
-    if hold_one || lighter {
+    if lighter {
         return Some((shared_kg, shared_w, shared_n, shared_yr, 1.0));
     }
     let share = if total_kg > 0.0 { py_div(ret_kg, total_kg)? } else { 0.0 };
