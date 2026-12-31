@@ -41,7 +41,7 @@ places to sell.
     step and goes on, to 156 passes at most.
 - **A mission whose stage would burn more than 1% past `ep_target_thrust_yr` is refused.**
 - **`search_rig_size`** (True; False flies `mining_hardware_kg` for all, as calc 1.51.0).
-  The 2,000 kg rig first, then 4,000, 1,000, 8,000, 500, 16,000 and 32,000, then
+  The 2,000 kg rig first, then every doubling and halving from 500 to 32,000, then
   `rig_size_narrowing_rounds` (2) rounds of the sizes between, eleven at most, each a whole
   search. A rig costs and digs in proportion to its mass, so this is also the search over
   how many rigs a ship carries. No body gets worse.
@@ -286,43 +286,65 @@ and a price of its own. The furthest is one at `lunar_surface`, 28% dearer.
 - `DESTINATIONS` and `HUBS` name them; `DELIVERY_ARCHITECTURES` still has eight rows, since
   nothing is delivered to the solar system itself.
 
-### Faster, with the same answers
+### Faster
 
-Everything above made an asteroid 70 to 100 times the work it was in 0.6.0. Five times
-less of it is done now:
+Everything above made an asteroid 70 to 100 times the work it was in 0.6.0. It takes a
+twentieth of that time now, in two rounds.
 
 - **What cannot win is not flown.** Once an asteroid has a mission, each design the bound
-  leaves open is asked again, more closely, whether anything it can fly is better. Of the
-  designs that were searched at `cislunar` one in seven still is, at `geo` one in ten
-  (`rust/es_core/src/reach.rs`).
+  leaves open is asked again, more closely, whether anything it can fly is better. Since the
+  second round so is each concentration ratio inside a search, and each mission kept before
+  its load is searched (`rust/es_core/src/reach.rs`). The question knows more of what a
+  mission must pay: the refinery, the plant that makes fuel, the heat shield of a stage flown
+  home, and that a ship is not back before its engine has done burning.
 - **The least electric stage a mission can fly** (`_flown_stage_floor`) solves the way out
   and the way back together. It left out the fuel the unit for the way back burns on the
   way out.
-- **A solve that would repeat another** is not made, and what the rungs of the programme
-  ladder share is worked out once.
+- **A solve that would repeat another** is not made, what the rungs of the programme
+  ladder share is worked out once, and what an asteroid is made of is read once and not at
+  each of the 11 to 25 settings tried on it.
+- **The load search is in Rust**, and a design's steps hand on plain fields and not lists of
+  names.
+- **Two searches go in another order**, the only part of this that can change an answer:
+  - a bigger hold is looked for from the best mission with a smaller one, at its burn and on
+    its power, the sizes nearest its rig first, and only where it comes within
+    `_HOLD_WITHIN` (1.5) of it. It was a search of its own from nothing;
+  - at the longest burn the sizes of rig that win most go first, from `_USUAL_RIG_KG`
+    outwards. It went from the configured size.
 
-**Measured** in Rust on 12 processes, as the seconds each asteroid past the first 600 adds
-to a stride of 20,000 (1,200 more before, 2,400 more after):
+**Measured** in Rust on 12 processes, as the milliseconds each asteroid past the first 600
+adds to a stride of 20,000:
 
-| destination | before, ms | after, ms |
-|---|---|---|
-| `cislunar` | 94.7 | 20.1 |
-| `geo` | 161.2 | 24.0 |
-| `mars_orbit` | 175.8 | 33.2 |
-| `gto` | 165.2 | 29.3 |
-| `leo` | 146.7 | 21.3 |
-| `lunar_surface` | 28.3 | 7.1 |
-| `mars_surface` | 44.0 | 11.5 |
-| `earth_surface` | 43.7 | 19.3 |
+| destination | before | first round | now |
+|---|---|---|---|
+| `cislunar` | 94.7 | 20.1 | 4.8 |
+| `geo` | 161.2 | 24.0 | 5.5 |
+| `mars_orbit` | 175.8 | 33.2 | 8.5 |
+| `gto` | 165.2 | 29.3 | 5.0 |
+| `leo` | 146.7 | 21.3 | 3.2 |
+| `lunar_surface` | 28.3 | 7.1 | 3.0 |
+| `mars_surface` | 44.0 | 11.5 | 2.6 |
+| `earth_surface` | 43.7 | 19.3 | 4.0 |
 
-**No result moved:** 1,800 asteroids at each of the eight are the same to the bit before and
-after, and a build that searches what the closer test rules out as well found no winner
-among it in 1,100 at each. So are twelve at each in Python, and an economy of 80
-programmes, 16,110 cells. `verify.py check` passes against the tree before, and the bounds
-hold at all eight. Of the gate's 127 steps, run in one go, one failed: the shared ladder
-told check 8 of a sale each time it was asked, where the general one tells it once. No
-result had moved; it tells it once now, and the engine's unit test compares the two lists
-as they stand and not without their repeats.
+Every sixteenth asteroid of the catalog, 99,805 at each of the eight, took 4,295 seconds on
+2026-12-31: 5.4 milliseconds an asteroid and destination, a fifth more than the small samples.
+
+**What the two orders change**, of the 14,152 missions that 1,800 asteroids at each of the
+eight have: 49 are worse, by 2.0% at the most, and 26 better, by up to 3.9%. No best case
+moves. **Nothing else moved a result:** with the two orders as they were, all 14,152 are the
+same to the bit before and after the second round, as they were over the first. So is an
+economy of 20 programmes, 107,043 cells. Twelve asteroids at each place are the same in Python
+as in Rust, and the bounds hold at all eight. `verify.py check` against the tree before finds
+one asteroid of 386 moved, in the `raw` cell, by 1.3%, and none with the orders as they were.
+Every sixteenth asteroid of the catalog flies at each place without a stop.
+
+**The closer test has no twin in Python, and it was wrong once.** An engine that flies what
+it rules out as well found none that would have won in 150 asteroids at each destination,
+and then four in 4,800: where all that can be dug is dug, a load between two minerals can
+need another piece of the hold where the lighter end of that stretch does not, and that
+load was never asked about. Mended, it ruled out no winner in 6,000 asteroids at each of the
+eight, nor in 600 at three of them with sixteen settings changed one at a time.
+`checks/reach_destinations.py` flies this now, and a planted fault fails it.
 
 **With everything off** every row is calc 1.51.0's to the bit: `verify.py`'s four cells.
 

@@ -533,6 +533,9 @@ cheap items; the ranking changes. Each of these looks like a win and is closed:
 | remembering `programme_options` and the fleet ladder per (trips, dials) in es_core | bit-identical, and no wall-clock gain on a 4,000-row searched sample; a native profile charged them about 5%, which identical-code folding misattributes |
 | refusing a search that finds nothing before its candidates run | its candidates are refused for not converging near a fixed point a few kilograms above zero, not for being infeasible, so no certificate predicts the refusal |
 | pre-sizing es_core's and spacevalue's per-candidate Vecs, and the phase view on the stack (M13) | bit-identical, and no wall-clock gain on a 4,000-row searched sample in ABBA order; AB order credited the second build with the session's warm-up |
+| what a perfect guess would still save calc 1.52.0 (measured as if known, 2026-12-30) | each body's best rig size searched first: 0.5% to 2%, 6% at `lunar_surface`, 9% at `earth_surface`; each search begun at its best ratio: 8% to 10%. No rule comes near either |
+| a sharper question in `reach.rs`, or skipping ratios by the ore grade alone | 6% and 10%, for a proof each |
+| es_core built for x86-64-v3 | bit-identical, 0% to 4%, and a second Windows engine to release |
 
 **Branch-and-bound over combos is in** (calc 1.41.0, `_combo_key_bound`,
 `prune_dominated_combos`). It is exact only while the bound is admissible, and
