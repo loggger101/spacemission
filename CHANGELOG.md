@@ -17,7 +17,7 @@ the releases with the measurement behind each, and the config fields and output
 columns every stamp added, which is what says whether an archived CSV can
 answer a question.
 
-## 0.7.0 - 2026-12-27
+## 0.7.0 - 2027-01-01
 
 **calc `1.52.0`: numbers move.** The electric stage is sized on the fuel it burns. Each
 asteroid gets the mining rig, the burn time and the load that make its best mission. The
@@ -38,8 +38,8 @@ places to sell.
     fuel it is sized on, so a lighter one needs less. With a light load and a long way home
     the two weighed up to several times the least that does, or never closed. They are
     solved outright now, for the least. Every sixteenth asteroid of the catalog has 784,915
-    missions at the eight places: 64,223 got better, half of them by at least 6%
-    (`earth_surface`) to 36% (`cislunar`), and 6,135 more fly. 317 are worse, half by less
+    missions at the eight places: 64,267 got better, half of them by at least 6%
+    (`earth_surface`) to 36% (`cislunar`), and 6,135 more fly. 308 are worse, half by less
     than 0.1% and one by 3.8%, where a search settled on another load or ship: at one size
     of rig 132 of 1,800 are better and none is worse. No best case moves. The tables below
     were measured before this;
@@ -349,7 +349,7 @@ fortieth of that time now, in three rounds.
 **Measured** in Rust on 12 processes, as the milliseconds each asteroid past the first 600
 adds to a stride of 20,000:
 
-| destination | before | first round | now |
+| destination | before | first round | second round |
 |---|---|---|---|
 | `cislunar` | 94.7 | 20.1 | 4.8 |
 | `geo` | 161.2 | 24.0 | 5.5 |
@@ -360,8 +360,9 @@ adds to a stride of 20,000:
 | `mars_surface` | 44.0 | 11.5 | 2.6 |
 | `earth_surface` | 43.7 | 19.3 | 4.0 |
 
-Every sixteenth asteroid of the catalog, 99,805 at each of the eight, took 4,295 seconds on
-2026-12-31: 5.4 milliseconds an asteroid and destination, a fifth more than the small samples.
+Every sixteenth asteroid of the catalog, 99,805 at each of the eight, then took 4,295
+seconds: 5.4 milliseconds an asteroid and destination, a fifth more than the small samples.
+After the third round it takes 1,502, with the engine tuned as below.
 
 **The third round**, in paired runs against the second, 250 asteroids at a time, and the
 time for every sixteenth asteroid of the catalog:
@@ -428,7 +429,7 @@ mission. spacesheet's worksheet derives the best mission at each destination to 
 `mars_entry_system_usd_per_kg`, `max_launches_per_ship`, `hold_in_pieces`,
 `hold_fairing_share`, `reuse_ships`, `ship_life_yr`,
 `ship_refit_fraction`, `ship_turnaround_yr`, `programme_launch_years`, `model_full_makeup`,
-`refine_rock`.
+`refine_rock`, `economy_programmes`, `economy_offers`, `hub_growth_per_yr`, `hub_results`.
 **Output columns added:** `mining_rig_kg`, the rig the mission flies; `ep_burn_limit_yr`,
 the burn time its stage is sized for; `load_limit_kg` and `load_limit_ratio`, the smaller
 load the search settled on, blank where there is none; `landing_stage_kg`, inside

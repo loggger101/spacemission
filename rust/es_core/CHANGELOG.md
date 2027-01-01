@@ -9,7 +9,7 @@ An engine never moves a number on its own: it gives the bits calc.py's Python gi
 and `gate/` holds it to them. So an entry here says what the Rust does, and the
 measurement of a changed model is in the model's changelog.
 
-## 1.1.0 - 2026-12-27
+## 1.1.0 - 2027-01-01
 
 For spacemission 0.7.0.
 
