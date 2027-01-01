@@ -116,7 +116,9 @@ pub const ONE: u8 = 1;
 pub const TWO: u8 = 2;
 pub const FREE: u8 = 3;
 
-/// Whether calc's frame splits into the three layouts rather than solving.
+/// Whether calc's frame splits into the three layouts rather than solving.  Where the
+/// stage is sized on the load flown, calc's `_layouts_searched` too: then the ratio is
+/// searched for each, and a frame is left to split only where a load is priced alone.
 pub fn splits_layout(r: &Run, c: &Combo, x: &Cand, flown: bool) -> bool {
     r.separate_ep_units && r.search_ep_layout && r.model_low_thrust_time && c.dv_penalty > 1.0
         && x.layout == 0 && !(x.isru && !flown)

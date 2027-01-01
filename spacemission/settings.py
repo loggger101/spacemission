@@ -843,7 +843,9 @@ class CalcConfig:
     # Off, the sizing loop picks one stage or two afresh on every pass, by the
     # launch mass of that pass's loads, and can hold to one that never closes
     # while the other flies.  On, each is also solved to the end on its own and
-    # the best of the three missions flies.
+    # the best of the three missions flies.  Where the stage is sized on the load
+    # it flies (`size_ep_on_flown_load`), each has a search of its own for the
+    # concentration ratio, and the better of the two flies.
     search_ep_layout:          bool  = True
     # A mission that settles over a ceiling (launch mass, feed, volume, plant)
     # is solved again at the payload that meets it, and that solve can settle a

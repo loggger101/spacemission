@@ -86,3 +86,52 @@ def test_the_old_refinement_is_still_there():
     assert calc.fleet_refinement(6, ladder, 1, 64, False) == [4, 5, 7, 8]
     assert calc._fleet_refinement_cached(6, ladder, False) == [4, 5, 7, 8]
     assert calc._fleet_refinement_cached(6, ladder) != [4, 5, 7, 8]
+
+
+ELECTRIC = {"dv_penalty_factor": 1.4}
+
+
+def searched(monkeypatch, costs, propellant=ELECTRIC, **settings):
+    """(the best mission, the layouts asked for in order) where each has its own cost."""
+    asked = []
+
+    def candidate(*_args, target_ratio, beneficiate, _ep_layout, **_kw):
+        """One solve of a layout: a mission of its cost for $1 of revenue, or refused."""
+        asked.append(_ep_layout)
+        if not beneficiate or costs[_ep_layout] is None:
+            return None
+        c = costs[_ep_layout](target_ratio)
+        return dict(ratio=target_ratio, layout=_ep_layout, profit_usd=1.0 - c,
+                    total_cost_usd=c, gross_value_usd=1.0)
+
+    monkeypatch.setattr(calc, "_evaluate_combo_at_ratio", candidate)
+    config = dataclasses.replace(calc.CONFIG, use_beneficiation=True, **settings)
+    return (calc.evaluate_combo({}, {}, propellant, 1.0, 1.0, 1.0, None, config, phases=PHASES),
+            list(dict.fromkeys(asked)))
+
+
+@pytest.mark.parametrize("one, two", [(1.5, 9.0), (9.0, 1.5)])
+def test_each_electric_layout_is_searched_for_its_own_ratio(monkeypatch, one, two):
+    """The dearer layout's best ratio is far from the other's and changes nothing."""
+    best, asked = searched(monkeypatch, dict(one=valley(one), two=lambda r: 0.5 + valley(two)(r)))
+    assert asked == ["one", "two"]
+    assert best["layout"] == "one"
+    assert best["ratio"] == search(monkeypatch, valley(one))[0]
+
+
+def test_the_better_layout_flies_and_the_first_of_equals(monkeypatch):
+    better = dict(one=lambda r: 0.5 + valley(3.0)(r), two=valley(3.0))
+    assert searched(monkeypatch, better)[0]["layout"] == "two"
+    assert searched(monkeypatch, dict(one=None, two=valley(3.0)))[0]["layout"] == "two"
+    assert searched(monkeypatch, dict(one=valley(3.0), two=valley(3.0)))[0]["layout"] == "one"
+    assert searched(monkeypatch, dict(one=None, two=None))[0] is None
+
+
+@pytest.mark.parametrize("settings, propellant", [
+    (dict(size_ep_on_flown_load=False), ELECTRIC), (dict(search_ep_layout=False), ELECTRIC),
+    (dict(separate_ep_units=False), ELECTRIC), (dict(model_low_thrust_time=False), ELECTRIC),
+    ({}, {"dv_penalty_factor": 1.0})])
+def test_one_search_where_the_solve_picks_the_layout(monkeypatch, settings, propellant):
+    """calc 1.51.0's, and a chemical stage's: every candidate is asked about once."""
+    best, asked = searched(monkeypatch, {None: valley(3.0)}, propellant, **settings)
+    assert asked == [None] and best["ratio"] == search(monkeypatch, valley(3.0))[0]

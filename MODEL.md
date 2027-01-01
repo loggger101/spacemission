@@ -1538,7 +1538,9 @@ Stated plainly so results aren't over-read:
   Whether one shared unit or two flies is searched per candidate since calc
   1.50.0 (`search_ep_layout`): the sizing loop is run to the end with the
   choice made afresh on every pass, with one unit throughout and with two, and
-  the best of the three missions flies. Releases
+  the best of the three missions flies. Since calc 1.52.0 one unit and two each
+  have a search of their own for the concentration ratio, and the better of the
+  two flies. Releases
   [v1.63.0](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#master-v1630--calc-v1360) and
   [v1.66.0](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#master-v1660--calc-v1390) have each one's effect.
 - **Sixteen more were flags and are the default since calc v1.45.0.** A

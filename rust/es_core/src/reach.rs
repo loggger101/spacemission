@@ -195,6 +195,9 @@ pub(crate) struct Reach<'a> {
     refines: f64,
     /// a heavier load costs more, all else the same
     rises: bool,
+    /// whether a mission on one electric stage is asked about, and one on two units
+    one: bool,
+    two: bool,
 }
 
 impl Parsed {
@@ -388,6 +391,8 @@ impl<'a> Reach<'a> {
             fill, least: least_of,
             // what flies grows by more than the ship does, and a ship by more than its
             // landing gear is cheaper
+            one: x.layout != evaluator::TWO,
+            two: x.layout != evaluator::ONE,
             rises: home >= 1.0 && hub_kg >= freight.unwrap_or(0.0) && (0.0..=1.0).contains(&cin.ship_refit_fraction)
                 && f * capsule_kg >= cin.landing.map_or(0.0, |l| l.1 * (capsule_kg - l.2)),
             refines: if bd.has_refinery && r.refinery_throughput > 0.0 { 1.0 / r.refinery_throughput } else { 0.0 },
@@ -409,7 +414,13 @@ impl<'a> Reach<'a> {
     }
 
     fn stage(&self, m: f64, plant_kg: f64) -> (f64, f64) {
-        self.flown.as_ref().map_or((0.0, 0.0), |s| s.stage(m, plant_kg))
+        self.flown.as_ref().map_or((0.0, 0.0), |s| {
+            if self.one && self.two {
+                return s.stage(m, plant_kg);
+            }
+            let (kg, watts, _) = s.layouts(m, plant_kg)[if self.one { 0 } else { 1 }];
+            (kg, watts)
+        })
     }
 
     /// No load of more than this fits, or none does (None), where `w` is dug.
@@ -595,10 +606,16 @@ impl<'a> Reach<'a> {
         let nearer = self.per_kg - self.hub_kg;
         let saves = flies * nearer + dry * self.freight + ship * (1.0 - cin.ship_refit_fraction);
         // the stage by either layout: its price, and what of that a refuelled ship saves
-        let stages = self.flown.as_ref().map(|s| s.layouts(m, plant_kg + self.home * store).map(|(kg, watts, home)| {
-            (kg * (self.per_kg + self.out_tank) + watts * self.stage_w_usd + home * (self.ret_usd + self.stage_home_usd),
-             if kg < f64::INFINITY { kg * nearer } else { 0.0 })
-        }));
+        let stages = self.flown.as_ref().map(|s| {
+            let price = |(kg, watts, home): (f64, f64, f64), asked: bool| if asked && kg < f64::INFINITY {
+                (kg * (self.per_kg + self.out_tank) + watts * self.stage_w_usd + home * (self.ret_usd + self.stage_home_usd),
+                 kg * nearer)
+            } else {
+                (f64::INFINITY, 0.0)
+            };
+            let [one, two] = s.layouts(m, plant_kg + self.home * store);
+            [price(one, self.one), price(two, self.two)]
+        });
         let mut usd = f64::INFINITY;
         for l in lines {
             let mut line = l.fixed + l.part * bought + new - l.again * saves;

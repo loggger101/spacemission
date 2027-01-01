@@ -8619,6 +8619,26 @@ def _m3f_solve(h, cand: Dict[str, Any], cap_kg: Optional[float] = None):
     return res[1] if kind == "key" else None
 
 
+def _layouts_searched(
+    propellant: Row,
+    config:     CalcConfig,
+) -> Tuple[Optional[str], ...]:
+    """The electric layouts a combo's ratio is searched for, a search each.
+
+    `search_ep_layout` is a question for every candidate (None: the solve asks it)
+    until calc 1.52.0 sizes the stage on the load it flies.  From there one of the
+    two weighs less at nearly any ratio, and two searches find what one over both
+    did, but for three of 33,293 missions, two of them better.  The solve that
+    picks afresh on every pass is not searched: it flew neither of the two in 10
+    solves of 200,000.
+    """
+    if (config.size_ep_on_flown_load and config.separate_ep_units
+            and config.search_ep_layout and config.model_low_thrust_time
+            and float(propellant.get("dv_penalty_factor", 1.0) or 1.0) > 1.0):
+        return "one", "two"
+    return (None,)
+
+
 def evaluate_combo(
     asteroid_row:      Row,
     vehicle:           Row,
@@ -8694,14 +8714,14 @@ def evaluate_combo(
             raise RuntimeError("es_core.M3fHandle.search answered %r" % (res[0],))
         _FRAME_COUNTS[3] += 1
 
-    def solve(r, b=True):
+    def solve(layout, r, b=True):
         """One candidate: Rust's key where it answers, else the Python."""
         if native is not None:
             res = _m3f_solve(native, dict(
                 dv_out_m_s=dv_out_m_s, dv_ret_m_s=dv_ret_m_s, aero=aero,
                 tps_frac=tps_frac, isru=bool(isru), power_rtg=power_mode == "rtg",
                 target_ratio=r, beneficiate=b, dv_capture_m_s=dv_capture_m_s,
-                relax=False))
+                relax=False, layout=layout))
             if res is not _HANDED_BACK:
                 return res
         return _evaluate_combo_at_ratio(
@@ -8713,9 +8733,18 @@ def evaluate_combo(
             aero=aero, isru=isru, rendezvous_apsis=rendezvous_apsis,
             power_mode=power_mode, ctx=ctx, refinery=refinery,
             dv_capture_m_s=dv_capture_m_s, tps_frac=tps_frac,
-            key_only=key_only,
+            _ep_layout=layout, key_only=key_only,
         )
 
+    return max(
+        [_search_ratio(functools.partial(solve, layout), phases, config)
+         for layout in _layouts_searched(propellant, config)],
+        key=lambda res: selection_key(res, config),
+    )
+
+
+def _search_ratio(solve, phases, config: CalcConfig):
+    """`evaluate_combo`'s search: the best of what `solve(ratio, concentrated)` gives."""
     if not config.use_beneficiation:
         return solve(1.0, False)
 

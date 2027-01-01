@@ -882,18 +882,10 @@ impl M3fHandle {
     /// M4: `evaluate_combo(key_only=True)` for the candidate's other
     /// arguments in `cand` (its ratio and `beneficiate` are the search's).
     pub(crate) fn search_answer<'py>(&self, py: Python<'py>, cand: &Bound<'py, PyDict>, trace: bool) -> PyResult<Bound<'py, PyAny>> {
-        let t = Tally { frames: 0, trace: if trace { Some(Vec::new()) } else { None }, kept: Vec::new() };
         let (ans, n, tr) = match (&self.p, crate::read_cand(cand)?) {
             (Err(why), _) => (Err(*why), 0, None),
             (Ok(_), None) => (Err("not_exact"), 0, None),
-            (Ok(p), Some(x)) => match &p.search {
-                None => (Err("not_exact"), 0, None),
-                Some(sp) => {
-                    let mut sv = Solver { py, p, x, t, candidates: 0, tried: Vec::with_capacity(32), near: None, reach: None, known: None };
-                    let a = search(&mut sv, sp)?;
-                    (a, sv.candidates, sv.t.trace)
-                }
-            },
+            (Ok(p), Some(x)) => search_each(py, p, x, None, None, trace.then(Vec::new))?,
         };
         render(py, ans, n, tr)
     }
@@ -1107,28 +1099,15 @@ impl M3fHandle {
     /// answer (`Err` a handback) and the candidates it evaluated.
     ///
     /// `fl` and `known`, the key of a mission in hand, only say which candidates to
-    /// leave out and which to price first (`Solver::settled`): the answer is the same
-    /// without them, and `audit_reach` checks that it is.
+    /// leave out and which to price first (`Solver::settled`), and which layout has
+    /// nothing better than `known`: an answer that is better is the same without them,
+    /// and `audit_reach` checks that it is.
     pub(crate) fn search_native(&self, py: Python<'_>, x: evaluator::Cand, fl: &Option<reach::Flight>,
                                 known: Option<(f64, f64)>) -> PyResult<(Ans, u64)> {
-        let p = match &self.p {
-            Err(why) => return Ok((Err(*why), 0)),
-            Ok(p) => p,
-        };
-        let Some(sp) = &p.search else { return Ok((Err("not_exact"), 0)) };
-        let t = Tally { frames: 0, trace: None, kept: Vec::with_capacity(16) };
-        let reach = fl.as_ref().and_then(|fl| reach::Reach::new(p, &x, fl, None));
-        let mut sv = Solver { py, p, x, t, candidates: 0, tried: Vec::with_capacity(32), near: None, reach, known };
-        let a = search(&mut sv, sp)?;
-        if cfg!(feature = "audit_reach") && sv.reach.is_some() {
-            let t = Tally { frames: 0, trace: None, kept: Vec::with_capacity(16) };
-            let mut all = Solver { py, p, x, t, candidates: 0, tried: Vec::with_capacity(32), near: None, reach: None, known: None };
-            let b = search(&mut all, sp)?;
-            if format!("{a:?}") != format!("{b:?}") {
-                return Err(PyTypeError::new_err(format!("audit_reach: a search that leaves ratios out has {a:?} and one that does not {b:?}")));
-            }
+        match &self.p {
+            Err(why) => Ok((Err(*why), 0)),
+            Ok(p) => search_each(py, p, x, fl.as_ref(), known, None).map(|(ans, n, _)| (ans, n)),
         }
-        Ok((a, sv.candidates))
     }
 
     /// Whether this handle parsed.
@@ -1348,7 +1327,7 @@ impl Solver<'_, '_> {
     fn beaten(&mut self, r: f64, b: bool, key: (f64, f64)) -> PyResult<bool> {
         let Some(q) = &mut self.reach else { return Ok(false) };
         // one already made costs less than the question
-        if key == NO_KEY || (b && self.t.kept.iter().any(|f| r >= f.from && f.args.same(&FIRST))) || q.may_at(r, b, key) {
+        if key == NO_KEY || (b && self.t.kept.iter().any(|f| r >= f.from && f.args.same(&Args { layout: self.x.layout, ..FIRST }))) || q.may_at(r, b, key) {
             return Ok(false);
         }
         if cfg!(feature = "audit_reach") {
@@ -1463,7 +1442,7 @@ impl Solver<'_, '_> {
         x.target_ratio = r;
         x.beneficiate = Some(b);
         self.t.frames = 0;
-        eval_frame(self.py, self.p, &x, FIRST, &mut self.t)
+        eval_frame(self.py, self.p, &x, Args { layout: x.layout, ..FIRST }, &mut self.t)
     }
 }
 
@@ -1475,6 +1454,65 @@ macro_rules! gt {
 }
 macro_rules! pw {
     ($e:expr) => { match $e { Some(v) => v, None => return Ok(Err("pow")) } };
+}
+
+/// The best of the ratio's search for each electric layout (calc's `_layouts_searched`),
+/// the first of equals.
+///
+/// A layout none of whose missions beats `known`, or the best of the other, is not
+/// searched: `Parsed::reaches` asks that of the whole search at once.
+fn search_each(py: Python<'_>, p: &Parsed, x: evaluator::Cand, fl: Option<&reach::Flight>,
+               mut known: Option<(f64, f64)>, mut trace: Option<Vec<Ev>>) -> PyResult<(Ans, u64, Option<Vec<Ev>>)> {
+    let Some(sp) = &p.search else { return Ok((Err("not_exact"), 0, None)) };
+    let audit = cfg!(feature = "audit_reach");
+    let both = [evaluator::ONE, evaluator::TWO];
+    let each = if !(p.flown && evaluator::splits_layout(&p.r, &p.c, &x, p.flown)) {
+        std::slice::from_ref(&x.layout)
+    } else if cfg!(feature = "planted_layout_defect") {
+        &both[..1]
+    } else {
+        &both[..]
+    };
+    let (mut best, mut best_key, mut n) = (None, NO_KEY, 0);
+    for &layout in each {
+        let x = evaluator::Cand { layout, ..x };
+        let out = match (fl, known) {
+            (Some(fl), Some(key)) if each.len() > 1 => p.reaches(&x, fl, known, 1.0) == Some(false) && key != NO_KEY,
+            _ => false,
+        };
+        if out && !audit {
+            continue;
+        }
+        let reach = fl.and_then(|fl| reach::Reach::new(p, &x, fl, None));
+        let solver = |reach, known, trace| Solver {
+            py, p, x, t: Tally { frames: 0, trace, kept: Vec::with_capacity(16) }, candidates: 0,
+            tried: Vec::with_capacity(32), near: None, reach, known,
+        };
+        let mut sv = solver(reach, known, trace.take());
+        let a = search(&mut sv, sp)?;
+        if audit && sv.reach.is_some() {
+            let b = search(&mut solver(None, None, None), sp)?;
+            if format!("{a:?}") != format!("{b:?}") {
+                return Err(PyTypeError::new_err(format!("audit_reach: a search that leaves ratios out has {a:?} and one that does not {b:?}")));
+            }
+        }
+        n += sv.candidates;
+        trace = sv.t.trace.take();
+        let a = match a { Ok(a) => a, Err(why) => return Ok((Err(why), n, trace)) };
+        let key = selection_key(&a, p.on_profit);
+        if out && key_gt(key, known.unwrap_or(NO_KEY)) != Some(false) {
+            return Err(PyTypeError::new_err(format!("audit_reach: layout {layout} was out of reach of {known:?} and has {key:?}")));
+        }
+        match key_gt(key, best_key) {
+            Some(true) => (best, best_key) = (a, key),
+            Some(false) => {}
+            None => return Ok((Err("nan"), n, trace)),
+        }
+        if a.is_some() && known.is_none_or(|k| key_gt(key, k) == Some(true)) {
+            known = Some(key);
+        }
+    }
+    Ok((Ok(best), n, trace))
 }
 
 /// `evaluate_combo(key_only=True)`'s search, line for line: the unconcentrated
