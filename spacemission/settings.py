@@ -1039,7 +1039,8 @@ class CalcConfig:
     # Where every hub's own finished result is, {} for the hub's name.  A solar system
     # run takes each asteroid's row from them in place of flying it to all seven again:
     # the same bytes, hours sooner.  They must be this model's, on the same catalog and
-    # settings, and a few are flown again to hold them to it.  "" flies everything.
+    # settings; some are flown again to check, which can miss a setting that moves only a
+    # few missions.  "" flies everything.
     # Read at `solar_system` only.
     hub_results:               str   = ""
     # How much a hub grows a year while asteroids bring it all it wants: 0.05 is 5%.

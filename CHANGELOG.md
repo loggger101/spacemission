@@ -294,9 +294,12 @@ and a price of its own. The furthest is one at `lunar_surface`, 28% dearer.
   table. With it off all 7,327 cells of the three tables are what they were without it.
 - **It can take the seven hubs' finished results in place of flying them again**
   (`hub_results`, a path with `{}` for the hub's name; "" by default, which flies). Each
-  asteroid's row is then read from its best hub's file. JOINED Files of another version,
-  place or catalog are refused, and five asteroids a hub are flown again and have to come out
-  the same to the bit, which is what finds a result of other settings or prices.
+  asteroid's row is then read from its best hub's file. Held to a run that flew everything:
+  19,961 asteroids, 40,236,610 bytes, and the three economy tables, all the same but for the
+  day; 6 minutes in place of 19 on the same busy computer. Files of another version, place or
+  catalog are refused, and 60 asteroids a hub are flown again and have to come out the same to
+  the bit. That finds most other settings, a contingency of 0.2000001 among them, and can miss
+  one that moves few missions.
 - `DESTINATIONS` and `HUBS` name them; `DELIVERY_ARCHITECTURES` still has eight rows, since
   nothing is delivered to the solar system itself.
 

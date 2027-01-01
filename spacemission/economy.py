@@ -112,7 +112,7 @@ def config_check(config: Any) -> None:
 # The columns a hub's result is picked by, and the ones it is held to.
 PICKED_BY = ["designation", "total_cost_usd", "gross_value_usd", "profit_usd"]
 HELD_TO = ["delivery_destination", "pipeline_version"]
-FLOWN_AGAIN = 5                 # asteroids a hub
+FLOWN_AGAIN = 60                # asteroids a hub, a second's work or two
 
 
 def joined(asteroids: pd.DataFrame, sites: list, config: Any) -> pd.DataFrame:
@@ -124,8 +124,10 @@ def joined(asteroids: pd.DataFrame, sites: list, config: Any) -> pd.DataFrame:
     numbers, since a CSV read with "round_trip" gives back every bit.
 
     Refused are results of another version or place, or with an asteroid this run has
-    not got.  Other settings or prices show in no column, so a few asteroids a hub are
-    flown again, and must come out the same to the bit.
+    not got.  Other settings or prices show in no column, so `FLOWN_AGAIN` asteroids a hub
+    are flown again, and must come out the same to the bit.  That finds a setting most
+    missions feel, and can miss one that moves a few: spaceruns, which holds a whole run to
+    one commit, is what rules that out.
     """
     at = {name: n for n, name in enumerate(asteroids["designation"].astype(str))}
     if len(at) != len(asteroids):
@@ -162,7 +164,7 @@ def joined(asteroids: pd.DataFrame, sites: list, config: Any) -> pd.DataFrame:
         del rows
     out = pd.concat(parts).sort_index()
     out = out.drop(columns=calc.TAGS).assign(**{c: r[out.index] for c, r in ratios.items()})
-    return out.reset_index(drop=True)
+    return out.reset_index(drop=True).copy()        # one piece, where a CSV reads as many
 
 
 def _read(path: str, columns: Optional[List[str]] = None) -> pd.DataFrame:
