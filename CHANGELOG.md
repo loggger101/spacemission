@@ -298,7 +298,7 @@ and a price of its own. The furthest is one at `lunar_surface`, 28% dearer.
 ### Faster
 
 Everything above made an asteroid 70 to 100 times the work it was in 0.6.0. It takes a
-thirty-fifth of that time now, in three rounds.
+fortieth of that time now, in three rounds.
 
 - **What cannot win is not flown.** Once an asteroid has a mission, each design the bound
   leaves open is asked again, more closely, whether anything it can fly is better. Since the
@@ -317,12 +317,16 @@ thirty-fifth of that time now, in three rounds.
   (`_every_rig`), and again when something a tenth better is found.
 - **The question knows that an asteroid runs out**: a small one cannot fill a long programme
   of big loads, so what is paid once has fewer missions to be spread over.
+- **One electric stage and two units each have a ratio search of their own**
+  (`_layouts_searched`, third round). Every ratio was solved for both: at `mars_orbit` the
+  two units took more than half of that time and won one ratio in 28. Their search is not
+  made where nothing in it can beat the other's best.
 - **An electric stage at its least** (above) is solved in two tries and not up to thirty, and
   is what the bound takes it to be, so more is ruled out.
 - **The load search is in Rust**, and a design's steps hand on plain fields and not lists of
   names.
-- **Two searches go in another order**, and a third looks further, the only parts of this
-  that can change an answer besides that stage:
+- **Two searches go in another order, a third looks further and a fourth is made twice**,
+  the only parts of this that can change an answer besides that stage:
   - a bigger hold is looked for from the best mission with a smaller one, at its burn and on
     its power, the sizes nearest its rig first, and only where it comes within
     `_HOLD_WITHIN` (1.5) of it. It was a search of its own from nothing;
@@ -330,7 +334,9 @@ thirty-fifth of that time now, in three rounds.
     outwards. It went from the configured size;
   - a ship on a reactor is looked for from a little worse than the best on solar power
     (`_SUPPLY_WITHIN`, 1.1), since searching its load helps it more. 16 of 4,748 missions
-    were up to 3.8% worse without, and none is worse with it.
+    were up to 3.8% worse without, and none is worse with it;
+  - the ratio's search for each layout, above: of 791,050 missions 101 are better, by 3.8%
+    at the most, and 23 worse, by 0.9% at the most. None is lost and no best case moves.
 
 **Measured** in Rust on 12 processes, as the milliseconds each asteroid past the first 600
 adds to a stride of 20,000:
@@ -354,14 +360,14 @@ time for every sixteenth asteroid of the catalog:
 
 | destination | third round | and tuned | second round | third, tuned |
 |---|---|---|---|---|
-| `cislunar` | -37% | -48% | 590 s | 284 s |
-| `geo` | -49% | -58% | 660 s | 268 s |
-| `mars_orbit` | -40% | -49% | 848 s | 425 s |
-| `gto` | -43% | -53% | 674 s | 277 s |
-| `leo` | -42% | -52% | 427 s | 185 s |
-| `lunar_surface` | -45% | -54% | 290 s | 134 s |
-| `mars_surface` | -38% | -47% | 289 s | 146 s |
-| `earth_surface` | -36% | -44% | 517 s | 168 s |
+| `cislunar` | -50% | -58% | 590 s | 207 s |
+| `geo` | -59% | -65% | 660 s | 210 s |
+| `mars_orbit` | -54% | -60% | 848 s | 311 s |
+| `gto` | -54% | -61% | 674 s | 227 s |
+| `leo` | -51% | -58% | 427 s | 156 s |
+| `lunar_surface` | -55% | -61% | 290 s | 113 s |
+| `mars_surface` | -47% | -54% | 289 s | 125 s |
+| `earth_surface` | -42% | -48% | 517 s | 152 s |
 
 Tuned is the same engine built with a recording of what it does most
 (`-Cprofile-generate`, `-Cprofile-use`). It gives the same bits. The engine of this release

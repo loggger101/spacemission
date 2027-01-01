@@ -72,6 +72,10 @@ For spacemission 0.7.0.
   - The loop works out the second half of a combo's bound only where the closer test has no
     answer. It ruled out next to nothing more, and the better first guess it gave saved less
     than it cost.
+  - `search_each` searches the ratio for one electric stage and for two units apart, as
+    calc does, and `Reach` prices only the layout a candidate holds. So one question
+    leaves out the whole search for the other. Asking it at each ratio instead cost as
+    much as the solve it saved.
   - The closer test knows that the rock runs out: a programme digs no more than the body
     has (`body_kg`), so a long one of big loads has fewer missions to spread what it pays
     once over. Worth 4% to 5% at `lunar_surface` and `earth_surface`, and little elsewhere.

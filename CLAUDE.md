@@ -449,7 +449,10 @@ there first. `rust.yml` runs the check on Linux.
   repair is solved without it from the top (`_may_finish`), and a refinement
   centre skips a rescued rung (`_exact`). Discarding a rescued answer on the
   way out is too late: it has already beaten the ordinary one inside. A held layout is not a bound on the pass-by-pass one, so all
-  three solves stay.
+  three solves stay where one candidate is solved alone. The ratio's search goes by
+  layout instead since calc 1.52.0, one stage and then two units (`_layouts_searched`,
+  `search_each` in `frame.rs`): a change to either is made in both, and a third place
+  that solves a layout's candidates is a second answer to which one flies.
 - **A capped rung the Rust ladder sells never enters `cap_by_programme`**
   (calc 1.49.2): calc seeds the winner's entry from the ladder's answer, so
   a change to how `_price_programme` builds that entry changes both.
@@ -553,6 +556,8 @@ cheap items; the ranking changes. Each of these looks like a win and is closed:
 | asking which designs can win once more, of only the rigs a step from the best | costs what it saves: those rigs are where the designs left are close |
 | the yearly limit of a hub, line by line in `reach.rs` | closes almost none of the gap between what it asks and what is flown: 0.780 to 0.788 of it. What stops a long programme is that the rock runs out, which it knows now |
 | flying the usual rig before the configured one | about 5%, and other answers for a few asteroids |
+| one electric stage or two units picked before the solve, by what each weighs at the load | 22% faster, and 309 missions of 4,678 worse, by up to four times, with 70 lost |
+| the load search held to the layout that won | 1% to 2%, within the noise |
 | keeping each setting's grid of combos longer | it is rebuilt about 260 times a process and not once a search: a second in all |
 
 **Branch-and-bound over combos is in** (calc 1.41.0, `_combo_key_bound`,
