@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """The combo loop in Rust (calc 1.49.8, L2 of COMBO_LOOP.md): its shadow and timing.
 
-    python rust/es_core/loop_ab.py [--expect-defect] [--bodies A,B,...] OUT_DIR ROWS [stage4 flags...]
+    python rust/es_core/loop_ab.py [--expect-defect] [--bodies A,B,...] [--set F=V ...] OUT_DIR ROWS [stage4 flags...]
 
 Rust mode, in-process, one worker (OUT_DIR must hold Stage 1-3 outputs and is
 written to).  Every body is evaluated twice, with the native loop
@@ -12,6 +12,10 @@ value) never reaches it in either arm.  The saving is the summed difference of t
 share of the Python arm.  `--expect-defect` (a `planted_loop_skip` build,
 whose native loop never flies a body's first Delta-v option, or a
 `planted_prep_defect` one, whose handles launch a combo at a price one ulp off,
+or a `planted_start_defect` one, whose rig sizes start from too good a key,
+or a `planted_hold_defect` one, whose pieces of hold come up on no launch,
+or a `planted_reach_defect` or `planted_range_defect` one, whose closer test rules
+out too much, for one rig or for a range of them,
 or a `planted_link_defect` one, whose winner loses its `volume_fits` mark)
 exits 0 only if some result differs, or some native winner's full evaluation
 differs from its key (`_check_winner`, which raises in a real run).  A run in which the native loop answered no body fails:
@@ -19,7 +23,9 @@ it compared nothing.
 
 `--bodies` compares those designations and no others: a path a stride almost
 never meets needs its bodies named (`volume_fits` is marked by a repair on 18
-of 803,331 beneficiated cislunar winners, calc 1.49.16).
+of 803,331 beneficiated cislunar winners, calc 1.49.16).  `--set` moves a
+config field stage4 has no flag for.  Rig sizes are searched under
+`--rig-search`, `--burn-search` and `--load-search`, which stage4 leaves off by default.
 """
 import math
 import os
@@ -37,6 +43,11 @@ if "--bodies" in sys.argv:
     _at = sys.argv.index("--bodies")
     BODIES = sys.argv[_at + 1].split(",")
     del sys.argv[_at:_at + 2]
+SET = []
+while "--set" in sys.argv:
+    _at = sys.argv.index("--set")
+    SET.append(sys.argv[_at + 1].split("=", 1))
+    del sys.argv[_at:_at + 2]
 if EXPECT:
     # calc refuses a planted es_core at import; attach it below instead
     os.environ["ECONOMICSPACE_RUST"] = "0"
@@ -52,6 +63,14 @@ if calc._ES_CORE is None:
 if calc._ES_CORE.planted_defect() != EXPECT:
     raise SystemExit("build mismatch: planted_defect()=%s, --expect-defect=%s"
                      % (calc._ES_CORE.planted_defect(), EXPECT))
+
+for _name, _value in SET:
+    if not isinstance(getattr(calc.CONFIG, _name), bool) or _value not in ("True", "False"):
+        raise SystemExit("--set takes a switch and True or False: %s=%s" % (_name, _value))
+    if _name in ("use_beneficiation", "optimise_programme_scale", "search_rig_size",
+                 "search_burn_time", "search_load"):
+        raise SystemExit("--set: stage4's own flags write %s after this would" % _name)
+    setattr(calc.CONFIG, _name, _value == "True")
 
 if BODIES:
     _load = calc.load_all_catalogs

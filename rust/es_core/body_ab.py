@@ -34,6 +34,9 @@ if calc._ES_CORE is None:
     calc._ES_CORE = es_core
     calc._rust_counters = lambda: (0,) * len(calc._RUST_COUNTER_NAMES)
     calc._report_rust_counters = lambda totals: None
+    # the model stops on the first winner the fault changes (calc 1.52.0's do), and
+    # this is to count the handles
+    calc._check_winner = lambda *a, **k: None
 if calc._ES_CORE.planted_defect() != EXPECT:
     raise SystemExit("build mismatch: planted_defect()=%s, --expect-defect=%s"
                      % (calc._ES_CORE.planted_defect(), EXPECT))
@@ -55,9 +58,9 @@ def lines(handle):
     return out
 
 
-def shadow(row, combos, config, bulk, ops_df, phases, markets, ctx, mode, refinery):
+def shadow(row, combos, config, bulk, ops_df, phases, markets, ctx, mode, refinery, kept):
     """calc's `_native_body`, held to a handle built from the body's dicts."""
-    got = ORIG(row, combos, config, bulk, ops_df, phases, markets, ctx, mode, refinery)
+    got = ORIG(row, combos, config, bulk, ops_df, phases, markets, ctx, mode, refinery, kept)
     n["bodies"] += 1
     if got is None:
         return got

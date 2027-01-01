@@ -79,6 +79,8 @@ from . import _runtime
 # IMPORTS & CONFIGURATION
 # ─────────────────────────────────────────────────────────────────────────────
 import contextlib
+import copy
+import dataclasses
 import functools
 import math
 import multiprocessing as mp
@@ -96,7 +98,7 @@ import pandas as pd
 from . import ready, trajectory, writing
 from .checking import (_WARNINGS, _warn, destination_check, integrity_check,
                        market_config_check, phase_price_check)
-from .loading import load_all_catalogs
+from .loading import load_all_catalogs, load_prices
 from .settings import CalcConfig
 from .trajectory import (A_MARS_AU, asteroid_transfer_options_km_s,
                          earth_entry_speed_km_s)
@@ -202,6 +204,7 @@ from spacemission.cargo import (  # noqa: E402
     phase_market_key, phase_market_kg, asteroid_phase_table,
     saturation_price_multiplier, _delivery_window_yr, _capped_sale_value,
     optimal_payload_mix, asteroid_best_phase_usd_per_kg, RARE_METAL_ELEMENTS,
+    Rock, rock_apart, rock_refinery, makeup_record, _MAKEUP_COL,
     FRACTION_TO_MINERAL, _INSEPARABLE, _RESIDUAL_PHASE, _PHASE_MARKET_ALIAS,
 )
 
@@ -860,6 +863,14 @@ assert all("window_phasing_au" in a for a in DELIVERY_ARCHITECTURES.values()), (
     % sorted(k for k, a in DELIVERY_ARCHITECTURES.items()
              if "window_phasing_au" not in a))
 
+# Every place in space that buys, and all of them at once as one economy (economy.py):
+# what `delivery_destination` may be.  Nothing is delivered to "solar_system" itself,
+# so it has no architecture; a run of it is a run to each hub.
+HUBS = tuple(name for name, arch in DELIVERY_ARCHITECTURES.items()
+             if not arch["returns_to_earth"])
+SOLAR_SYSTEM = ready.SOLAR_SYSTEM
+DESTINATIONS = (*DELIVERY_ARCHITECTURES, SOLAR_SYSTEM)
+
 
 _ARCH_BY_RAW_KEY: Dict[Any, dict] = {}
 
@@ -1021,6 +1032,10 @@ def asteroid_dv_options(
     modes = [False]
     if config.use_aerocapture_return and arch["aero_allowed"]:
         modes = [True, False] if config.optimise_architecture_per_asteroid else [True]
+    # A landing stage is sized for one way down, so only that one is offered.
+    landing = getattr(config, "_landing", None)
+    if landing is not None:
+        modes = modes[:1]
 
     options = asteroid_transfer_options_km_s(
         asteroid_row.get("semi_major_axis_au"),
@@ -1031,6 +1046,8 @@ def asteroid_dv_options(
     out: List[Dict[str, object]] = []
     for aero in modes:
         leg = arch["aero_leg"] if aero else arch["prop_leg"]
+        if landing is not None:
+            leg = landing.aero_leg if aero else landing.prop_leg
         offers: List[Dict[str, object]] = []
         for legs in options:
             if leg not in legs:
@@ -1054,6 +1071,8 @@ def asteroid_dv_options(
         offers.sort(key=lambda o: o["dv_out_m_s"] + o["dv_ret_m_s"])
         if not offers:
             dv_out, dv_ret = _dv_fallback_m_s(config, aero)
+            if landing is not None:
+                dv_ret = max(300.0, dv_ret - landing.dv_m_s)
             offers = [{"dv_out_m_s": dv_out, "dv_ret_m_s": dv_ret,
                        "rendezvous_apsis": "reference"}]
         for offer in (offers if config.offer_both_apsides else offers[:1]):
@@ -1114,20 +1133,28 @@ def _native_dv_options(asteroid_row: Row, config: CalcConfig) -> Optional[List[t
            config.offer_both_apsides, config.heat_shield_frac_of_payload,
            config.scale_tps_with_entry_speed, config.tps_reference_entry_km_s,
            config.tps_entry_speed_exponent, gate, config.default_rotation_period_h)
-    if c.get("key") != key:
+    landing = getattr(config, "_landing", None)
+    if c.get("key") != key or c.get("landing") != landing:
         arch, native = delivery_architecture(key[0]), None
         modes = [False]
         if key[1] and arch["aero_allowed"]:
             modes = [True, False] if key[2] else [True]
+        if landing is not None:
+            modes = modes[:1]
         # an int here only ever meets floats, and ends as one
         if all(type(key[k]) in (float, int) for k in (3, 5, 7, 8, 10)):
             consts = {n: float(getattr(trajectory, n)) for n in _DV_CONSTS}
+            if landing is not None:
+                # the same legs with the landing's burn left out of them
+                consts.update(
+                    DV_NRHO_TO_LUNAR_SURFACE_KM_S=float(trajectory.DV_NRHO_TO_LLO_KM_S),
+                    DV_MARS_RETROPROP_KM_S=0.0, DV_MARS_POWERED_DESCENT_KM_S=0.0)
             native = _ES_CORE.DvOptions(
                 dict(consts, _G_SI=_G_SI),
                 [(m, arch["aero_leg"] if m else arch["prop_leg"]) for m in modes],
                 key[3], bool(key[4]), key[5], (key[7], key[8]) if key[6] else None,
                 key[10] if gate else None)
-        c.update(key=key, native=native)
+        c.update(key=key, native=native, landing=landing)
     if c["native"] is None:
         return None
     get = asteroid_row.get
@@ -1138,6 +1165,208 @@ def _native_dv_options(asteroid_row: Row, config: CalcConfig) -> Optional[List[t
 
 
 _DV_OPTIONS_ORIGINAL = asteroid_dv_options
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# LANDING ON A ROCKET  (calc 1.52.0)
+# ─────────────────────────────────────────────────────────────────────────────
+# Until calc 1.52.0 the last burn to a surface was flown on the engine of the
+# cruise.  Every leading mission to the Moon and Mars cruises on an ion engine,
+# whose thrust is a few newtons; 70 tonnes on the Moon weigh 110,000.  So the
+# landing is a stage of its own: rocket fuel that rides from Earth to the asteroid
+# and back, in proportion to what it sets down.
+#
+# It enters as the mass it is, on top of the return vehicle's own: `landing_config`
+# hands the search a config whose return vehicle is that much heavier, and every
+# solver, bound and pre-filter then reads one mass.  Only the price has to know the
+# two apart, and `_landing` tells it.
+
+# Stage 3's row for the fuel: what the Moon landers that carried people burned,
+# and it keeps for years.
+LANDING_PROPELLANT = "MMH / NTO  (hypergolic)"
+
+
+class Landing(NamedTuple):
+    """The stage that sets the cargo down, beside the return vehicle's own mass."""
+    fixed_kg:    float      # with an empty hold
+    per_payload: float      # and for each kilogram of cargo
+    usd_per_kg:  float
+    dv_m_s:      float      # the burn it flies, taken off the cruise engine
+    aero_leg:    Optional[str]
+    prop_leg:    str
+
+    def kg(self, payload_kg: float) -> float:
+        """The stage's mass under a cargo."""
+        return self.fixed_kg + self.per_payload * payload_kg
+
+
+_LANDING_RUN: Dict[str, Any] = {}
+
+
+def _landing_stage(config: CalcConfig, propellants: pd.DataFrame,
+                   ops_df: pd.DataFrame) -> Landing:
+    """The landing stage for `config`'s destination, which has a surface."""
+    s = max(0.0, float(config.return_structure_frac_of_payload))
+    d0 = float(config.return_vehicle_dry_kg)
+    arch = delivery_architecture(config.delivery_destination)
+    through_air = bool(config.use_aerocapture_return and arch["aero_allowed"])
+    if arch["aero_allowed"]:
+        legs = ("ret_mars_entry_aero", "ret_mars_low_orbit_prop")
+        dv = 1_000.0 * (trajectory.DV_MARS_RETROPROP_KM_S if through_air
+                        else trajectory.DV_MARS_POWERED_DESCENT_KM_S)
+        landed = float(config.mars_landed_fraction)
+        if through_air and landed > 0.0:
+            # everything that enters, less the cargo, its structure and its shield
+            whole = 1.0 / (landed * (1.0 + float(config.heat_shield_frac_of_payload)))
+            return Landing(0.0, max(0.0, whole - 1.0 - s),
+                           float(config.mars_entry_system_usd_per_kg), dv, *legs)
+    else:
+        legs = (None, "ret_lunar_orbit_prop")
+        dv = 1_000.0 * trajectory.DV_LUNAR_DESCENT_KM_S
+    rows = propellants[propellants["name"] == LANDING_PROPELLANT]
+    if rows.empty:
+        raise KeyError("Stage 3 has no %r row to land on" % LANDING_PROPELLANT)
+    fuel = _row_to_dict(rows.iloc[0])
+    tank = (float(fuel["tank_kg_per_L"]) / float(fuel["density_kg_per_L"])
+            if config.model_tank_mass else 0.0)
+    f = (math.exp(dv / (float(fuel["isp_vac_s"]) * G0_M_S2)) - 1.0) * (1.0 + tank)
+    tank_usd = _ops_cost_constants(ops_df)[10]
+    usd = (float(fuel["cost_usd_per_kg"]) + tank * tank_usd) / (1.0 + tank)
+    return Landing(f * d0, f * (1.0 + s), usd, dv, *legs)
+
+
+def landing_config(config: CalcConfig, catalogs: Dict[str, pd.DataFrame]) -> CalcConfig:
+    """`config` with the landing stage's mass on its return vehicle, or itself where
+    nothing lands or `land_on_rockets` is off."""
+    if (not config.land_on_rockets or getattr(config, "_landing", None) is not None
+            or not delivery_architecture(config.delivery_destination).get("needs_lander")):
+        return config
+    run, propellants, ops_df = _LANDING_RUN, catalogs["propellants"], catalogs["ops"]
+    if (run.get("propellants") is not propellants or run.get("ops") is not ops_df
+            or run.get("config") != vars(config)):
+        stage = _landing_stage(config, propellants, ops_df)
+        out = copy.copy(config)
+        out.return_vehicle_dry_kg = float(config.return_vehicle_dry_kg) + stage.fixed_kg
+        out.return_structure_frac_of_payload = max(
+            0.0, float(config.return_structure_frac_of_payload)) + stage.per_payload
+        out._landing = stage
+        run.clear()
+        run.update(propellants=propellants, ops=ops_df, config=dict(vars(config)), out=out)
+    return run["out"]
+
+
+def _landing_discount(config: CalcConfig, payload_kg: float,
+                      capsule_per_kg: float) -> float:
+    """What to take off a return vehicle priced as if all of it were lander."""
+    stage = getattr(config, "_landing", None)
+    if stage is None:
+        return 0.0
+    return stage.kg(payload_kg) * (capsule_per_kg - stage.usd_per_kg)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# FUEL DEPOTS  (calc 1.52.0)
+# ─────────────────────────────────────────────────────────────────────────────
+# Two of them.  In low orbit, a ship is filled by several launches: that is the
+# vehicle table with rows that lift 2, 4 and 8 times as much (`candidate_combos`).
+# Where the cargo is delivered, the ship is refuelled and flies again: that is a
+# line of the programme's cost (`_mission_cost_tail`), and the mission is the one
+# solved already, because the way out from the depot is the way home flown
+# backwards and is taken only where it needs no more fuel than the first way out.
+_FREIGHT_RUN: Dict[str, Any] = {}
+
+
+def freight_usd_per_kg(minerals: pd.DataFrame) -> Optional[float]:
+    """What it costs to send a kilogram from Earth to where `minerals` is priced.
+
+    Read back out of the prices, so that a ship's fuel pays exactly what the goods
+    it competes with do: Stage 2 adds a commodity's use there times this to its
+    price on Earth.  The most any row says, because a row that can be made there is
+    capped.  None where nothing is priced that way, which is Earth itself.
+    """
+    need = ("in_space_utility", "price_before_processing_usd_per_kg",
+            "terrestrial_price_usd_per_kg")
+    if not set(need) <= set(minerals.columns):
+        return None
+    use, there, here = (pd.to_numeric(minerals[c], errors="coerce") for c in need)
+    kept = use > 0.0
+    if "value_route" in minerals.columns:
+        kept &= minerals["value_route"] == "used in space"
+    if not kept.any():
+        return None
+    out = float(((there - here) / use)[kept].max())
+    return out if math.isfinite(out) and out > 0.0 else None
+
+
+def depot_config(config: CalcConfig, catalogs: Dict[str, pd.DataFrame]) -> CalcConfig:
+    """`config` with the freight price to its depot, or itself where no ship is
+    flown again: `reuse_ships` off, a surface, or Earth."""
+    if not config.reuse_ships or getattr(config, "_freight", None) is not None:
+        return config
+    arch = delivery_architecture(config.delivery_destination)
+    if arch["returns_to_earth"] or arch.get("needs_lander"):
+        return config
+    run, minerals = _FREIGHT_RUN, catalogs["minerals"]
+    if run.get("minerals") is not minerals or run.get("config") != vars(config):
+        out, usd = config, freight_usd_per_kg(minerals)
+        if usd is not None:
+            out = copy.copy(config)
+            out._freight = usd
+        run.clear()
+        run.update(minerals=minerals, config=dict(vars(config)), out=out)
+    return run["out"]
+
+
+def launch_counts(config: CalcConfig) -> List[int]:
+    """How many launches the search fills a ship with: 1, 2, 4 and so on, and the most."""
+    most = max(1, int(config.max_launches_per_ship))
+    out = [1]
+    while 2 * out[-1] <= most:
+        out.append(2 * out[-1])
+    if out[-1] < most:
+        out.append(most)
+    return out
+
+
+def _launches_for(mass_kg: float, leo_cap: float, most: int) -> int:
+    """How many of a ship's `most` launches, which lift `leo_cap` together, it takes
+    to bring up `mass_kg`."""
+    if most <= 1:
+        return 1
+    return max(1, min(most, math.ceil(mass_kg / (leo_cap / most) * (1.0 - 1e-9))))
+
+
+@functools.lru_cache(maxsize=4096)
+def _ships_built(campaigns: int, per_rig: int, slots_away: int, trips: int,
+                 rigs_too: bool) -> Tuple[int, int]:
+    """How many new ships `campaigns` launches in a row take, where a ship is back
+    for the launch `slots_away` later and is good for `trips` flights; and how many
+    of the others bring a new rig, which every `per_rig`-th launch does.
+
+    Each launch takes the ship that has been back longest.  Without `rigs_too` a
+    ship that is back has no room for a rig's fuel, and the rig comes on a new one.
+    """
+    built, rigs, ready = 0, 0, []
+    for j in range(campaigns):
+        rig = j % per_rig == 0
+        if not ready or ready[0][0] > j or (rig and not rigs_too):
+            built, flown = built + 1, 1
+        else:
+            rigs += rig
+            flown = ready.pop(0)[1] + 1
+        if flown < trips:
+            ready.append((j + slots_away, flown))
+    return built, rigs
+
+
+def _launch_slots(cadence_yr: float, config: CalcConfig) -> int:
+    """How many campaigns in a row fit in `programme_launch_years`; 0 where a
+    programme ends with its first rigs."""
+    span = float(config.programme_launch_years)
+    if not (span > 0.0 and cadence_yr > 0.0 and config.optimise_programme_scale
+            and config.model_programme_calendar):
+        return 0
+    return 1 + int(span // cadence_yr)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1523,7 +1752,40 @@ def _vehicle_consts(vehicle: Row) -> Tuple[float, float, bool]:
                if fairing_m3 is not None and not pd.isna(fairing_m3)
                else DEFAULT_FAIRING_VOLUME_M3)
     leo_cap = float(vehicle.get("payload_leo_kg", 0) or 0)
+    # calc 1.52.0: what a ship filled by several launches may weigh.  The fairing stays
+    # one rocket's, and `_hold` says how many of them the hold comes up in.
+    leo_cap *= _launches_of(vehicle)
     return fairing, leo_cap, (math.isfinite(leo_cap) and leo_cap > 0)
+
+
+def _launches_of(vehicle: Row) -> int:
+    """How many launches this row fills a ship with, 1 for a Stage 3 row."""
+    return int(vehicle.get("launches") or 1)
+
+
+def _hold(vehicle: Row, fairing_m3: float, config: CalcConfig, aero: bool) -> Tuple[float, int]:
+    """(m3 of cargo a piece of the hold takes, how many pieces there may be).
+
+    One piece, a share of one fairing, on a ship that lands or brakes in the air.
+    One that stays in orbit is joined there from a piece a launch.  `_hold_over` says
+    what a row with a hold in pieces leaves to the row before it.
+    """
+    arch = delivery_architecture(config.delivery_destination)
+    whole = aero or arch["returns_to_earth"] or arch.get("needs_lander")
+    return (config.hold_fairing_share * fairing_m3,
+            1 if whole else int(vehicle.get("hold_pieces") or 1))
+
+
+def _hold_over(vehicle: Row) -> int:
+    """A mission this row answers has more pieces of hold than this: with no more, it
+    is the mission of the row with a smaller hold."""
+    return int(vehicle.get("hold_over") or 0)
+
+
+def _hold_dict(vehicle: Row, fairing_m3: float, config: CalcConfig) -> Dict[str, Any]:
+    """`_hold` as es_core's combo has it, which knows for itself what `aero` does."""
+    piece_m3, most = _hold(vehicle, fairing_m3, config, False)
+    return dict(hold_piece_m3=piece_m3, hold_most=most, hold_over=_hold_over(vehicle))
 
 
 def _prefilter_propellant_consts(
@@ -1758,6 +2020,7 @@ def _ep_units_kg(
     tank_frac:         float,
     isru:              bool,
     layout:            Optional[str] = None,
+    bare_ret_kg:       Optional[float] = None,
 ) -> Tuple[float, float, float, float, float]:
     """Two electric units, one per leg, or one shared stage flown home,
     whichever costs less launch mass (`separate_ep_units`, rc-246).
@@ -1781,6 +2044,20 @@ def _ep_units_kg(
     the dry return mass.  The return leg therefore gets the longer burn and
     the smaller unit.
 
+    THE RETURN UNIT FLIES ITSELF HOME (calc 1.52.0, `size_ep_on_flown_load`).
+    That split takes both fuels as given, and a lighter return unit needs less
+    of both.  With x left out there and y flown home, b = b0 + back y the
+    return fuel and a the outbound, a = a0 + push (x + w y), the units burn for
+    their time where P a / x + P b / y = 1.  The least x + w y on that curve is
+    where y / x = sqrt(b0 / (w a)), so
+        t_ret / t_out = b sqrt(w / b0) / sqrt(a),
+    the same split but for b0, `bare_ret_kg`: the return fuel less what the
+    unit itself takes.  Where the load fills the rocket a is the rocket's and
+    the load takes up what the units leave, and the least is in the same place.
+    On b the unit was sized as if its own ride cost nothing: with a light load
+    and a long way home most of the fuel was for the engine that burned it, the
+    two weighed two or three times what they had to, or never closed.
+
     Never lighter than the shared stage on the same loads: by Cauchy-Schwarz,
     m_o / t_o + m_r / t_r >= (m_o + m_r) / (t_o + t_r), on power and on thrust
     alike.  So the pre-filter's and the combo bound's shared-stage floor stays
@@ -1802,7 +2079,10 @@ def _ep_units_kg(
     w_ret = 1.0 + tps_frac + ((tank_frac + (0.0 if isru else 1.0))
                               * k_ret * (1.0 + tps_frac) * (r_ret - 1.0))
     a_out = math.sqrt(m_out)
-    a_ret = math.sqrt(w_ret * m_ret)
+    if bare_ret_kg is not None and bare_ret_kg > 0.0:
+        a_ret = m_ret * math.sqrt(w_ret / bare_ret_kg)
+    else:
+        a_ret = math.sqrt(w_ret * m_ret)
     t_out = total_t * a_out / (a_out + a_ret)
     t_ret = total_t - t_out
     units = []
@@ -1857,6 +2137,219 @@ def _flown_propellant_kg(
                 + tank_frac * return_prop + (0.0 if isru else return_prop))
     return {"m_outbound_prop": out_load * k_out * (cascade["r_out"] - 1.0),
             "m_return_prop":   return_prop}
+
+
+# How closely `_stage_on_flown_load` closes on the stage, and the tries it has.
+_STAGE_RTOL   = 1e-6
+_STAGE_SOLVES = 30
+# How far past its thrust time the stage flown may burn: the sizing loop's own
+# tolerance.  A solve that ends further out ran out of passes with a stage sized
+# for another stack, and is refused (`size_ep_on_flown_load`).
+_BURN_RTOL    = 0.01
+
+
+def _unit_ride_kg(cascade: dict, tps_frac: float, unit_kg: float) -> float:
+    """The return fuel an electric unit of `unit_kg` takes for itself, as
+    `_flown_propellant_kg` burns it."""
+    return (float(cascade.get("k_ret", 1.0)) * (1.0 + tps_frac)
+            * (cascade["r_ret"] - 1.0) * unit_kg)
+
+
+def _stage_on_flown_load(
+    payload_kg:     float,
+    others_kg:      float,
+    vehicle_dry_kg: float,
+    structure_frac: float,
+    tps_frac:       float,
+    tank_frac:      float,
+    cascade:        Dict[str, float],
+    isru:           bool,
+    stage:          Callable[..., Tuple[float, float, float, float, float]],
+    layout:         Optional[str],
+) -> Optional[Tuple[float, float, float, float, float]]:
+    """The electric stage that flies this payload and itself, or None.
+
+    `stage(fuel, bare_ret_kg, layout)` sizes one for two legs' fuel and says
+    what share of it flies home; `others_kg` is the rest of the hardware.  A
+    stage is pushed by the fuel it burns, so its own mass is in what it is sized
+    on.  Feeding that back a sizing pass at a time adds a fixed share of the last
+    step, which for a stage near the heaviest that can fly is nearly all of it:
+    every step falls under the loop's one per cent while the stage is still a
+    tenth too small.
+
+    The fuel is linear in the mass left at the body and in the mass flown home,
+    and a unit's mass is linear in its fuel at a given thrust time, so both
+    masses are solved outright, for one stage and for two units at the split that
+    weighs least (`_ep_units_kg`): with q = P b0 and c = 1 - P push - P back that
+    is y = (q + v) / c, where
+        v^2 = P q (a0 + push w q / c) / (w (1 + P push / c)).
+    The next try prices them on the fuel they fly.  Where a kilogram of stage
+    burns fuel that takes a kilogram of stage, none is enough for its own,
+    whatever it carries.
+    """
+    k_ret = float(cascade.get("k_ret", 1.0))
+    k_out = float(cascade.get("k_out", 1.0))
+    # fuel per kilogram of stage: on the way home for one flown home, and on the
+    # way out for one left there, times `drag` for one that also flies home
+    back = k_ret * (1.0 + tps_frac) * (cascade["r_ret"] - 1.0)
+    push = k_out * (cascade["r_out"] - 1.0)
+    drag = 1.0 + tps_frac + (tank_frac + (0.0 if isru else 1.0)) * back
+    left = home = bare_out = bare_ret = 0.0
+    for tries in range(_STAGE_SOLVES):
+        fuel = _flown_propellant_kg(
+            payload_kg, others_kg + left, vehicle_dry_kg + home,
+            structure_frac, tps_frac, tank_frac, cascade, isru)
+        m_out, m_ret = fuel["m_outbound_prop"], fuel["m_return_prop"]
+        if tries == 0:
+            bare_out, bare_ret = m_out, m_ret
+        got = stage(fuel, bare_ret, layout)
+        kg, share = got[0], got[4]
+        if (abs(kg - (left + home)) <= _STAGE_RTOL * kg
+                and abs(kg * share - home) <= _STAGE_RTOL * kg):
+            return got
+        if not 0.0 < share < 1.0:
+            per_fuel = kg / (m_out + m_ret)
+            burns = push * drag + back if share else push
+            if not per_fuel * burns < 1.0:
+                return None
+            both = per_fuel * (bare_out + bare_ret) / (1.0 - per_fuel * burns)
+            left, home = (0.0, both) if share else (both, 0.0)
+            continue
+        per_ret = kg * share / m_ret
+        per_out = kg * (1.0 - share) / m_out
+        # A unit's mass per kilogram of fuel goes as one over its time, so
+        # `whole` is what it would be with all of the time, whatever the split.
+        whole = per_out * per_ret / (per_out + per_ret)
+        spare = 1.0 - whole * push - whole * back
+        if not spare > 0.0:
+            return None
+        q = whole * bare_ret
+        v = math.sqrt(whole * q * (bare_out + push * drag * q / spare)
+                      / (drag * (whole * push / spare + 1.0)))
+        home = (v + q) / spare
+        left = whole * home * (bare_out + push * drag * home) / v
+    return None
+
+
+def _ep_burn_yr(
+    m_outbound_prop: float,
+    m_return_prop:   float,
+    thrust_n:        float,
+    return_share:    float,
+    isp_s:           float,
+) -> float:
+    """Years the stage flown takes to burn the fuel flown, at its own thrust.
+
+    One stage burns both legs.  Two units burn one after the other, each its own
+    leg's fuel, and `return_share` splits the thrust as it does the mass: a
+    unit's array, PPU and thruster all go as its fuel over its time.
+    """
+    if 0.0 < return_share < 1.0:
+        return (ep_thrust_required_n(m_outbound_prop, isp_s, 1.0)
+                / (thrust_n * (1.0 - return_share))
+                + ep_thrust_required_n(m_return_prop, isp_s, 1.0)
+                / (thrust_n * return_share))
+    return (ep_thrust_required_n(m_outbound_prop + m_return_prop, isp_s, 1.0)
+            / thrust_n)
+
+
+def _flown_stage_floor(
+    pass1:          Dict[str, float],
+    sizing_consts:  Tuple[float, Optional[float], Optional[float],
+                          float, float, float],
+    ops:            Tuple[float, ...],
+    solar_w_per_kg: float,
+    structure_frac: float,
+    tps_frac:       float,
+    isru:           bool,
+    config:         CalcConfig,
+) -> Callable[[float, float], Tuple[float, float]]:
+    """`stage(m, plant_kg)`: the least electric stage a mission flying m carries.
+
+    calc 1.52.0, `size_ep_on_flown_load`.  Returns `(launch mass, watts)`, the
+    mass as `_payload_bound` counts it: a kilogram flown home is w kilograms at
+    the body, its shield, tank and return fuel with it.
+
+    WHY IT IS A FLOOR.  Every mission returned under that switch burns the fuel
+    it flies within `_BURN_RTOL` of `ep_target_thrust_yr`; one that would not is
+    refused.  A stage's mass goes as its fuel over its time, so with e the mass
+    of one that burns a kilogram in the longest time allowed, a stage is at
+    least e times the fuel flown.  That fuel is known from below: the stack is
+    the rig, `plant_kg`, the vehicle, what m adds to it and the stage itself, at
+    pass 1's burns, tanks and structure, which no later pass goes under.  So the
+    least stage W solves W = e x fuel(W), and nothing under it can fly.
+
+    ONE STAGE flown home (or left there, when neither unit nor stage comes back)
+    is linear in its fuel, so W is one division.  TWO UNITS, x left out there and
+    y flown home, burn within the time allowed only if e (a / x + b / y) <= 1,
+    whatever the split, with a the outbound fuel and b the return.  Both fuels
+    carry the units: with O the stack without them (the return fuel of all that
+    comes home in it) and D what flies home, a = push (O + x + w y) and
+    b = back (D + y).  With A = e push, B = e back and c = 1 - A - B that is
+
+        A (O + w y) / x + B D / y <= c
+
+    and the least of x + w y under it, the launch mass, is
+
+        (sqrt(A (O + w B D / c)) + sqrt(B D (w + A w / c)))^2 / c
+
+    at y = (B D + u) / c with the best u (the least of u p + q / u).  The least
+    of x + y, whose watts they are, has 1 for the lone w.  The lesser of the
+    layouts the settings allow is what is claimed.  Where a kilogram of stage
+    burns fuel that takes a kilogram of stage, no stage is enough and the answer
+    is infinite.
+
+    W and the watts rise with m and with `plant_kg` and are concave in them: O
+    and D are linear in both, and (sqrt(p) + sqrt(q))^2 is p + q and twice their
+    geometric mean; a least of concave functions is concave.  `_payload_bound`
+    needs both.
+    """
+    eff_used, thruster_kg_per_n, ppu_kg_per_kw = _ep_device_consts(
+        True, sizing_consts[1], sizing_consts[2], ops[3], ops[4], ops[6])
+    e_kg, e_w, _tn, _ty = _ep_stage_kg(
+        {"m_outbound_prop": 1.0, "m_return_prop": 0.0}, sizing_consts[4],
+        eff_used, solar_w_per_kg, ppu_kg_per_kw, thruster_kg_per_n, config)
+    longest = (1.0 + _BURN_RTOL) * (1.0 + _BOUND_REL)
+    e_kg = e_kg / longest
+    e_w = e_w / longest
+    r_ret = float(pass1["r_ret"])
+    ks = float(pass1["k_ret"]) * (1.0 + tps_frac)
+    back = ks * (r_ret - 1.0)                  # return fuel per kg flown home
+    push = float(pass1["k_out"]) * (float(pass1["r_out"]) - 1.0)
+    w = ks * (1.0 if isru else r_ret)
+    grow = 1.0 + max(0.0, structure_frac)
+    rig, d0 = config.mining_hardware_kg, config.return_vehicle_dry_kg
+    two = bool(config.separate_ep_units)
+    home = bool(two or config.carry_ep_home)
+    left_one = 1.0 - e_kg * (push * w + back if home else push)
+    out, ret = e_kg * push, e_kg * back        # what a kg out there, or flown home, needs
+    left_two = 1.0 - out - ret
+    if two and left_two > 0.0:
+        both = out * w / left_two
+        load_ret = w * ret / left_two
+        launch_ret, watts_ret = ret * (w + both), ret * (1.0 + both)
+
+    def stage(m: float, plant_kg: float) -> Tuple[float, float]:
+        """The least `(launch mass, watts)` under payload m."""
+        dry = grow * m + d0
+        others = rig + plant_kg + w * dry - m
+        kg = fuel = math.inf
+        if left_one > 0.0:
+            fuel = (push * others + back * dry) / left_one
+            kg = (w if home else 1.0) * (e_kg * fuel)
+        if two and left_two > 0.0:
+            root = math.sqrt(out * (others + load_ret * dry))
+            units = root + math.sqrt(launch_ret * dry)
+            units_kg = units * units / left_two
+            units = root + math.sqrt(watts_ret * dry)
+            units_fuel = units * units / left_two / e_kg
+            if units_kg < kg:
+                kg = units_kg
+            if units_fuel < fuel:
+                fuel = units_fuel
+        return kg, e_w * fuel
+
+    return stage
 
 
 def _pass1_cascade(
@@ -2065,11 +2558,6 @@ def _closes_carrying_its_own_stage(
 
     if not (config.model_low_thrust_time and dv_penalty > 1.0):
         return True                    # no stage to carry; stage 1 said it all
-    # This test's stage is the smallest the cascade can size, and one sized on
-    # a capped mission's own fuel can be smaller than that.
-    if config.size_ep_on_flown_load:
-        return True
-
     # v1.41.0: pass 1 and its stage come from the two helpers the combo bound
     # reads too, moved out of here unchanged.
     first = _pass1_cascade(leo_capacity_kg, sizing_consts, structure_frac,
@@ -2089,10 +2577,19 @@ def _closes_carrying_its_own_stage(
     # the slack below.  Under ISRU the outbound load grows with the hardware,
     # so pass 1's stage is already the floor and the test is unchanged.
     floor_basis = bool(getattr(config, "damp_sizing_loop", False) and not isru)
-    ep_kg, _pw = _ep_stage_floor(pass1, sizing_consts, ops, solar_w_per_kg,
-                                 tps_frac, config, floor_basis)
-    if floor_basis:
-        ep_kg = max(0.0, ep_kg - 0.01 * max(ep_kg, 1.0))
+    if config.size_ep_on_flown_load:
+        # calc 1.52.0: a stage sized on the fuel flown can be smaller than any
+        # sized on a full vehicle, and has a floor of its own.
+        ep_kg, _pw = _flown_stage_floor(
+            pass1, sizing_consts, ops, solar_w_per_kg, structure_frac,
+            tps_frac, isru, config)(0.0, 0.0)
+        if ep_kg == math.inf:
+            return False
+    else:
+        ep_kg, _pw = _ep_stage_floor(pass1, sizing_consts, ops, solar_w_per_kg,
+                                     tps_frac, config, floor_basis)
+        if floor_basis:
+            ep_kg = max(0.0, ep_kg - 0.01 * max(ep_kg, 1.0))
     if ep_kg <= 0.0:
         return True
 
@@ -2127,6 +2624,8 @@ def _prefilter2_cfg(config: CalcConfig) -> Dict[str, Any]:
         model_tank_mass=bool(config.model_tank_mass),
         model_low_thrust_time=bool(config.model_low_thrust_time),
         size_ep_on_flown_load=bool(config.size_ep_on_flown_load),
+        separate_ep_units=bool(config.separate_ep_units),
+        carry_ep_home=bool(config.carry_ep_home),
         model_propellant_boiloff=bool(config.model_propellant_boiloff),
         damp_sizing_loop=bool(getattr(config, "damp_sizing_loop", False)),
         station_keeping_floor_yr=config.station_keeping_floor_yr,
@@ -2473,10 +2972,10 @@ _ES_STATE_NAMES = (
 # gross; its native sale) without touching the loop's state, so the loop's
 # names alone would pass a build that answers the old tuple.
 _ES_LADDER_ANSWER = ("best_n", "best_f", "best_w", "priced_count",
-                     "total_cost", "g", "native_sale")
+                     "total_cost", "g", "native_sale", "best_g")
 # Every keyword `es_core.ProgrammeLadder.run` accepts, in its slot order: the
 # required, then the optional (calc 1.49.3 added `fleet_ladder`, 1.51.0
-# `every_fleet`).  An es_core
+# `every_fleet`, 1.52.0 `launch_slots`).  An es_core
 # whose `INPUT_NAMES` differ was built from another calc.py and is not used.
 _ES_LADDER_INPUTS = (
     "prologue", "programmes", "gross_base", "rung_gross_ub", "max_n",
@@ -2486,6 +2985,7 @@ _ES_LADDER_INPUTS = (
     "n_floor", "market_pool", "calendar", "learning", "mining_rel", "price",
     "refine", "rel_alpha", "p_mature", "rung_hook", "sale_terms",
     "surplus_frac", "engineered", "sale_hook", "fleet_ladder", "every_fleet",
+    "launch_slots",
 )
 
 
@@ -3423,6 +3923,7 @@ def _mission_cost_prologue(
     rig_trips:           Optional[Tuple[int, int, Optional[int]]] = None,
     plant_rated_per_w:   float = 1.0,
     ep_rated_per_w:      float = 1.0,
+    p_ship_back:         float = 1.0,
 ) -> tuple:
     """The half of `mission_cost_usd` that does not move with programme size.
 
@@ -3580,7 +4081,11 @@ def _mission_cost_prologue(
     # ⚠️  v1.17.2: each `*_base` below is the original expression with its
     # trailing `* lc` removed, and nothing else.  The learning curve is applied
     # in the tail because it is the one factor that moves with N.
-    capsule_base            = dry_return_flown * capsule_per_kg
+    # calc 1.52.0: the landing stage flies inside `m_dry_return` at its own price.
+    capsule_base            = (
+        dry_return_flown * capsule_per_kg if getattr(config, "_landing", None) is None
+        else dry_return_flown * capsule_per_kg - _landing_discount(
+            config, float(mass_cascade["max_payload_kg"]), capsule_per_kg))
     # v1.5.0: the beneficiation plant's solar array, priced per installed Watt
     # off Module 3's power-system row.  Zero unless beneficiation is on; the
     # baseline rig's own power is already implicit in its $/kg recurring rate.
@@ -3651,13 +4156,17 @@ def _mission_cost_prologue(
     else:
         recovery_cost  = recovery_depot
         licensing_cost = licensing_depot
+    # calc 1.52.0: every launch after the first is licensed too, and docks.
+    launches = int(mass_cascade.get("launches", 1))
+    if launches > 1:
+        licensing_cost += (launches - 1) * (recovery_depot + licensing_depot)
     # v1.44.0: the statutory per-event fee rides on the licensing line, and
     # only when asked for, so a default run adds nothing at all.
     if config.charge_faa_event_fee:
         if ("USA" in str(vehicle.get("country", ""))
                 and str(vehicle.get("operator", "")) != "NASA"):
-            licensing_cost += faa_event_fee_usd(
-                float(mass_cascade["m_launch"]), config)
+            licensing_cost += launches * faa_event_fee_usd(
+                float(mass_cascade["m_launch"]) / launches, config)
         if arch["returns_to_earth"]:
             licensing_cost += faa_event_fee_usd(
                 float(mass_cascade.get("max_payload_kg", 0.0)), config)
@@ -3745,6 +4254,35 @@ def _mission_cost_prologue(
                         * float(vehicle["usd_per_kg_to_leo"]),
                         fuel_kg * cost_per_kg_prop, tank_kg * tank_per_kg)
 
+    # calc 1.52.0: a flight by a ship that is already at the depot.  Everything the
+    # mission takes to the asteroid but the rig and the ship is sent there, with the
+    # fuel to go out.  The way out is the way home backwards, so its fuel is the
+    # return's share of whatever flies.
+    reuse = None
+    freight = getattr(config, "_freight", None)
+    if (freight is not None and repeat_saved is not None and not tps_mass > 0
+            and cadence > 0.0):
+        away   = mission_duration_yr + config.ship_turnaround_yr
+        trips  = int(config.ship_life_yr // away)
+        sent   = (float(mass_cascade["m_at_asteroid"]) - config.mining_hardware_kg
+                  - dry_return_flown)
+        first  = float(mass_cascade["m_outbound_prop"])
+        flies  = sent + dry_return_flown
+        fuel   = flies * (float(mass_cascade["k_ret"])
+                          * (float(mass_cascade["r_ret"]) - 1.0))
+        if trips > 1 and 0.0 < fuel <= first:
+            tank_frac = float(mass_cascade["m_tank_outbound"]) / first
+            # and a new rig for the flights that bring one
+            rig      = config.mining_hardware_kg
+            rig_fuel = rig * (fuel / flies)
+            reuse = (max(1, math.ceil(away / cadence)), trips,
+                     float(config.ship_refit_fraction),
+                     (sent + fuel + fuel * tank_frac) * freight + recovery_depot,
+                     fuel * cost_per_kg_prop, float(p_ship_back),
+                     fuel + rig_fuel <= first,
+                     (rig + rig_fuel + rig_fuel * tank_frac) * freight,
+                     rig_fuel * cost_per_kg_prop)
+
     return (
         launch_cost, tanker_cost, tanker_flights,
         outbound_prop_cost, return_prop_cost, return_prop_is_ongoing,
@@ -3766,7 +4304,7 @@ def _mission_cost_prologue(
         ongoing_lines, ongoing_with_cont, end_lines, end_with_cont,
         cadence, stay_yr, mission_duration_yr,
         config.model_programme_calendar, config.nre_amortization_missions,
-        config.model_rig_calendar_cadence, repeat_saved,
+        config.model_rig_calendar_cadence, repeat_saved, reuse,
     )
 
 
@@ -3778,8 +4316,12 @@ def _mission_cost_tail(
     rig_cache:           Optional[Dict[Tuple[int, bool, int, int],
                                        Tuple[float, ...]]] = None,
     fleet_ships:         Optional[int] = None,
+    rigs_in_a_row:       int = 1,
 ) -> Union[Dict[str, float], float]:
     """The half of `mission_cost_usd` that DOES move with programme size.
+
+    `fleet_ships` is every rig the programme buys, `rigs_in_a_row` how many of them
+    follow one another (calc 1.52.0).
 
     v1.17.2.  `pro` is `_mission_cost_prologue`'s tuple; the ladder builds it
     once and calls this once per option.  See that function for why the split
@@ -3798,7 +4340,7 @@ def _mission_cost_tail(
      mult_upfront, mult_ongoing, mult_end, wacc,
      ongoing_lines, ongoing_with_cont, end_lines, end_with_cont,
      cadence, stay_yr, mission_duration_yr,
-     calendar_on, n_missions_cfg, rig_ages_waiting, repeat_saved) = pro
+     calendar_on, n_missions_cfg, rig_ages_waiting, repeat_saved, reuse) = pro
 
     # v1.15.0: programme size is a searched axis, so it arrives as an argument.
     # None falls back to the config for every caller that has not been updated,
@@ -3968,6 +4510,31 @@ def _mission_cost_tail(
         tank_base          -= repeat_share * repeat_saved[2]
     lc = _learning_curve_cached(n_missions, lc_rate)
     capsule_cost            = capsule_base * lc
+    # calc 1.52.0: the flights a ship already at the depot makes, where that is
+    # cheaper.  A flight is one only if the ship came back from the last.
+    in_a_row = missions_sharing_rig * rigs_in_a_row
+    built, again = in_a_row, 0.0
+    if reuse is not None and n_missions > 1 and not short_rigs:
+        (slots_away, ship_trips, refit, flight_usd, fuel_usd, back,
+         rigs_too, rig_usd, rig_fuel_usd) = reuse
+        built, rigs = _ships_built(in_a_row, missions_sharing_rig, slots_away,
+                                   ship_trips, rigs_too)
+        again = (in_a_row - built) / in_a_row * back
+        with_rig = rigs / in_a_row * back
+        rig_free = repeat_saved
+        launch_less = (again * (pro[0] - rig_free[0] - flight_usd)
+                       + with_rig * (rig_free[0] - rig_usd))
+        fuel_less   = (again * (pro[3] - rig_free[1] - fuel_usd)
+                       + with_rig * (rig_free[1] - rig_fuel_usd))
+        ships       = (capsule_base
+                       * _learning_curve_cached(n_missions * built // in_a_row, lc_rate)
+                       * (1.0 - again * (1.0 - refit)))
+        if capsule_cost - ships + launch_less + fuel_less > 0.0:
+            launch_cost        -= launch_less
+            outbound_prop_cost -= fuel_less
+            capsule_cost        = ships
+        else:
+            built, again = in_a_row, 0.0
     power_system_cost       = power_base * lc
     ep_system_cost          = ep_base * lc if ep_kw > 0 else 0.0
     tank_cost               = tank_base * lc if tank_mass > 0 else 0.0
@@ -4037,6 +4604,12 @@ def _mission_cost_tail(
         total_cost += ((programme_upfront * (cal_cost - 1.0) * mult_upfront
                         - rig_credit_share * (cal_credit - 1.0) * mult_end)
                        * cont)
+    if rigs_in_a_row > 1 and calendar_on and wacc > 0.0:
+        # calc 1.52.0: a later rig is bought when it flies, but the development was
+        # paid before the first, so it waits for every campaign in the row.
+        waits = _calendar_multipliers_cached(in_a_row, cadence, wacc)[0]
+        total_cost += ((nre_cost + autonomy_nre_cost) * (waits - cal_cost)
+                       * mult_upfront * cont)
 
     # ── v1.17.1: the programme ladder wants ONE number ───────────────────────
     # `_price_programme` prices a median of 40 options per candidate mission
@@ -4082,7 +4655,9 @@ def _mission_cost_tail(
         "n_missions":            float(n_missions),
         "campaign_cadence_yr":   cadence,
         "programme_span_yr":     (mission_duration_yr
-                                  + max(0, missions_sharing_rig - 1) * cadence),
+                                  + max(0, in_a_row - 1) * cadence),
+        "ships_built":           float(n_missions * built // in_a_row),
+        "reflown_share":         again,
         "programme_calendar_multiplier":        cal_cost,
         "programme_calendar_credit_multiplier": cal_credit,
         "learning_curve_factor": lc,
@@ -4297,6 +4872,10 @@ def asteroid_context(
 # every one of them was before.
 _DAMP_MIN_STEP     = 1.0 / 1024.0
 _DAMP_EXTRA_PASSES = 36
+# calc 1.52.0, `size_ep_on_flown_load`: a loop that backed off never sped up
+# again, and one still closing in when its passes ran out was refused.  Such a
+# loop doubles its step for as many passes again, up to this many in all.
+_DAMP_MOST_PASSES  = 156
 
 # Rust sizing loop (see the solver's block above).  None, in Python mode, leaves
 # `_evaluate_combo_at_ratio` exactly the Python it was.  `_ES_UNSET` marks a
@@ -4314,7 +4893,8 @@ def _rust_sizing_loop(es):
         raise RuntimeError(
             "es_core.SizingLoop.STATE_NAMES does not match calc.py's unpacking; "
             "rebuild es_core from this checkout")
-    return es.SizingLoop(G0_M_S2, _ES_UNSET, _DAMP_MIN_STEP, _DAMP_EXTRA_PASSES)
+    return es.SizingLoop(G0_M_S2, _ES_UNSET, _DAMP_MIN_STEP, _DAMP_EXTRA_PASSES,
+                         _DAMP_MOST_PASSES)
 
 
 if _ES_CORE is not None:
@@ -4441,6 +5021,22 @@ def _damp_blend(base: Tuple[float, ...], target: Tuple[float, ...],
     closes at every pass rests on that.
     """
     return tuple(b + step * (t - b) for b, t in zip(base, target))
+
+
+def surplus_terms(config: CalcConfig) -> float:
+    """What the sale is told about cargo past a ceiling, as one number.
+
+    0.0 is a wall, above it the flat fraction of full price it fetches, and
+    below it (calc 1.52.0, `surplus_price_curve`) minus the elasticity of the
+    demand it is sold into.  One number because it is what every caller, the
+    Rust ladder's included, already carries.
+    """
+    if not config.sell_surplus_at_discount:
+        return 0.0
+    if config.surplus_price_curve:
+        return -float(config.demand_elasticity)
+    # Clamped as well as refused at the start of a run: see `price_programme`.
+    return min(1.0, max(0.0, float(config.surplus_price_fraction)))
 
 
 def _evaluate_combo_at_ratio(
@@ -5048,6 +5644,9 @@ def _evaluate_combo_at_ratio(
                 cascade, isp_s_val, eff_used, ep_w_per_kg,
                 ppu_kg_per_kw, thruster_kg_per_n, config,
                 tps_frac, tank_frac, isru, _ep_layout,
+                (cascade.get("m_return_prop", 0.0)
+                 - _unit_ride_kg(cascade, tps_frac, carried_ep_kg)
+                 if config.size_ep_on_flown_load else None),
             )
         elif is_electric:
             # v1.17.4: one definition, two readers, the pre-filter's second
@@ -5088,23 +5687,42 @@ def _evaluate_combo_at_ratio(
                         target_ratio if beneficiate else 1.0)
                 return None
 
-        if is_electric and config.size_ep_on_flown_load:
-            flown = _flown_propellant_kg(
+        # The cascade fills the rocket and carries its fuel from Earth, so the
+        # stage sized on it above is the right one unless the fuel is made there
+        # or the load is held under what the rocket could lift.
+        lifts_less = trial_payload < cascade["max_payload_kg"]
+        if is_electric and config.size_ep_on_flown_load and (isru or lifts_less):
+            def _stage(fuel, bare_ret_kg, layout):
+                """The stage for two legs' fuel, and its share that flies home."""
+                if separate_ep:
+                    return _ep_units_kg(
+                        dict(cascade, **fuel), isp_s_val, eff_used, ep_w_per_kg,
+                        ppu_kg_per_kw, thruster_kg_per_n, config,
+                        tps_frac, tank_frac, isru, layout, bare_ret_kg)
+                return _ep_stage_kg(
+                    fuel, isp_s_val, eff_used, ep_w_per_kg, ppu_kg_per_kw,
+                    thruster_kg_per_n, config) + (
+                        1.0 if config.carry_ep_home else 0.0,)
+
+            fuel = _flown_propellant_kg(
                 trial_payload, hardware_est_kg - carried_ep_kg, return_dry_kg,
                 structure_frac_eff, tps_frac, tank_frac, cascade, isru)
+            sized = _stage(
+                fuel, fuel["m_return_prop"]
+                - _unit_ride_kg(cascade, tps_frac, carried_ep_kg), _ep_layout)
+            if lifts_less:
+                # The rocket has room, so nothing but the stage's own mass says
+                # what it burns; the layout is the lighter of this pass.
+                sized = _stage_on_flown_load(
+                    trial_payload, hardware_est_kg - ep_system_kg,
+                    config.return_vehicle_dry_kg, structure_frac_eff, tps_frac,
+                    tank_frac, cascade, isru, _stage,
+                    "one" if sized[4] == 1.0 else "two")
+                if sized is None:
+                    return None
+            new_ep_kg, ep_power_watts, ep_thrust_n, ep_thrust_yr = sized[:4]
             if separate_ep:
-                (new_ep_kg, ep_power_watts, ep_thrust_n, ep_thrust_yr,
-                 new_ep_share) = _ep_units_kg(
-                    dict(cascade, **flown), isp_s_val, eff_used, ep_w_per_kg,
-                    ppu_kg_per_kw, thruster_kg_per_n, config,
-                    tps_frac, tank_frac, isru, _ep_layout,
-                )
-            else:
-                (new_ep_kg, ep_power_watts,
-                 ep_thrust_n, ep_thrust_yr) = _ep_stage_kg(
-                    flown, isp_s_val, eff_used, ep_w_per_kg,
-                    ppu_kg_per_kw, thruster_kg_per_n, config,
-                )
+                new_ep_share = sized[4]
 
         trial_feed = (min(trial_payload * target_ratio,
                           max(0.0, throughput_cap_kg - new_isru_feed),
@@ -5144,7 +5762,7 @@ def _evaluate_combo_at_ratio(
         # comes out of the same knapsack the water does, so it is asked once
         # and both are read off it.  With the refinery off this is exactly
         # the call it always was.
-        trial_refine_wh, hold_water = _hold_refining(
+        trial_refine_wh, hold_water, trial_work_kg, trial_cold_kg = _hold_refining(
             refinery, phases, trial_payload, trial_feed, beneficiate,
             config.beneficiation_recovery)
         trial_cargo_water = (
@@ -5159,8 +5777,8 @@ def _evaluate_combo_at_ratio(
         # closed-form solver's algebra untouched.
         new_containment_frac = 0.0
         if config.model_volatile_containment and trial_payload > 0:
-            new_containment_frac = (containment_per_kg
-                                    * min(1.0, trial_cargo_water / trial_payload))
+            new_containment_frac = (containment_per_kg * min(
+                1.0, (trial_cargo_water + trial_cold_kg) / trial_payload))
 
         if trial_dur > 0 and config.model_water_liberation:
             # Baking water out of rock, on top of digging it.  Two sources and
@@ -5193,7 +5811,7 @@ def _evaluate_combo_at_ratio(
             processing_power_watts += (
                 trial_refine_wh / (trial_dur * 365.25 * 24.0)
             )
-            new_refinery_kg = refinery_plant_kg(trial_payload, trial_dur,
+            new_refinery_kg = refinery_plant_kg(trial_work_kg, trial_dur,
                                                 refinery_rate)
         if isru_process_wh_per_kg > 0 and trial_dur > 0:
             # v1.32.0: splitting the water and liquefying the gases, over the
@@ -5255,6 +5873,10 @@ def _evaluate_combo_at_ratio(
             step = 0.5
             damped_here += 1
             pass_limit += _DAMP_EXTRA_PASSES
+        if (is_electric and config.size_ep_on_flown_load and damped_here
+                and step < 0.5 and passes == pass_limit < _DAMP_MOST_PASSES):
+            step *= 2.0
+            pass_limit += _DAMP_EXTRA_PASSES
 
     if cascade is None or not cascade["viable"]:
         return None
@@ -5283,8 +5905,8 @@ def _evaluate_combo_at_ratio(
     # Cargo volume = payload mass / bulk density.  Asteroid bulk density
     # (Module 1) is a fair proxy for the mined material's packing density
     # since the user spec'd "uniform composition".  A return capsule occupies
-    # a fraction of the fairing, say 25%, when sharing the vehicle with
-    # mission hardware and propellant tanks.
+    # a fraction of the fairing, `hold_fairing_share`, when sharing the vehicle
+    # with mission hardware and propellant tanks.
     #
     # This rarely binds (a tonne of metal is < 0.2 m³ against an ~80 m³
     # fairing floor) but it is the constraint that keeps the mission physical
@@ -5300,11 +5922,13 @@ def _evaluate_combo_at_ratio(
         bulk_density = 2.0    # default: rocky-asteroid average
     bulk_density_kg_per_L = float(bulk_density)         # g/cm³ ≡ kg/L
 
+    ship_launches = _launches_of(vehicle)
     vconsts = vehicle.get(_VEHICLE_CONSTS_KEY)        # v1.14.2, see candidate_combos
     if vconsts is None:
         vconsts = vehicle[_VEHICLE_CONSTS_KEY] = _vehicle_consts(vehicle)
     fairing_m3 = vconsts[0]
-    usable_return_m3   = 0.25 * fairing_m3
+    piece_m3, hold_most = _hold(vehicle, fairing_m3, config, aero)
+    usable_return_m3   = piece_m3 * hold_most
     volume_capacity_kg = usable_return_m3 * 1000.0 * bulk_density_kg_per_L
 
     # `volume_fits` keeps its original sense; False means the payload the
@@ -5345,7 +5969,9 @@ def _evaluate_combo_at_ratio(
         m_payload = min(m_payload_demand, volume_capacity_kg, ore_throughput_kg)
     if m_payload <= 0:
         return None
-    if (config.reclose_volume_capped_hold and models_boiloff and not volume_fits
+    if (config.reclose_volume_capped_hold and not volume_fits
+            and (models_boiloff
+                 or (is_electric and config.size_ep_on_flown_load))
             and m_payload == volume_capacity_kg
             and _repair_depth < _EXACT_REPAIRS):
         reclosed = _solved_under(volume_capacity_kg, may_finish=False)
@@ -5393,7 +6019,7 @@ def _evaluate_combo_at_ratio(
     cargo_water_kg = 0.0
     # v1.25.0: the refinery's energy for the hold actually flown, off the same
     # knapsack call as the water, as in the loop.
-    refine_wh, hold_water = _hold_refining(
+    refine_wh, hold_water, refine_work_kg, cold_kg = _hold_refining(
         refinery, phases, m_payload, feed_kg, beneficiate,
         config.beneficiation_recovery)
     if config.model_water_liberation or (config.model_volatile_containment
@@ -5405,7 +6031,8 @@ def _evaluate_combo_at_ratio(
                           ))
     containment_frac = 0.0
     if config.model_volatile_containment and m_payload > 0:
-        containment_frac = containment_per_kg * min(1.0, cargo_water_kg / m_payload)
+        containment_frac = containment_per_kg * min(
+            1.0, (cargo_water_kg + cold_kg) / m_payload)
     structure_frac_eff = structure_frac + containment_frac
     # v1.10.0: the return vehicle grows with what it carries; see
     # return_structure_frac_of_payload.  v1.14.0 adds the sealed shaded hold for
@@ -5501,7 +6128,7 @@ def _evaluate_combo_at_ratio(
     if refine_wh > 0 and mining_yr > 0:
         refinery_power_watts = refine_wh / (mining_yr * 365.25 * 24.0)
         processing_power_watts += refinery_power_watts
-        refinery_kg = refinery_plant_kg(m_payload, mining_yr, refinery_rate)
+        refinery_kg = refinery_plant_kg(refine_work_kg, mining_yr, refinery_rate)
     # v1.32.0: the ISRU plant and its draw, at the propellant actually made.
     isru_process_power_watts = 0.0
     isru_plant_kg = 0.0
@@ -5580,7 +6207,9 @@ def _evaluate_combo_at_ratio(
 
     if config.model_launch_liquid_volume:
         liquid_kg = m_outbound_prop + (0.0 if isru else m_return_prop)
-        room_kg   = fairing_m3 * 1000.0 * float(propellant.get("density_kg_per_L") or 0.0)
+        # a fairing for every launch: fuel can come up in as many tanks
+        room_kg   = fairing_m3 * 1000.0 * (float(propellant.get("density_kg_per_L") or 0.0)
+                                           * ship_launches)
         if 0.0 < room_kg < liquid_kg:
             # Both books are affine in payload at this hardware, and a lighter
             # payload never needs heavier hardware, so one step lands inside
@@ -5600,14 +6229,19 @@ def _evaluate_combo_at_ratio(
 
     if is_electric and config.size_ep_on_flown_load and ep_thrust_n > 0:
         # The stage's thrust is fixed; the fuel it has to burn is now known.
-        ep_thrust_yr = (ep_thrust_required_n(m_outbound_prop + m_return_prop,
-                                             isp_s_val, 1.0) / ep_thrust_n)
+        burn_yr = _ep_burn_yr(m_outbound_prop, m_return_prop, ep_thrust_n,
+                              ep_ret_share, isp_s_val)
+        if burn_yr > ep_thrust_yr * (1.0 + _BURN_RTOL):
+            return None                 # sized for another stack, not this one
+        ep_thrust_yr = burn_yr
 
     actual_cascade = {
         "max_payload_kg":  m_payload,
         "viable":          True,
         "r_out":           r_out,
         "r_ret":           r_ret,
+        "k_ret":           k_ret_c,
+        "launches":        _launches_for(m_launch, leo_cap, ship_launches),
         "m_launch":        m_launch,
         "m_outbound_prop": m_outbound_prop,
         "m_return_prop":   m_return_prop,
@@ -5659,6 +6293,12 @@ def _evaluate_combo_at_ratio(
             if refit is not None and not key_only:
                 refit["volume_fits"] = False
             return refit
+
+    # calc 1.52.0: a launch for every piece of the hold, light as it is.
+    hold_pieces = _launches_for(return_volume_m3, usable_return_m3, hold_most)
+    if hold_pieces <= _hold_over(vehicle):
+        return None
+    actual_cascade["launches"] = max(actual_cascade["launches"], hold_pieces)
 
     # Time is charged on the FEED, not the product: the rig has to dig all
     # of it, and that stay time flows into ops cost and WACC.  ISRU feed counts,
@@ -5776,8 +6416,7 @@ def _evaluate_combo_at_ratio(
     # in a normal run this clamp never fires; it is here because a harness can
     # reach this function without going through that check, and a silently
     # inverted invariant is the worst failure this module has.
-    surplus_frac = (min(1.0, max(0.0, float(config.surplus_price_fraction)))
-                    if config.sell_surplus_at_discount else 0.0)
+    surplus_frac = surplus_terms(config)
     # v1.21.2: (kg, price, ceiling_kg_per_yr, market_key).  The key is what
     # lets every consumer below pool phases that sell into ONE market; see
     # `phase_market_key`.
@@ -5805,6 +6444,13 @@ def _evaluate_combo_at_ratio(
         (p_launch, mtbf_yr, p_first,
          rel_alpha, p_mature) = _ops_reliability_constants(ops_df)
         p_cruise  = math.exp(-mission_duration_yr / mtbf_yr) if mtbf_yr > 0 else 1.0
+        # calc 1.52.0: a ship too heavy to come up in one piece needs each of its
+        # pieces to arrive.  A tank of fuel that is lost is sent again.
+        one_launch = p_launch
+        for _ in range(max(hold_pieces, _launches_for(
+                m_launch - m_outbound_prop - (0.0 if isru else m_return_prop),
+                leo_cap, ship_launches)) - 1):
+            p_launch *= one_launch
 
     gross_base           = gross_value
     delivered_base       = delivered_value_per_kg
@@ -5836,7 +6482,9 @@ def _evaluate_combo_at_ratio(
         rig_trips           = rig_trips,
         plant_rated_per_w   = plant_rated_per_w,
         ep_rated_per_w      = ep_rated_per_w,
+        p_ship_back         = p_launch * p_cruise,
     )
+    launch_slots = _launch_slots(cadence_yr, config)
     # Per-candidate, because everything the saturation sum reads besides the
     # fleet belongs to this candidate.  See the read of it below.
     sat_by_fleet: Dict[int, Tuple[float, float, float]] = {}
@@ -5875,8 +6523,11 @@ def _evaluate_combo_at_ratio(
     # bare def, 10,741 times per 150-row sample.  Types: (int, int, int | None,
     # bool).
     def _price_programme(n_missions, fleet, per_ship=None, full=True,
-                         incumbent=None):
+                         incumbent=None, rows=1):
         """Everything downstream of the cascade, for one programme size.
+
+        `fleet` rigs work at a time and `rows` of each follow one another (calc
+        1.52.0): the market and the learning see the first, the ledger all of them.
 
         Returns `(cost, total_cost, gross, saturation_mult, concurrent,
         p_success, p_mining, delivered_per_kg, clearing, unsold_kg)`.  Nothing
@@ -5900,7 +6551,7 @@ def _evaluate_combo_at_ratio(
         """
         c = _mission_cost_tail(cost_prologue, n_missions, per_ship,
                                totals_only = not full, rig_cache = rig_by_share,
-                               fleet_ships = fleet)
+                               fleet_ships = fleet * rows, rigs_in_a_row = rows)
         if full:
             total_cost = c["total_cost"]
         else:
@@ -6017,7 +6668,8 @@ def _evaluate_combo_at_ratio(
             entry = cap_by_programme.get(ckey)
             if entry is None:
                 if config.model_market_wave_clock:
-                    waves = per_ship or math.ceil(n_missions / fleet)
+                    waves = (per_ship * rows if per_ship
+                             else math.ceil(n_missions / fleet))
                     window = ((mission_duration_yr + (waves - 1) * cadence_yr)
                               / n_missions)
                 else:
@@ -6148,6 +6800,13 @@ def _evaluate_combo_at_ratio(
         if not programmes:
             return None
     single       = len(programmes) == 1
+
+    def _rows_most(n_missions, per_ship):
+        """The most rigs that may follow one another, and the rock lasts for."""
+        most = launch_slots // per_ship
+        if most > 1 and n_missions * most > max_n:
+            most = int(max_n // n_missions)
+        return most
     # v1.42.0: the ceiling every rung of a searched capacity-capped ladder is
     # held to; see `_rung_gross_ceiling`.  Priced whether or not the bound is
     # on, so `verify.py` check 8 can audit the ladder that skips nothing.
@@ -6193,9 +6852,10 @@ def _evaluate_combo_at_ratio(
             # what that lambda closes over, so Rust can remember its answers
             # across ladders (pure function of these; see ladder.rs)
             rel_alpha=rel_alpha, p_mature=p_mature,
-            price=lambda n, f, w: _price_programme(n, f, w, full=False),
+            price=lambda n, f, w, g: _price_programme(n, f, w, full=False, rows=g),
             refine=lambda f: _fleet_refinement_cached(f, fleet_ladder, every_fleet),
             fleet_ladder=fleet_ladder, every_fleet=every_fleet,
+            launch_slots=launch_slots,
             rung_hook=_ES_LADDER_HOOK,
             # calc 1.49.2: what a capped rung's sale reads, so a hold that is
             # not engineered (`price_engineered_hold`, the default) is sold in
@@ -6211,6 +6871,7 @@ def _evaluate_combo_at_ratio(
         raise RuntimeError("es_core.ProgrammeLadder returned kind %r" % (_rl[0],))
     if _rl is not None and _rl[0] == 2:
         best_n, best_f, best_w, priced_count = _rl[1][:4]
+        best_g = _rl[1][7]
         best_priced = (None,)       # re-priced in full below, as always
         # calc 1.49.2: a winning rung the Rust ladder SOLD itself (a capped
         # sale, M1) was never seen by `cap_by_programme`, which Python's own
@@ -6229,6 +6890,7 @@ def _evaluate_combo_at_ratio(
             )
     else:
         best_n, best_f, best_w = programmes[0]
+        best_g       = 1
         best_priced  = _price_programme(best_n, best_f, best_w,
                                         full=single and not key_only)
         best_pkey    = _objective_key(
@@ -6236,18 +6898,32 @@ def _evaluate_combo_at_ratio(
             best_priced[2], best_priced[1], config, on_profit)
         priced_count = 1
 
-        for n_missions, fleet, per_ship in programmes[1:]:
+        def _attempt(fleet, per_ship, rows):
+            """Price one more programme and keep it if it is the best so far."""
+            nonlocal best_pkey, best_priced, best_n, best_f, best_w, best_g, priced_count
+            n_missions = fleet * per_ship * rows
             cand = _price_programme(n_missions, fleet, per_ship, full=False,
-                                    incumbent=best_pkey if rung_bound else None)
+                                    incumbent=best_pkey if rung_bound else None,
+                                    rows=rows)
             # Counted whether or not it was skipped: `programme_options_priced`
             # reports the options the ladder considered, as it always has.
             priced_count += 1
             if cand is None:
-                continue
+                return
             key = _objective_key(cand[2] - cand[1], cand[2], cand[1], config, on_profit)
             if key > best_pkey:
                 best_pkey, best_priced = key, cand
-                best_n, best_f, best_w = n_missions, fleet, per_ship
+                best_n, best_f, best_w, best_g = n_missions, fleet, per_ship, rows
+
+        for n_missions, fleet, per_ship in programmes[1:]:
+            _attempt(fleet, per_ship, 1)
+        # calc 1.52.0: and each with as many rigs in a row as there is time for.
+        # Without interest a longer programme is the better one nearly always.
+        if launch_slots and not single:
+            for n_missions, fleet, per_ship in programmes:
+                rows = _rows_most(n_missions, per_ship)
+                if rows > 1:
+                    _attempt(fleet, per_ship, rows)
 
         # One refinement pass around the coarse winner, over every fleet size
         # between the rungs beside it; see `fleet_refinement`.  Skipped
@@ -6260,19 +6936,18 @@ def _evaluate_combo_at_ratio(
         # other W would price a programme the search never proposed.
         if len(programmes) > 1:
             n_floor = max(1, int(config.nre_amortization_missions))
+            per_ship, rows = best_w, best_g
             for fleet in _fleet_refinement_cached(best_f, fleet_ladder, every_fleet):
-                n_missions = fleet * best_w
+                n_missions = fleet * per_ship * rows
                 if n_missions < n_floor or n_missions > max_n:
                     continue
-                cand = _price_programme(n_missions, fleet, best_w, full=False,
-                                        incumbent=best_pkey if rung_bound else None)
-                priced_count += 1
-                if cand is None:
-                    continue
-                key = _objective_key(cand[2] - cand[1], cand[2], cand[1], config, on_profit)
-                if key > best_pkey:
-                    best_pkey, best_priced = key, cand
-                    best_n, best_f = n_missions, fleet
+                _attempt(fleet, per_ship, rows)
+            # and every other number of rigs in a row, at the winner's fleet
+            if launch_slots:
+                fleet, rows = best_f, best_g
+                for g in range(_rows_most(fleet * per_ship, per_ship), 0, -1):
+                    if g != rows and fleet * per_ship * g >= n_floor:
+                        _attempt(fleet, per_ship, g)
 
     # calc 1.49.1, `key_only`: the search needs this candidate's total and
     # gross and nothing else, so the winning programme is priced on its total
@@ -6287,8 +6962,8 @@ def _evaluate_combo_at_ratio(
         else:
             k_total, k_gross = best_priced[1], best_priced[2]
         if _KEY_ONLY_AUDIT:
-            _audit_key_totals(_price_programme(best_n, best_f, best_w, full=True),
-                              k_total, k_gross)
+            _audit_key_totals(_price_programme(best_n, best_f, best_w, full=True,
+                                               rows=best_g), k_total, k_gross)
         return _cand_key(k_gross - k_total, k_gross, k_total, _repair_depth,
                          _damped_steps + damped_here, m_payload,
                          target_ratio, beneficiate)
@@ -6298,7 +6973,7 @@ def _evaluate_combo_at_ratio(
     # than cached because the ladder above carried floats: same arguments, same
     # deterministic arithmetic, same dict the old code returned.
     if best_priced[0] is None:
-        best_priced = _price_programme(best_n, best_f, best_w, full=True)
+        best_priced = _price_programme(best_n, best_f, best_w, full=True, rows=best_g)
 
     # `_total_cost` is the same float as `cost["total_cost"]` on the full path;
     # the expressions below keep reading the dict so nothing downstream moved.
@@ -6478,6 +7153,13 @@ def _evaluate_combo_at_ratio(
         # they are just not being chosen.
         "programme_missions":       float(best_n),
         "fleet_ships":              float(best_f),
+        # calc 1.52.0, one name each here and a column only where the switch is on
+        # (`evaluate_asteroid`)
+        "_rigs_in_a_row":           best_g,
+        "_launches_per_ship":       actual_cascade["launches"],
+        "_hold_pieces":             hold_pieces,
+        "_ships_built":             cost["ships_built"],
+        "_reflown_share":           cost["reflown_share"],
         "trips_per_ship":           float(trips_per_ship),
         "rig_trips_calendar_cap":   float(rig_calendar_cap),
         # True where the CYCLE bound is what retires the rig rather than the
@@ -6882,6 +7564,18 @@ def _rung_gross_ceiling(
     return top + _BOUND_REL * (abs(top) + spread)
 
 
+def _reflown_most(config: CalcConfig, tps_frac: float, duration_floor: float) -> float:
+    """The largest share of a programme's flights a refuelled ship can make
+    (calc 1.52.0): a ship of n trips makes n - 1 of them."""
+    if getattr(config, "_freight", None) is None or tps_frac > 0.0:
+        return 0.0
+    away = duration_floor + config.ship_turnaround_yr
+    trips = config.ship_life_yr // away if away > 0.0 else math.inf
+    if not trips > 1.0:
+        return 0.0
+    return 1.0 - 1.0 / trips
+
+
 def _payload_bound(
     vehicle:        Row,
     propellant:     Row,
@@ -6941,7 +7635,14 @@ def _payload_bound(
     on.  Under ISRU the model sizes the stage on `max_return_payload_kg`'s
     placeholder load, whose return fuel is zero and whose outbound fuel is the
     rig's and the empty vehicle's: `a` is pass 1's, b is zero and w is 1.
-    Under `size_ep_on_flown_load` no stage is claimed.
+    Under `size_ep_on_flown_load` the stage is `_flown_stage_floor`'s instead, at
+    the payload and the plant flown.
+
+    A stage flown there may also be larger than its floor and burn for less than
+    its time t: T / t of the floor's mass, T the longest it may burn, against
+    the years saved.  The cost takes the t that is cheapest, one between where
+    the burn no longer sets the mission's length and T; a least over t of
+    functions concave in the stage is concave in it.
 
     PLANT.  `processing_power_w` at a stay of max(floor, F / rate): digging
     draws dig x min(F, F0) / floor, F0 the feed the floor stay digs, and
@@ -6997,8 +7698,13 @@ def _payload_bound(
     e_kg = e_w = a = sized = carried = root_a = 0.0
     units = 0                                  # 0 left behind, 1 one flown home, 2 either
     both = False                               # units 1, and two are searched beside it
-    staged = (config.model_low_thrust_time and dv_penalty > 1.0
-              and not config.size_ep_on_flown_load)
+    staged = bool(config.model_low_thrust_time and dv_penalty > 1.0)
+    flown = None
+    if staged and config.size_ep_on_flown_load:
+        staged = False
+        flown = _flown_stage_floor(
+            pass1, sizing_consts, ctx.ops, ctx.solar_w_per_kg,
+            ctx.structure_frac, tps_frac, isru, config)
     if staged:
         eff_used, thruster_kg_per_n, ppu_kg_per_kw = _ep_device_consts(
             True, thruster_eff_row, thruster_kg_per_n_row,
@@ -7025,8 +7731,10 @@ def _payload_bound(
                 carried = max(0.0, 0.99 * (e_kg * (a + beta * d0)) - 0.01)
                 both = bool(config.separate_ep_units and config.search_ep_layout)
 
-    def stage(m: float) -> Tuple[float, float]:
+    def stage(m: float, plant_kg: float) -> Tuple[float, float]:
         """`(launch mass, watts)` of the stage under payload m."""
+        if flown is not None:
+            return flown(m, plant_kg)
         fuel = a + sized * (grow * m + d0 + carried)
         if units == 0:
             return e_kg * fuel, e_w * fuel
@@ -7073,9 +7781,12 @@ def _payload_bound(
         """The largest payload whose stack fits, digging at least `feed`."""
         def stack(m):
             """What the payload adds to the launch, in kg at the body."""
-            kg = per_payload * m + stage(m)[0]
+            plant_kg = 0.0
             if plant_kg_w > 0:
-                kg += plant(m, feed, conc) / plant_kg_w
+                plant_kg = plant(m, feed, conc) / plant_kg_w
+            kg = per_payload * m + stage(m, plant_kg)[0]
+            if plant_kg_w > 0:
+                kg += plant_kg
             return kg
         if stack(payload_ub) <= budget:
             return payload_ub
@@ -7118,7 +7829,8 @@ def _payload_bound(
     elif not config.optimise_programme_scale or not config.model_rig_service_life:
         n_max = n_cfg
     elif cap:
-        n_max = max(n_cfg, int(config.max_fleet_ships)) * cap
+        n_max = max(n_cfg, int(config.max_fleet_ships)) * max(
+            cap, _launch_slots(config.station_keeping_floor_yr, config))
     else:
         n_max = 0
     rig_flown = 1.0                            # as `_combo_key_bound` shares it
@@ -7146,22 +7858,69 @@ def _payload_bound(
         if duration_floor > config.max_mission_duration_yr * slack:
             return _NO_RESULT_KEY, lambda _m: math.inf, 0.0
     launch_per_kg = price_leo * (1.0 + esc * (1.0 + tank_frac)) + esc * prop_per_kg
+    landing = getattr(config, "_landing", None)
     built_once = not config.model_learning_curve
+    # A stage flown as sized: what a kilogram and a watt of it cost, and the
+    # longest it may burn.
+    longest = config.ep_target_thrust_yr * (1.0 + _BURN_RTOL)
+    stay_least = stay_floor + ctx.window_wait_yr
+    stage_per_kg = launch_per_kg + (tank_frac * esc * tank_per_kg
+                                    if built_once else 0.0)
+    stage_per_w = (power_per_w * ep_rated + ep_drive_per_kw / 1000.0
+                   if built_once else 0.0)
+    # calc 1.52.0: a programme's flights are part from Earth and part by a ship
+    # refuelled at the depot, and a cost linear in that part is least with none or
+    # with the most.  A refuelled flight sends to the depot all that flies but the
+    # rig and the ship, `freight` a kilogram, and its fuel out is the return's share.
+    again = _reflown_most(config, tps_frac, duration_floor)
+    freight = getattr(config, "_freight", None) if again > 0.0 else 0.0
+    refit = 1.0 - again * (1.0 - config.ship_refit_fraction)
+    hub_per_kg = ((1.0 - again) * launch_per_kg
+                  + again * (freight * (1.0 + beta * (1.0 + tank_frac))
+                             + beta * prop_per_kg))
 
     def cost(m: float, feed: float, conc: bool) -> float:
         """The least a mission flying m off `feed` can cost."""
-        stage_kg, stage_w = stage(m)
+        least = way(m, feed, conc, False)
+        if again > 0.0:
+            least = min(least, way(m, feed, conc, True))
+        return least
+
+    def way(m: float, feed: float, conc: bool, hub: bool) -> float:
+        """`cost` with no flight by a refuelled ship, or with the most."""
         plant_w = plant(m, feed, conc)
+        plant_kg = plant_w / plant_kg_w if plant_kg_w > 0 else 0.0
+        stage_kg, stage_w = stage(m, plant_kg)
+        years = duration_floor
+        if flown is not None and stage_kg > 0.0:
+            priced = (stage_kg * (stage_per_kg - launch_per_kg + hub_per_kg if hub
+                                  else stage_per_kg) + stage_w * stage_per_w)
+            burn = longest
+            if ops_per_year > 0.0:
+                burn = min(longest, max(
+                    duration_floor - stay_least,
+                    math.sqrt(priced * longest / ops_per_year)))
+            stage_kg *= longest / burn
+            stage_w *= longest / burn
+            years = max(duration_floor, burn + stay_least)
         at_body = rig_kg + stage_kg + base_home + per_payload * m
         if plant_kg_w > 0:
-            at_body += plant_w / plant_kg_w
+            at_body += plant_kg
         ret_prop = beta * (grow * m + d0)
         lines = (at_body * launch_per_kg + ret_prop * ret_per_kg + fixed
-                 + ops_per_year * duration_floor)
+                 + ops_per_year * years)
+        if hub:
+            # the rig may come either way
+            lines += ((at_body - rig_kg) * (hub_per_kg - launch_per_kg)
+                      + rig_kg * min(0.0, hub_per_kg - launch_per_kg)
+                      - (d0 + f * m) * (again * freight))
         if feed > feed_floor:
             lines += ops_per_year * ((feed - feed_floor) / rate)
         if built_once:
-            lines += (d0 + f * m) * capsule_per_kg
+            ship = ((d0 + f * m) * capsule_per_kg if landing is None
+                    else (d0 + f * m) * capsule_per_kg
+                    - landing.kg(m) * (capsule_per_kg - landing.usd_per_kg))
+            lines += ship * refit if hub else ship
             lines += tps_frac * (grow * m + d0) * tps_per_kg
             lines += tank_frac * (at_body * esc + ret_prop) * tank_per_kg
             lines += stage_w * (power_per_w * ep_rated + ep_drive_per_kw / 1000.0)
@@ -7313,6 +8072,9 @@ def _combo_key_bound(
     fairing_m3, leo_cap, _leo_ok = vconsts
     if leo_cap <= 0:
         return (_NO_RESULT_KEY, 0.0, 0.0, math.inf)
+    if _hold(vehicle, fairing_m3, config, aero)[1] <= _hold_over(vehicle):
+        # a ship that brakes in the air has one hold: the row before had it
+        return (_NO_RESULT_KEY, 0.0, 0.0, math.inf)
     sizing_consts = propellant.get(_SIZING_CONSTS_KEY)
     if sizing_consts is None:
         sizing_consts = _sizing_propellant_consts(propellant, config)
@@ -7335,7 +8097,13 @@ def _combo_key_bound(
     # The electric stage, as hardware under the payload and as a price.
     ep_kg = ep_w = 0.0
     if (config.model_low_thrust_time and dv_penalty > 1.0
-            and not config.size_ep_on_flown_load):
+            and config.size_ep_on_flown_load):
+        ep_kg, ep_w = _flown_stage_floor(
+            pass1, sizing_consts, ctx.ops, ctx.solar_w_per_kg,
+            ctx.structure_frac, tps_frac, isru, config)(0.0, 0.0)
+        if ep_kg == math.inf:
+            return (_NO_RESULT_KEY, 0.0, 0.0, math.inf)
+    elif config.model_low_thrust_time and dv_penalty > 1.0:
         ep_kg, ep_w = _ep_stage_floor(pass1, sizing_consts, ctx.ops,
                                       ctx.solar_w_per_kg, tps_frac, config,
                                       not isru)
@@ -7374,8 +8142,20 @@ def _combo_key_bound(
         density = math.nan
     if not density > 0:                              # NaN fails this too
         density = 2.0
+    piece_m3, hold_most = _hold(vehicle, fairing_m3, config, aero)
+    over = _hold_over(vehicle)
+    if over:
+        # All it could load, at its lightest, in no more pieces than are refused.
+        lightest = density
+        if config.model_cargo_volume and ctx.phase_density_kg_per_L:
+            lightest = min([density] + [ctx.phase_density_kg_per_L.get(n, density)
+                                        for n, _f, _p in (phases or [])])
+        most_m3 = (min(float(cascade["max_payload_kg"]), ctx.mineable_kg)
+                   / lightest / 1000.0 * (1.0 + _BOUND_REL))
+        if most_m3 <= piece_m3 * over:
+            return (_NO_RESULT_KEY, 0.0, 0.0, math.inf)
     payload_ub = min(float(cascade["max_payload_kg"]), ctx.mineable_kg,
-                     0.25 * fairing_m3 * 1000.0 * density)
+                     piece_m3 * hold_most * 1000.0 * density)
     bulk = float(bulk_value_per_kg)
     prices = [float(p) for _n, _f, p in (phases or [])]
     if bulk < 0 or not all(p >= 0 for p in prices):
@@ -7462,12 +8242,20 @@ def _combo_key_bound(
             and max_trips_raw > 0):
         rig_share = (config.mining_hardware_kg * hw_per_kg * (1.0 - salvage)
                      / max(1, int(max_trips_raw)))
+    # calc 1.52.0: with the most flights by a refuelled ship, as `_payload_bound`
+    again = _reflown_most(config, tps_frac, duration_floor)
+    ship_less = 0.0
     per_unit = 0.0
     if not config.model_learning_curve:
         ep_rated = 1.0
         if config.model_rated_array_cost and ctx.solar_w_per_kg > 0:
             ep_rated = ctx.ops[2] / ctx.solar_w_per_kg
-        per_unit = (d0 * capsule_per_kg
+        landing = getattr(config, "_landing", None)
+        capsule_least = (d0 * capsule_per_kg if landing is None
+                         else d0 * capsule_per_kg - landing.fixed_kg
+                         * (capsule_per_kg - landing.usd_per_kg))
+        ship_less = again * (1.0 - config.ship_refit_fraction) * capsule_least
+        per_unit = (capsule_least
                     + (tps_frac * d0 * tps_per_kg if tps_frac > 0 else 0.0)
                     + tank_frac * (outbound_prop + return_prop) * tank_per_kg
                     + ep_w * power_per_w * ep_rated
@@ -7481,6 +8269,14 @@ def _combo_key_bound(
              + recovery + licensing
              + (liability_cost if config.charge_insurance and liability_cost > 0
                 else 0.0))
+    if again > 0.0:
+        esc = k_out * (r_out - 1.0)
+        back = k_ret * (r_ret - 1.0)
+        more = (config._freight * (1.0 + back * (1.0 + tank_frac)) + back * prop_per_kg
+                - (price_leo * (1.0 + esc * (1.0 + tank_frac)) + esc * prop_per_kg))
+        lines = min(lines, lines - ship_less
+                    + again * ((at_asteroid - rig_kg) * more + rig_kg * min(0.0, more)
+                               - d0 * config._freight))
     cost_lb = cont * lines * (1.0 - _BOUND_REL)
 
     if _selects_on_profit(config.selection_objective):
@@ -7586,7 +8382,7 @@ def _m3f_body_dicts(asteroid_row: Row, bulk_value_per_kg: float,
         market_mode=market_mode or _market_mode(config),
         has_markets=markets is not None,
         sell_surplus_at_discount=bool(config.sell_surplus_at_discount),
-        surplus_price_fraction=float(config.surplus_price_fraction),
+        surplus_price_fraction=surplus_terms(config),
         phases=[(n, float(f), float(pr), float(phase_market_kg(markets, n)),
                  str(phase_market_key(markets, n))) for n, f, pr in (phases or [])],
         model_reliability=bool(config.model_reliability),
@@ -7611,6 +8407,14 @@ def _m3f_body_dicts(asteroid_row: Row, bulk_value_per_kg: float,
         power_is_rtg=False, cadence_yr=None, rig_trips=(1, 1, None),
         plant_rated_per_w=1.0, ep_rated_per_w=1.0,
         needs_lander=bool(arch.get("needs_lander")),
+        landing=(None if getattr(config, "_landing", None) is None
+                 else tuple(map(float, config._landing[:3]))), m_payload=0.0,
+        launches=1, k_ret=0.0, r_ret=0.0, p_ship_back=1.0,
+        freight=getattr(config, "_freight", None),
+        ship_life_yr=float(config.ship_life_yr),
+        ship_turnaround_yr=float(config.ship_turnaround_yr),
+        ship_refit_fraction=float(config.ship_refit_fraction),
+        programme_launch_years=float(config.programme_launch_years),
         returns_to_earth=bool(arch["returns_to_earth"]),
         charge_insurance=bool(config.charge_insurance),
         charge_tanker_flights=bool(config.charge_tanker_flights),
@@ -7679,13 +8483,16 @@ def _m3f_combo_static(vehicle: Row, propellant: Row,
              else WATER_KG_PER_KG_HYDROLOX if material is None else 0.0)
     wh = propellant.get("isru_processing_wh_per_kg")
     combo = dict(
-        leo_cap=vconsts[1], dv_penalty=sc[0], thruster_eff_row=sc[1],
+        leo_cap=vconsts[1], launches=_launches_of(vehicle), **_hold_dict(vehicle, vconsts[0], config),
+        dv_penalty=sc[0], thruster_eff_row=sc[1],
         thruster_kg_per_n_row=sc[2], tank_frac=sc[3], isp_s_val=sc[4], boiloff_pct=sc[5],
         isru_ratio=None,
         isru_water_per_kg_prop=water,
         isru_processing_wh=None if wh is None else float(wh))
+    # the density with a fairing for every launch, which is where Rust reads it
     s1 = dict(fairing_m3=vconsts[0],
-              density_kg_per_L=float(propellant.get("density_kg_per_L") or 0.0))
+              density_kg_per_L=(float(propellant.get("density_kg_per_L") or 0.0)
+                                * _launches_of(vehicle)))
     s2 = dict(usd_per_kg_to_leo=float(vehicle["usd_per_kg_to_leo"]),
               tanker_flights=int(vehicle.get("tanker_flights_for_escape", 0) or 0),
               list_price_usd=float(vehicle.get("list_price_usd", 0.0) or 0.0),
@@ -7795,11 +8602,11 @@ def _bound_key(asteroid_row, vehicle, propellant, bulk_value_per_kg,
         tps_frac=tps_frac, power_mode=power_mode)[0]
 
 
-def _m3f_solve(h, cand: Dict[str, Any]):
+def _m3f_solve(h, cand: Dict[str, Any], cap_kg: Optional[float] = None):
     """One candidate through an `es_core.M3fHandle`: its key, None, or
     `_HANDED_BACK` for the Python to evaluate (calc 1.49.4)."""
     hook = _ES_FRAME_HOOK
-    res = h.key(cand, trace=hook is not None)
+    res = h.key(cand, cap=cap_kg, trace=hook is not None)
     kind = res[0]
     if kind == "handback":
         _FRAME_COUNTS[1] += 1
@@ -7810,6 +8617,26 @@ def _m3f_solve(h, cand: Dict[str, Any]):
     if hook is not None:
         hook(res[-1])
     return res[1] if kind == "key" else None
+
+
+def _layouts_searched(
+    propellant: Row,
+    config:     CalcConfig,
+) -> Tuple[Optional[str], ...]:
+    """The electric layouts a combo's ratio is searched for, a search each.
+
+    `search_ep_layout` is a question for every candidate (None: the solve asks it)
+    until calc 1.52.0 sizes the stage on the load it flies.  From there one of the
+    two weighs less at nearly any ratio, and two searches find what one over both
+    did, but for three of 33,293 missions, two of them better.  The solve that
+    picks afresh on every pass is not searched: it flew neither of the two in 10
+    solves of 200,000.
+    """
+    if (config.size_ep_on_flown_load and config.separate_ep_units
+            and config.search_ep_layout and config.model_low_thrust_time
+            and float(propellant.get("dv_penalty_factor", 1.0) or 1.0) > 1.0):
+        return "one", "two"
+    return (None,)
 
 
 def evaluate_combo(
@@ -7887,14 +8714,14 @@ def evaluate_combo(
             raise RuntimeError("es_core.M3fHandle.search answered %r" % (res[0],))
         _FRAME_COUNTS[3] += 1
 
-    def solve(r, b=True):
+    def solve(layout, r, b=True):
         """One candidate: Rust's key where it answers, else the Python."""
         if native is not None:
             res = _m3f_solve(native, dict(
                 dv_out_m_s=dv_out_m_s, dv_ret_m_s=dv_ret_m_s, aero=aero,
                 tps_frac=tps_frac, isru=bool(isru), power_rtg=power_mode == "rtg",
                 target_ratio=r, beneficiate=b, dv_capture_m_s=dv_capture_m_s,
-                relax=False))
+                relax=False, layout=layout))
             if res is not _HANDED_BACK:
                 return res
         return _evaluate_combo_at_ratio(
@@ -7906,9 +8733,18 @@ def evaluate_combo(
             aero=aero, isru=isru, rendezvous_apsis=rendezvous_apsis,
             power_mode=power_mode, ctx=ctx, refinery=refinery,
             dv_capture_m_s=dv_capture_m_s, tps_frac=tps_frac,
-            key_only=key_only,
+            _ep_layout=layout, key_only=key_only,
         )
 
+    return max(
+        [_search_ratio(functools.partial(solve, layout), phases, config)
+         for layout in _layouts_searched(propellant, config)],
+        key=lambda res: selection_key(res, config),
+    )
+
+
+def _search_ratio(solve, phases, config: CalcConfig):
+    """`evaluate_combo`'s search: the best of what `solve(ratio, concentrated)` gives."""
     if not config.use_beneficiation:
         return solve(1.0, False)
 
@@ -8150,6 +8986,50 @@ def _truthy(series: pd.Series, default: bool) -> pd.Series:
     return parsed.fillna(default).astype(bool)
 
 
+# `vehicle_access`: the Stage 3 `availability` values each choice flies, None
+# for all of them.
+VEHICLE_ACCESS: Dict[str, Optional[Tuple[str, ...]]] = {
+    "any": None,
+    "on_sale": ("open", "restricted"),
+    "open": ("open",),
+}
+
+
+# Engine types whose own mass and price are on no Stage 3 row.
+_UNWEIGHED_ENGINES = ("nuclear_thermal", "solar_thermal")
+
+
+class _Combos(list):
+    """The (vehicle, propellant) pairs of a run, and in `on_reactor` those a mission
+    with a reactor may fly.  A plain list flies the same pairs on either.  `joined`
+    has the pairs whose hold comes up in two pieces, those in four, and so on."""
+
+    on_reactor: List[Any]
+    joined: List["_Combos"]
+
+
+def _unbeaten(vehicle_rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The rockets a ship of several launches is worth pricing on: those no other
+    one beats, with as much to LEO, as much room and no higher a price a kilogram.
+
+    A rocket that states no fairing volume counts as having none here.  One launch
+    of it is priced without the limit; parts of a ship need a known room to fit.
+
+    Only the grid is smaller for it: a ship that does not need the better rocket's
+    whole lift flies part-filled, which `_search_load` prices.
+    """
+    def rank(v):
+        """Lift, room and cheapness, each better when higher."""
+        room = v.get("fairing_volume_m3")
+        return (float(v.get("payload_leo_kg") or 0.0),
+                0.0 if room is None or pd.isna(room) else float(room),
+                -float(v["usd_per_kg_to_leo"]))
+    ranks = [rank(v) for v in vehicle_rows]
+    return [v for v, a in zip(vehicle_rows, ranks)
+            if a[1] > 0.0 and not any(b != a and all(x >= y for x, y in zip(b, a))
+                                      for b in ranks)]
+
+
 def candidate_combos(
     catalogs: Dict[str, pd.DataFrame],
     config:   CalcConfig,
@@ -8199,6 +9079,11 @@ def candidate_combos(
         # rocket by omission, not a railgun.  Same defensive default as the
         # rest of the Module 3 reads.
         vdf = vdf[~(accel > config.max_payload_accel_g)]
+    # Who can book it (calc 1.52.0).  A table without the column cannot say, and
+    # a filter that then passed everything would answer another question.
+    sold = VEHICLE_ACCESS[config.vehicle_access]
+    if sold is not None:
+        vdf = vdf[vdf["availability"].isin(sold)]
     if config.candidate_vehicles is not None:
         vdf = vdf[vdf["name"].isin(config.candidate_vehicles)]
 
@@ -8216,8 +9101,16 @@ def candidate_combos(
     #                  ~0.1 mm/s² and fall as 1/r²; sizing one needs a
     #                  thrust-limited trajectory solver this module does not
     #                  have.  Excluded rather than allowed to report infinity.
+    #
+    # calc 1.52.0: `allow_development_hardware` admits the rows in development
+    # whose engine the table weighs and prices.  A nuclear-thermal engine and a
+    # solar-thermal one have neither, so they would fly free.
     if config.operational_propellants_only and "status" in pdf.columns:
-        pdf = pdf[pdf["status"] == "operational"]
+        flown = pdf["status"] == "operational"
+        if config.allow_development_hardware and "type" in pdf.columns:
+            flown |= ((pdf["status"] == "development")
+                      & ~pdf["type"].isin(_UNWEIGHED_ENGINES))
+        pdf = pdf[flown]
     elif "status" in pdf.columns:
         pdf = pdf[pdf["status"] != "retired"]
     if "restartable" in pdf.columns:
@@ -8246,13 +9139,31 @@ def candidate_combos(
         # route.  See `_isru_propellant_consts`.
         propellant[_ISRU_CONSTS_KEY] = _isru_propellant_consts(propellant)
     vehicle_rows = [_row_to_dict(v) for _, v in vdf.iterrows()]
-    for vehicle in vehicle_rows:
-        vehicle[_VEHICLE_CONSTS_KEY] = _vehicle_consts(vehicle)
-    return [
-        (vehicle, propellant)
-        for vehicle in vehicle_rows
-        for propellant in propellant_rows
-    ]
+    # calc 1.52.0: the same rocket, filling a ship with two launches, four...
+    several, counts = _unbeaten(vehicle_rows), launch_counts(config)
+    vehicle_rows += [dict(v, launches=n) for n in counts if n > 1 for v in several]
+
+    def pairs(rows):
+        """`rows` with every propellant.  A nuclear-electric one flies a reactor and
+        nothing else: until calc 1.52.0 it was given a solar array, a flattering
+        one, since the array is lighter."""
+        for vehicle in rows:
+            vehicle[_VEHICLE_CONSTS_KEY] = _vehicle_consts(vehicle)
+        out = _Combos((v, p) for v in rows for p in propellant_rows
+                      if p.get("type") != "nuclear_electric")
+        out.on_reactor = [(v, p) for v in rows for p in propellant_rows]
+        out.joined = []
+        return out
+
+    out = pairs(vehicle_rows)
+    # and with a hold in two pieces, four..., where the ship stays in orbit
+    arch = delivery_architecture(config.delivery_destination)
+    if (config.hold_in_pieces and len(counts) > 1 and not arch["returns_to_earth"]
+            and not arch.get("needs_lander")):
+        out.joined = [pairs([dict(v, launches=n, hold_pieces=h, hold_over=fewer)
+                             for n in counts if n >= h for v in several])
+                      for fewer, h in zip(counts, counts[1:])]
+    return out
 
 
 # ── The ladder is a function of `trips` and the config  (v1.17.6) ──────────
@@ -8413,19 +9324,27 @@ _NATIVE_LOOP = True
 _LOOP_GRID: Dict[str, Any] = {}
 
 
-def _native_loop_grid(combos, config):
+def _native_loop_grid(combos, config, kept):
     """`es_core.LoopGrid` for this run's `combos`, and its propellants in the
-    order the grid indexes them; rebuilt whenever anything it read changed."""
+    order the grid indexes them; rebuilt whenever anything it read changed.
+
+    `kept` is `evaluate_asteroid`'s: what the searches of one body share.  The first
+    of them is the config's own and is checked in full; another rig's grid is as good
+    as it was for as long as that one has not been made anew."""
+    g = _LOOP_GRID
+    own = kept.get("grid")
+    if own is not None and g.get("combos") is combos and g["beside"] is own:
+        return g["grid"], g["props"]
     s1 = (G0_M_S2, bool(config.model_tank_mass),
           bool(config.model_propellant_boiloff),
           float(config.station_keeping_floor_yr),
           max(0.0, float(config.return_structure_frac_of_payload)),
           float(config.return_vehicle_dry_kg), float(config.mining_hardware_kg))
-    g = _LOOP_GRID
     if (g.get("combos") is combos and g["s1"] == s1
             and _ES_CORE.LoopGrid.current(
                 g["pconsts"], g["vconsts"], _PREFILTER_CONSTS_KEY,
                 _SIZING_CONSTS_KEY, _VEHICLE_CONSTS_KEY)):
+        g["beside"] = kept.setdefault("grid", g["grid"])
         return g["grid"], g["props"]
     props: List[Dict[str, Any]] = []
     index: Dict[int, int] = {}
@@ -8451,25 +9370,31 @@ def _native_loop_grid(combos, config):
                              [_m3f_combo_static(v, q, config) for v, q in combos])
     g.clear()
     g.update(combos=combos, s1=s1, pconsts=pconsts,
-             vconsts=list(vseen.values()), grid=grid, props=props)
+             vconsts=list(vseen.values()), grid=grid, props=props,
+             beside=kept.setdefault("grid", grid))
     return grid, props
 
 
 # calc 1.49.17: what a run's bodies share, parsed once (`_native_run`): the
 # config's values (a copy, compared by value, since a harness may set a field
 # between cells), the tables they were read with, held so no id is reused, one
-# parsed handle, and each phase's (ceiling, market).
+# parsed handle, the pre-filter, and each phase's (ceiling, market).
 _NATIVE_RUN: Dict[str, Any] = {}
 
 
 def _native_run(asteroid_row, combos, config, bulk_value, ops_df, phases,
-                markets, ctx, market_mode, refinery):
-    """This run's `_NATIVE_RUN`, rebuilt whenever anything it read changed."""
+                markets, ctx, market_mode, refinery, kept):
+    """This run's `_NATIVE_RUN`, rebuilt whenever anything it read changed
+    (`kept` as in `_native_loop_grid`)."""
     c = _NATIVE_RUN
+    own = kept.get("run")
+    if own is not None and c and c["beside"] is own:
+        return c
     if (c and c["ops_df"] is ops_df and c["markets"] is markets
             and c["dens"] is ctx.phase_density_kg_per_L
             and c["mode"] == market_mode and c["ops"] == ctx.ops
             and c["config"] == vars(config)):
+        c["beside"] = kept.setdefault("run", c["by_phase"])
         return c
     vehicle, propellant = combos[0]
     h = _ES_CORE.M3fHandle(*_m3f_handles(
@@ -8478,21 +9403,30 @@ def _native_run(asteroid_row, combos, config, bulk_value, ops_df, phases,
     c.clear()
     c.update(ops_df=ops_df, markets=markets, dens=ctx.phase_density_kg_per_L,
              mode=market_mode, ops=ctx.ops, config=dict(vars(config)),
-             handle=h if h.parsed else None, by_phase={})
+             handle=h if h.parsed else None, by_phase={},
+             prefilter2=_ES_CORE.Prefilter(_prefilter2_cfg(config)))
+    c["beside"] = kept.setdefault("run", c["by_phase"])
     return c
 
 
 def _native_body(asteroid_row, combos, config, bulk_value, ops_df, phases,
-                 markets, ctx, market_mode, refinery):
+                 markets, ctx, market_mode, refinery, kept):
     """The body's `es_core.M3fHandle`, derived from the run's: what
     `_m3f_body_dicts` reads off the body and nothing it reads off the config
-    or a table.  None where Python must build it (`_m3f_handle`)."""
+    or a table.  None where Python must build it (`_m3f_handle`).
+
+    Read off the body once a power supply; for another rig that handle's values go
+    with the rig's own and with the most it digs."""
     if not combos:
         return None
     run = _native_run(asteroid_row, combos, config, bulk_value, ops_df, phases,
-                      markets, ctx, market_mode, refinery)
+                      markets, ctx, market_mode, refinery, kept)
     if run["handle"] is None or type(phases) is not list:
         return None
+    at = ("body", id(asteroid_row), id(ops_df))
+    held = kept.get(at)
+    if held is not None:
+        return held[0].on_rig(run["handle"], ctx.throughput_cap_kg)
     by_phase = run["by_phase"]
     for n, _f, _p in phases:
         if n not in by_phase:
@@ -8506,7 +9440,7 @@ def _native_body(asteroid_row, combos, config, bulk_value, ops_df, phases,
             body_kg = float(asteroid_row.get("estimated_mass_kg"))
         except (TypeError, ValueError):
             body_kg = None
-    return run["handle"].with_body(
+    h = run["handle"].with_body(
         (ctx.mineable_kg, ctx.throughput_cap_kg, ctx.structure_frac,
          ctx.window_wait_yr, ctx.solar_w_per_kg, ctx.plant_w_per_kg_solar, ice,
          (refinery, phases, rec),
@@ -8517,35 +9451,54 @@ def _native_body(asteroid_row, combos, config, bulk_value, ops_df, phases,
          lambda p, f: _cargo_water_kg(asteroid_row, phases, p, f, True, config, ice),
          lambda p, f: _cargo_water_kg(asteroid_row, phases, p, f, False, config, ice)),
         by_phase)
+    if h is not None:
+        kept[at] = (h, asteroid_row, ops_df)
+    return h
+
+
+def _isru_ratios(asteroid_row, combos, props, config, isru_allowed, kept):
+    """The combo loop's `isru_modes`, per propellant in first-appearance order, and
+    what each needs dug: for one body and its combos, whatever the rig."""
+    if not config.use_isru_return_propellant:
+        return [[False]] * len(props), [None] * len(props)
+    at = ("isru", id(asteroid_row), id(combos))
+    held = kept.get(at)
+    if held is not None:
+        return held[0]
+    # calc 1.49.17: the body's water fraction read once, not once a propellant
+    ratios, water = [], None
+    for propellant in props:
+        consts = propellant.get(_ISRU_CONSTS_KEY, _UNSET)
+        if consts is _UNSET:
+            ratio = isru_feed_kg_per_kg_propellant(
+                asteroid_row, propellant, config)
+        elif consts is None:
+            ratio = None
+        else:
+            if water is None and consts[0] != "regolith":
+                water = _row_water_fraction(asteroid_row)
+            ratio = _isru_feed_ratio(consts, water, config)
+        ratios.append(None if ratio is None else float(ratio))
+    flown = [False, True] if isru_allowed else [True]
+    out = [[False] if r is None else flown for r in ratios], ratios
+    kept[at] = (out, asteroid_row, combos)
+    return out
 
 
 def _native_loop(asteroid_row, combos, config, dv_resolved, power_modes,
-                 bound_on, window_wait_yr, prefilter2, ctx, isru_allowed,
+                 bound_on, window_wait_yr, ctx, isru_allowed,
                  bulk_value, ops_df, phases, markets, market_mode, refinery,
-                 best_phase_value):
+                 best_phase_value, start_key, kept, only=None, slow=None):
     """`evaluate_asteroid`'s combo loop through `es_core.LoopGrid.run`:
-    `(best_key, best, won)` as the loop leaves them."""
-    grid, props = _native_loop_grid(combos, config)
-    # the loop's `isru_modes`, per propellant in first-appearance order
-    # calc 1.49.17: the body's water fraction read once, not once a propellant
-    if not config.use_isru_return_propellant:
-        isru_ratios = [None] * len(props)
-    else:
-        isru_ratios, water = [], None
-        for propellant in props:
-            consts = propellant.get(_ISRU_CONSTS_KEY, _UNSET)
-            if consts is _UNSET:
-                ratio = isru_feed_kg_per_kg_propellant(
-                    asteroid_row, propellant, config)
-            elif consts is None:
-                ratio = None
-            else:
-                if water is None and consts[0] != "regolith":
-                    water = _row_water_fraction(asteroid_row)
-                ratio = _isru_feed_ratio(consts, water, config)
-            isru_ratios.append(None if ratio is None else float(ratio))
-    flown = [False, True] if isru_allowed else [True]
-    isru_modes = [[False] if r is None else flown for r in isru_ratios]
+    `(best_key, best, won)` as the loop leaves them, looking at `only` those combos.
+    With `slow`, `_search_combos`'s, the combos worth looking at."""
+    grid, props = _native_loop_grid(combos, config, kept)
+    isru_modes, isru_ratios = _isru_ratios(asteroid_row, combos, props, config,
+                                           isru_allowed, kept)
+    body = _native_body(asteroid_row, combos, config, bulk_value, ops_df, phases,
+                        markets, ctx, market_mode, refinery, kept)
+    prefilter2 = (_NATIVE_RUN["prefilter2"] if combos
+                  else _ES_CORE.Prefilter(_prefilter2_cfg(config)))
 
     def handle(ci, isru):
         """The combo's search handle, built by `_m3f_handle` as the Python loop builds it."""
@@ -8604,12 +9557,17 @@ def _native_loop(asteroid_row, combos, config, dv_resolved, power_modes,
             return None
         return (result, selection_key(result, config))
 
-    best_key, best, won_i, counts = grid.run(
+    ans = grid.run(
         isru_modes, dv_resolved, [m == "rtg" for m in power_modes], bound_on,
         window_wait_yr, prefilter2, ctx.ops, ctx.solar_w_per_kg,
-        ctx.structure_frac, handle, stage1, stage2, bound, combo, isru_ratios,
-        _native_body(asteroid_row, combos, config, bulk_value, ops_df, phases,
-                     markets, ctx, market_mode, refinery))
+        ctx.structure_frac, handle, stage1, stage2, bound, combo, isru_ratios, body,
+        # None, the call it always was, where there is no key in hand
+        **({} if start_key == (-np.inf, -np.inf) else {"start_key": start_key}),
+        **({} if only is None else {"only": only}),
+        **({} if slow is None else {"slow": slow}))
+    if slow is not None:
+        return ans
+    best_key, best, won_i, counts = ans
     _PREFILTER_COUNTS[0] += counts[0]
     _BOUND_COUNTS[0] += counts[1]
     _FRAME_COUNTS[0] += counts[2]
@@ -8624,118 +9582,26 @@ def _native_loop(asteroid_row, combos, config, dv_resolved, power_modes,
     return best_key, best, won
 
 
-def evaluate_asteroid(
-    asteroid_row: Row,
-    catalogs:     Dict[str, pd.DataFrame],
-    config:       CalcConfig,
-    combos:       Optional[List[Tuple[Dict[str, Any], Dict[str, Any]]]] = None,
-) -> Optional[dict]:
-    """Pick the highest-profit mission for one asteroid.
+def _search_combos(asteroid_row, combos, config, dv_resolved, power_modes, ctx,
+                   isru_allowed, bulk_value, ops_df, phases, markets,
+                   market_mode, refinery, best_phase_value,
+                   start_key=(-np.inf, -np.inf), kept=None, only=None, slow=None):
+    """`evaluate_asteroid`'s loop over (vehicle x propellant x Delta-v option x
+    ISRU x power source), for one rig: `(best_key, best, won)`.
 
-    The search space is (vehicle × propellant × return mode × propellant
-    sourcing × concentration ratio), and every axis of it is resolved for THIS
-    asteroid.  v1.10.0 added the last two architecture axes: before it, the
-    return mode and whether to make propellant on site were set once for the
-    whole catalog, which meant a body whose best mission was an aerocaptured
-    return was flown propulsively, or vice versa, purely because of what some
-    other asteroid needed.
+    `start_key` (calc 1.52.0) is the best key already in hand, from another rig
+    size.  Only a better mission is answered; with none, `best` is None and the
+    key comes back as it was.  Each combo's bound is still proved at this
+    config's one rig, so nothing about the pruning changes but where it starts.
 
-    Returns a single result dict (best mission) or None if nothing is viable.
+    `kept` is a dict the searches of one body share, for `_native_loop`: what does
+    not change with the rig.  Without one everything is read again.
 
-    `combos` is the precomputed candidate cross-join from candidate_combos().
-    Left as None it is rebuilt per call, correct but slow, so the main loop
-    builds it once and passes it in.
-
-    `asteroid_row` may be a Series or a dict; it is normalised to a dict here,
-    once, because the search below reads it thousands of times.
+    With `slow` this config's rig stands for a range of them, the slowest digging that
+    share of what it does (`_every_rig`), and nothing is searched: the answer is which
+    combos may beat `start_key` with any of them, for `only`, or None where that is not
+    known.  Only the Rust loop asks, so without it every combo is looked at every time.
     """
-    # the search's handle cache holds one body (`_m3f_handle`)
-    _M3F_BODY.clear()
-    asteroid_row = _row_to_dict(asteroid_row)
-
-    minerals = catalogs["minerals"]
-    ops_df   = catalogs["ops"]
-
-    # Bulk $/kg for this asteroid's blended composition
-    bulk_value = asteroid_bulk_value_usd_per_kg(asteroid_row, minerals)
-    if bulk_value <= 0:
-        return None
-
-    # Everything about this BODY that the mission search would otherwise
-    # re-derive per candidate: mineable mass, throughput cap, launch-window
-    # wait, ops constants, dark period, eclipse-corrected specific power
-    # (v1.14.1).  None means no usable mass, which no candidate could rescue.
-    ctx = asteroid_context(asteroid_row, ops_df, config)
-    if ctx is None:
-        return None
-    if config.model_cargo_volume:
-        ctx = ctx._replace(phase_density_kg_per_L=phase_densities(minerals))
-    # v1.34.0: a body measured to spin faster than its lift period has no loose
-    # regolith to dig, so no candidate is flown to it.  Read only when the flag
-    # is on, so a default run takes no new branch.
-    if config.model_spin_limit:
-        lift_period_h = spin_lift_period_h(asteroid_row.get("density_gcm3"))
-        if spin_limited(asteroid_row.get("rotation_period_h"), lift_period_h):
-            return None
-    # Purity bound for beneficiation, the richest concentrate obtainable.
-    # Computed once per asteroid rather than per combo; it depends only on
-    # composition and prices.
-    # Phase table for the load optimiser, and the purity ceiling for reporting.
-    # Both depend only on composition and prices, so compute once per asteroid
-    # rather than once per (vehicle x propellant) combo.
-    # v1.7.0: the phase table is needed even without beneficiation, because
-    # the market model prices each commodity in the haul separately.
-    phases  = asteroid_phase_table(asteroid_row, minerals)
-    markets = market_table(minerals)
-    # v1.25.0: per-body, so resolved once here rather than per candidate.
-    refinery = asteroid_refinery(asteroid_row, minerals)
-    # v1.21.0.  A per-RUN config value, resolved beside `markets` and threaded
-    # the same way.  Asked once per CANDIDATE it was 332 calls per evaluable
-    # row and ~47 s of a full beneficiated cell; asked here it is one.
-    market_mode = _market_mode(config)
-    best_phase_value = (asteroid_best_phase_usd_per_kg(asteroid_row, minerals)
-                        if config.use_beneficiation else bulk_value)
-
-    if combos is None:
-        combos = candidate_combos(catalogs, config)
-
-    # Whether to make return propellant on site is a (target × propellant)
-    # question; it needs water in the rock AND a stage that can burn what
-    # water makes, so it is decided inside the combo loop rather than here.
-    isru_allowed = (config.use_isru_return_propellant
-                    and config.optimise_architecture_per_asteroid)
-
-    # ── Power sources worth pricing for this body (v1.14.0) ──────────────────
-    # A radioisotope plant is only ever a candidate where it would be LIGHTER
-    # than photovoltaics, which depends on the body's distance and, since the
-    # eclipse term, on its rotation.  Both are properties of the asteroid, so
-    # the filter is resolved once here rather than per candidate mission, and
-    # inner-system bodies never pay for a second pass.
-    #
-    # `power_source_for_target` keeps its job as the MASS comparator; what
-    # changed in v1.14.0 is that its answer generates a candidate instead of
-    # being the decision.  Probed at 1 W, any positive draw under the ceiling
-    # answers "could nuclear ever be lighter here", and the ceiling itself is
-    # enforced per candidate against the real draw.
-    power_modes = ["solar"]
-    if config.allow_rtg_power:
-        (_dw, _bw, _base_w, _ee, _ekw,
-         _rtg_w, _ppu, _df, _swh, _seta, _bdh, _cpk) = _ops_sizing_constants(ops_df)
-        _bare = solar_specific_power_w_per_kg(
-            asteroid_row.get("semi_major_axis_au"), _base_w)
-        _dark, _ = dark_period_hours(
-            asteroid_row.get("rotation_period_h"),
-            _df if config.model_eclipse_power else 0.0,
-            config.default_rotation_period_h, config.max_dark_period_h,
-        )
-        _eff, _ = eclipse_effective_w_per_kg(
-            _bare, _dark, _df if config.model_eclipse_power else 0.0,
-            _swh, _seta, _bdh,
-        )
-        if power_source_for_target(
-                _eff, _rtg_w, 1.0, config.rtg_max_power_w)[1] == "rtg":
-            power_modes.append("rtg")
-
     # ── Candidate pre-filter (v1.14.1) ───────────────────────────────────────
     # The launch-window wait is part of the shortest stay the sizing loop can
     # settle on, so the pre-filter has to price boil-off at the same hold the
@@ -8768,45 +9634,32 @@ def evaluate_asteroid(
     close_terms_cache: Dict[Tuple[int, int, bool],
                             Optional[Tuple[bool, float, float, float]]] = {}
 
-    # v1.17.6: the Δv options resolved to plain scalars once per asteroid.  All
-    # three call sites below re-read them out of the dict and re-ran `float()` /
-    # `bool()` / `str()` on every (combo × Δv × ISRU) iteration, for a list this
-    # asteroid has two or three entries in.  Values and types are unchanged; only
-    # the conversions stop repeating.  The options are the return modes worth
-    # flying to this body, each with its best rendezvous apsis already resolved
-    # against the destination; from Rust where it answers (calc 1.49.17).
-    dv_resolved = _native_dv_options(asteroid_row, config)
-    if dv_resolved is None:
-        dv_resolved = _resolve_dv_options(
-            asteroid_dv_options(asteroid_row, config), config)
-
     # v1.41.0: the combo bound, resolved once per asteroid.  See
     # `_combo_key_bound`; off, or under a regime its proof does not cover,
     # every combo is solved exactly as before.
-    # calc 1.49.6: the pre-filter's second stage in Rust; see `_closes_stage2`
-    prefilter2 = (_ES_CORE.Prefilter(_prefilter2_cfg(config))
-                  if _ES_CORE is not None and _NATIVE_PREFILTER else None)
     bound_on = (bool(getattr(config, "prune_dominated_combos", True))
                 and _combo_bound_applies(config, market_mode))
 
     best     = None
-    best_key = (-np.inf, -np.inf)
+    best_key = start_key
     # calc 1.49.1: the search ranks candidates by key (`_cand_key`) and the
     # winner is evaluated in full once, below.  `won` is what it needs.
     key_only = _KEY_ONLY_SEARCH
     won      = None
-    # calc 1.49.8: the loop below in Rust where it applies (`_native_loop`);
-    # then the loop iterates nothing.
-    loop_out = None
-    if (_NATIVE_LOOP and key_only and prefilter and prefilter2 is not None
-            and _native_loop_applies()):
-        loop_out = _native_loop(
+    # calc 1.49.8: the loop below in Rust where it applies (`_native_loop`).
+    if _NATIVE_LOOP and key_only and prefilter and _native_loop_applies():
+        return _native_loop(
             asteroid_row, combos, config, dv_resolved, power_modes, bound_on,
-            window_wait_yr, prefilter2, ctx, isru_allowed, bulk_value, ops_df,
-            phases, markets, market_mode, refinery, best_phase_value)
-        best_key, best, won = loop_out
+            window_wait_yr, ctx, isru_allowed, bulk_value, ops_df,
+            phases, markets, market_mode, refinery, best_phase_value,
+            start_key, {} if kept is None else kept, only, slow)
+    if slow is not None:
+        return None
+    # calc 1.49.6: the pre-filter's second stage in Rust; see `_closes_stage2`
+    prefilter2 = (_ES_CORE.Prefilter(_prefilter2_cfg(config))
+                  if _ES_CORE is not None and _NATIVE_PREFILTER else None)
     slots = []
-    for vehicle, propellant in (combos if loop_out is None else ()):
+    for vehicle, propellant in combos:
         pkey  = id(propellant)
         pinfo = prop_cache.get(pkey)
         if pinfo is None:
@@ -8941,7 +9794,9 @@ def evaluate_asteroid(
         for i, s in enumerate(slots):
             if seed is None or s[-1] > slots[seed][-1]:
                 seed = i
-    seeded = search_slot(slots[seed]) if seed is not None else None
+    # no bound beats the key in hand: every slot is passed over below
+    seeded = (search_slot(slots[seed])
+              if seed is not None and slots[seed][-1] > start_key else None)
     for i, s in enumerate(slots):
         if bound_on:
             bound = s[-1]
@@ -8958,41 +9813,780 @@ def evaluate_asteroid(
             if key_only:
                 won = s[:-1]
 
-    if best is None:
+    return best_key, best, won
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# THE RIG, THE BURN TIME, THE POWER SUPPLY AND THE LOAD  (calc 1.52.0)
+# ─────────────────────────────────────────────────────────────────────────────
+# What the search below holds constant and a mission need not (calc 1.52.0): the
+# rig's size, the time its engine may burn, and what powers it.  Each is a config
+# value or a table row everywhere below `evaluate_asteroid`, so another choice is
+# the same search under a copy.  What the copies share across a run's bodies is
+# kept here: the config, the Rust grid and the run's parsed handle, each of which
+# the module holds one of, and a reactor's own table with what was read off it.
+_SETTINGS_RUN: Dict[str, Any] = {}
+
+
+class _Supply(NamedTuple):
+    """What powers a mission, and the tables and body figures that go with it."""
+    name:   str                 # "solar" (which may add an RTG) or "fission"
+    ops_df: Any
+    combos: Any
+    modes:  List[str]
+    ctx:    Any
+
+
+def _on_rig(supply: _Supply, config: CalcConfig) -> _Supply:
+    """`supply` with the most that `config`'s rig digs.  By place, as `_replace`
+    costs four times as much and this is asked of every rig of every body."""
+    ctx = supply.ctx
+    return _Supply(*supply[:4], AsteroidContext(
+        ctx[0], max_payload_by_throughput_kg(config), *ctx[2:]))
+
+
+class _Body(NamedTuple):
+    """What a mission finds at the asteroid: the row, and what its ore is worth."""
+    row:      Any
+    bulk:     float
+    phases:   Any
+    refinery: Any
+    best:     float               # the dearest phase, or the bulk without concentrating
+    apart:    float = 0.0         # how much of the rock is taken apart
+
+
+def _body_of(row, minerals, config, apart: float = 0.0, rock=None) -> _Body:
+    """`_Body` for one row; `rock` is what `rock_apart` says of a changed one."""
+    refinery = asteroid_refinery(row, minerals)
+    bulk = asteroid_bulk_value_usd_per_kg(row, minerals)
+    return _Body(row, bulk, asteroid_phase_table(row, minerals),
+                 refinery if rock is None else rock_refinery(refinery, rock),
+                 (asteroid_best_phase_usd_per_kg(row, minerals)
+                  if config.use_beneficiation else bulk), apart)
+
+
+# How much of the rock is tried taken apart, once the best mission that sells it
+# as rock is known.  Half, because the market for rock is worth filling first.
+_ROCK_SHARES = (1.0, 0.5)
+
+
+class _Flown(NamedTuple):
+    """One mission the search kept, with all it was priced under."""
+    key:    Tuple[float, float]
+    best:   Dict[str, Any]
+    won:    Any
+    config: Any
+    supply: _Supply
+    at:     Tuple[int, int, int] = (0, 0, 0)    # its supply, rig and burn time
+    body:   Any = None
+
+
+def _from_rock(mix: Dict[str, float], rock: "Rock") -> float:
+    """How much of a hold came out of rock taken apart, slag included, 0 to 1.
+
+    1.0 without a mix: a raw hold is the body's own proportions, so it has some.
+    """
+    total = sum(mix.values())
+    return sum(kg for name, kg in mix.items() if name in rock.fracs) / total if total else 1.0
+
+
+def _written(f: _Flown, markets, market_mode, key_only: bool):
+    """The row of one mission the search kept, or None where it does not close.
+
+    Under the key-only search the mission is evaluated in full with the arguments
+    `evaluate_combo`'s `solve` passed it, and held to its key.
+    """
+    best = f.best
+    if not key_only:
+        return best
+    (vehicle, propellant, dv_out, dv_ret, dv_aero, isru, dv_apsis,
+     power_mode, dv_capture, dv_tps) = f.won
+    # calc 1.49.16: a key from the native search carries `_link`, the
+    # arguments of the frame that priced it.  A repair solves the candidate
+    # again from the top and hands that answer up as it is, so evaluating
+    # the last frame alone gives the row the whole chain gives.  The one
+    # thing a frame above adds is `volume_fits = False`, the sixth entry.
+    cap, depth, damped, relax, resize, unfit, layout = best.get(
+        "_link", (None, 0, 0, None, True, False, None))
+    body, supply = f.body, f.supply
+    full = _evaluate_combo_at_ratio(
+        body.row, vehicle, propellant, body.bulk,
+        dv_out, dv_ret, supply.ops_df, f.config,
+        best_phase_value_per_kg=body.best,
+        phases=body.phases, target_ratio=best["_target_ratio"],
+        beneficiate=best["_beneficiate"], markets=markets,
+        market_mode=market_mode,
+        aero=dv_aero, isru=isru, rendezvous_apsis=dv_apsis,
+        power_mode=power_mode, ctx=supply.ctx, refinery=body.refinery,
+        dv_capture_m_s=dv_capture, tps_frac=dv_tps,
+        payload_cap_kg=cap, _repair_depth=depth, _damped_steps=damped,
+        _relax=relax, _resize_load=resize, _ep_layout=layout,
+    )
+    if unfit and full is not None:
+        full["volume_fits"] = False
+    _check_winner(best, full, body.row, f.won)
+    return full
+
+
+def _rungs(first: float, low: float, high: float, step: int,
+           digits: int) -> Dict[int, float]:
+    """`{rung: value}`: `step` rungs an octave from `first` (rung 0) to the limits.
+
+    Rounded, so a value is the same number on every host and none is reported to a
+    precision the search does not have.
+    """
+    out = {0: first}
+    for way, inside in ((1, lambda v: v <= high), (-1, lambda v: v >= low)):
+        k = way
+        while True:
+            v = round(first * 2.0 ** (k / step), digits)
+            if not inside(v) or not v > 0.0:
+                break
+            out[k] = v
+            k += way
+    return out
+
+
+def _rig_sizes(config: CalcConfig) -> Dict[int, float]:
+    """The rigs a search may price, in whole kilograms."""
+    first = float(config.mining_hardware_kg)
+    if not (config.search_rig_size and first > 0.0):
+        return {0: first}
+    return _rungs(first, float(config.rig_size_min_kg), float(config.rig_size_max_kg),
+                  2 ** max(0, int(config.rig_size_narrowing_rounds)), 0)
+
+
+def _burn_times(config: CalcConfig) -> Dict[int, float]:
+    """The burn times a search may price: half an octave apart, and the limits."""
+    first = float(config.ep_target_thrust_yr)
+    if not (config.search_burn_time and config.model_low_thrust_time and first > 0.0):
+        return {0: first}
+    low, high = float(config.burn_time_min_yr), float(config.burn_time_max_yr)
+    out = _rungs(first, low, high, 2, 2)
+    if high > out[max(out)]:
+        out[max(out) + 1] = high
+    if 0.0 < low < out[min(out)]:
+        out[min(out) - 1] = low
+    return out
+
+
+def _settings_run(config: CalcConfig) -> Dict[str, Any]:
+    """This run's `_SETTINGS_RUN`, rebuilt whenever a config value changed."""
+    run = _SETTINGS_RUN
+    if run.get("config") != vars(config):
+        run.clear()
+        run.update(config=dict(vars(config)), rigs=_rig_sizes(config),
+                   times=_burn_times(config), at={}, reactor=None,
+                   read=((None, {}), (None, None), (None, None), (None, None)))
+    return run
+
+
+def reactor_w_per_kg(config: CalcConfig) -> float:
+    """Watts a kilogram of reactor, past the part of its mass that does not scale."""
+    return 1000.0 / float(config.reactor_kg_per_kw)
+
+
+def reactor_config(config: CalcConfig) -> CalcConfig:
+    """`config` for a mission on a reactor: the fixed part of the reactor's mass
+    flies with the return vehicle, whose price a kilogram is within a tenth of
+    what the reactor's own price makes it."""
+    out = copy.copy(config)
+    out.return_vehicle_dry_kg = config.return_vehicle_dry_kg + float(config.reactor_fixed_kg)
+    return out
+
+
+def reactor_ops(ops_df: pd.DataFrame, config: CalcConfig) -> pd.DataFrame:
+    """The Stage 3 table with the array's three rows made a reactor's: its specific
+    mass, its price a watt, and no night."""
+    out = ops_df.copy()
+    for category, value in (
+            ("Power system specific mass", reactor_w_per_kg(config)),
+            ("Power system (solar + battery)", float(config.reactor_usd_per_w)),
+            ("Eclipse / night-side dark fraction", 0.0)):
+        row = out["category"] == category
+        if not row.any():
+            raise KeyError("Stage 3 has no %r row for a reactor to stand in for" % category)
+        out.loc[row, "value"] = value
+    return out
+
+
+def reactor_context(ctx: "AsteroidContext", ops_df: pd.DataFrame,
+                    config: CalcConfig) -> "AsteroidContext":
+    """A body's constants where the power does not come from the Sun."""
+    w = reactor_w_per_kg(config)
+    return ctx._replace(ops=_ops_sizing_constants(ops_df), dark_frac=0.0, dark_h=0.0,
+                        dark_clamped=False, solar_w_per_kg=w, plant_w_per_kg_solar=w,
+                        array_oversize_factor=1.0)
+
+
+@contextlib.contextmanager
+def _tables_of(supply: _Supply, run: Dict[str, Any]):
+    """What the module has read off the Stage 3 table, for the table `supply` flies."""
+    global _OPS_CACHE, _OPS_SIZING_CACHE, _OPS_COST_CACHE, _OPS_RELIABILITY_CACHE
+    if supply.name != "fission":
+        yield
+        return
+    solar = _OPS_CACHE, _OPS_SIZING_CACHE, _OPS_COST_CACHE, _OPS_RELIABILITY_CACHE
+    _OPS_CACHE, _OPS_SIZING_CACHE, _OPS_COST_CACHE, _OPS_RELIABILITY_CACHE = run["read"]
+    try:
+        yield
+    finally:
+        run["read"] = (_OPS_CACHE, _OPS_SIZING_CACHE, _OPS_COST_CACHE,
+                       _OPS_RELIABILITY_CACHE)
+        _OPS_CACHE, _OPS_SIZING_CACHE, _OPS_COST_CACHE, _OPS_RELIABILITY_CACHE = solar
+
+
+def _supplies(ctx, ops_df, combos, modes, config) -> List[_Supply]:
+    """What this body's missions may be powered by, solar first.
+
+    A reactor costs some twenty times an array a watt, so it is priced only where
+    it would be the lighter of the two, night included, as an RTG is.
+    """
+    out = [_Supply("solar", ops_df, combos, modes, ctx)]
+    if (config.allow_development_hardware and config.reactor_kg_per_kw > 0.0
+            and reactor_w_per_kg(config) > ctx.plant_w_per_kg_solar):
+        run = _settings_run(config)
+        held = run["reactor"]
+        if held is None or held[0] is not ops_df:
+            held = run["reactor"] = (ops_df, reactor_ops(ops_df, config))
+        nuclear = _Supply("fission", held[1], getattr(combos, "on_reactor", combos),
+                          ["solar"], ctx)
+        with _tables_of(nuclear, run):
+            out.append(nuclear._replace(ctx=reactor_context(ctx, held[1], config)))
+    return out
+
+
+# A mission with a bigger hold is kept only where it comes within this much of the best
+# that needs a smaller one.  The two are compared before their loads are searched, and
+# that helps some more than others: of 1,970 bodies at the five places in orbit the 374
+# won by a bigger hold all came from within 1.47.  At 2.0, three of 8,870 were better,
+# by 0.3% at the most, and the search 1% to 5% longer (2026-12-30).
+_HOLD_WITHIN = 1.5
+# And one on a reactor where it comes within this much of the best on solar power, for
+# the same reason: a reactor ship, which carries three times the load, gains more from
+# the load search.  Compared as they were, 16 of 4,748 bodies at the eight places kept a
+# solar ship up to 3.8% worse; at 1.05 and at 1.15 the same 16 are found (2026-12-31).
+_SUPPLY_WITHIN = 1.1
+# The size of rig the coarse search begins from at the longest burn: at every
+# destination but `earth_surface` most of the best are within a factor of three.  The
+# order decides what is searched and hardly what is found: with each body's own best
+# size first the search is 0.5% to 9% shorter (2026-12-30).
+_USUAL_RIG_KG = 6_700.0
+
+
+def _every_rig(config: CalcConfig, rigs, times) -> Tuple[CalcConfig, float]:
+    """One rig that none of `rigs` does better than at any of `times`, for asking which
+    combos can win at all, and what the slowest of them digs of what it digs.
+
+    It is as light as the lightest, digs as fast as the heaviest and burns for as long
+    as any.  `rust/es_core/src/reach.rs` says why that is enough, and why the power has
+    to be the slowest's.
+    """
+    light, heavy, eps = min(rigs), max(rigs), 1e-9
+    out = copy.copy(config)
+    out.mining_hardware_kg = light
+    out.mining_rate_kg_per_day_per_kg_rig *= heavy / light * (1.0 + eps)
+    out.ep_target_thrust_yr = max(times)
+    return out, light / heavy * (1.0 - 2.0 * eps)
+
+
+def _within(key, share):
+    """The key of a mission worse than `key`'s by `share`."""
+    return key[0], key[1] * share if key[1] < 0 else key[1] / share
+
+
+def _search_settings(search, config, supplies: List[_Supply],
+                     start: Optional[_Flown] = None, joined: int = 0,
+                     near: Optional[_Flown] = None) -> List[_Flown]:
+    """The best rig, burn time and power supply for one body: every mission that
+    beat all before it on its own supply, best first.
+
+    `search(config, supply, start_key, only, slow)` is `_search_combos` for this body.  The
+    configured rig and time on solar power go first and start from nothing, so they
+    answer exactly what a run without this search answers; everything after starts
+    from the best key so far and can only improve on it, or from `_SUPPLY_WITHIN` of
+    it on another supply.  No body gets worse.
+
+    For each supply: every doubling and halving of the rig inside its limits, at the
+    longest burn and from `_USUAL_RIG_KG` outwards; then steps from the best, one rig
+    size or one burn time either way, for as long as one helps, and again with the
+    rig's step halved, `rig_size_narrowing_rounds` times.
+
+    The longest burn and not the configured one, because most bodies end there and
+    the best rig is another one there: choosing the rig at 3 years left three
+    ordinary bodies in ten more than 1% short of the best of every rig at every
+    time, one of them by 42%; this leaves one of 554, by 1.1%.  Not a walk uphill
+    from the first rig: some bodies have two good sizes with a worse one between
+    them.
+
+    With `start`, a mission already found for this body, only its own rig, time and
+    supply are flown, and the steps from there if that beats it.
+
+    `joined` says which of `_Combos.joined` the supplies carry, 0 for none: each has
+    tables of its own.  `near` is the best mission with a smaller hold.  One with a
+    bigger hold is looked for on its supply and at its burn time, at the coarse sizes
+    from its rig outwards and then by steps, and begins from a key worse than its own
+    by `_HOLD_WITHIN`: what is found may be worse, until its load is searched.
+    """
+    global _LOOP_GRID, _NATIVE_RUN
+    run = _settings_run(config)
+    rigs, times, at = run["rigs"], run["times"], run["at"]
+    coarse = 2 ** max(0, int(config.rig_size_narrowing_rounds))
+    usual = coarse * math.log2(_USUAL_RIG_KG / rigs[0]) if len(rigs) > 1 else 0
+    found: List[_Flown] = []
+    # whether combos are asked about at every rig at once (what is asked is priced so),
+    # and after how many rigs: the usual one's key is the first that rules much out
+    ask = (len(rigs) > 1 and config.size_ep_on_flown_load and _NATIVE_LOOP
+           and bool(getattr(config, "prune_dominated_combos", True)))
+    after = 0 if near is not None else 1 if start is not None else 2
+    tried = set()
+    best_key = (-np.inf, -np.inf)
+    best = None                                     # (supply, rig, time) rungs
+    grid, native = _LOOP_GRID, _NATIVE_RUN
+    left: Dict[int, Any] = {}                       # `worth`'s, by supply
+
+    def worth(p):
+        """The combos that may beat the best key so far on one supply, at some rig and
+        burn time: None for all.  Asked once and then, of those left, each time the key
+        is better by a tenth."""
+        global _LOOP_GRID, _NATIVE_RUN
+        key, only = left.get(p, (None, None))
+        if key is None or best_key > _within(key, 0.9):
+            held = at.get((p, "every", joined))
+            if held is None:
+                cfg, slow = _every_rig(reactor_config(config) if p else config,
+                                       rigs.values(), times.values())
+                held = at[p, "every", joined] = ((cfg, slow), {}, {})
+            (cfg, slow), _LOOP_GRID, _NATIVE_RUN = held
+            only = search(cfg, _on_rig(supplies[p], cfg), best_key, only=only, slow=slow)
+            left[p] = best_key, only
+        return only
+
+    def fly(p, k, j):
+        """Price one rig and burn time on one supply, from the best key so far."""
+        nonlocal best_key, best
+        global _LOOP_GRID, _NATIVE_RUN
+        if k not in rigs or j not in times or (p, k, j) in tried:
+            return
+        tried.add((p, k, j))
+        only = None
+        if ask and len(tried) > after and best_key != (-np.inf, -np.inf):
+            only = worth(p)
+            if only is not None and not len(only) and not _ES_CORE.AUDIT_REACH:
+                return
+        if (p, k, j) == (0, 0, 0) and not joined:
+            cfg, _LOOP_GRID, _NATIVE_RUN = config, grid, native
+        else:
+            held = at.get((p, k, j, joined))
+            if held is None:
+                cfg = reactor_config(config) if p else copy.copy(config)
+                cfg.mining_hardware_kg = rigs[k]
+                cfg.ep_target_thrust_yr = times[j]
+                held = at[p, k, j, joined] = (cfg, {}, {})
+            cfg, _LOOP_GRID, _NATIVE_RUN = held
+        supply = _on_rig(supplies[p], cfg)
+        key, mission, won = search(cfg, supply, best_key, only=only)
+        if mission is not None:
+            best_key, best = key, (p, k, j)
+            found.insert(0, _Flown(key, mission, won, cfg, supply, best))
+
+    def every_rig(p, j):
+        """The coarse sizes at one burn time, nearest first: to the smaller hold's rig,
+        to the usual one, or at the configured time to the configured one."""
+        if near is not None:
+            order = lambda k: (abs(k - near.at[1]), k)
+        elif j:
+            order = lambda k: (abs(k - usual), k)
+        else:
+            order = lambda k: (abs(k), -k)
+        for k in sorted((k for k in rigs if k % coarse == 0), key=order):
+            fly(p, k, j)
+
+    def step_from_best():
+        """One rung either way from the best, while one helps; then half as far."""
+        step = coarse
+        while step:
+            at_ = best                      # all four are of the round's own
+            p, k, j = at_
+            for a, b in ((0, -1), (0, 1), (-step, 0), (step, 0)):
+                fly(p, k + a, j + b)
+            if best == at_:
+                step //= 2
+
+    try:
+        if start is not None:
+            best_key, best = start.key, start.at
+            with _tables_of(supplies[best[0]], run):
+                fly(*best)
+                if found:
+                    step_from_best()
+            return found
+        if near is not None:
+            best_key = _within(near.key, _HOLD_WITHIN)
+            with _tables_of(supplies[near.at[0]], run):
+                every_rig(near.at[0], near.at[2])
+                if found:
+                    step_from_best()
+            return found
+        for p, supply in enumerate(supplies):
+            with _tables_of(supply, run):
+                before = best_key
+                if p == 0:
+                    fly(0, 0, 0)
+                elif best is not None:
+                    best_key = _within(before, _SUPPLY_WITHIN)
+                every_rig(p, max(times))
+                if best is None:
+                    every_rig(p, 0)
+                if best is None or best[0] != p:
+                    best_key = before
+                    continue                        # the supply before stays better
+                step_from_best()
+    finally:
+        _LOOP_GRID, _NATIVE_RUN = grid, native
+    # of two as good the one found first, which is the configured choice's
+    return sorted(reversed(found), key=lambda f: f.key, reverse=True)
+
+
+def _at_load(mission, m, r):
+    """A mission of the load search: evaluated again from the top under its ceiling,
+    repairs and all."""
+    return dict(mission, _link=(m, 0, 0, None, True, False, None),
+                _load=(m, r if mission["_beneficiate"] else None))
+
+
+def _search_load(solve, best, config: CalcConfig):
+    """The load worth flying, from the winning mission's: `(key, best)`.
+
+    Everywhere else the load is whatever the binding limit allows (the rocket,
+    the dig, the hold), and a smaller one is tried only where a fleet overfills
+    a market (`_LOAD_RESIZE_TRIES`).  This tries smaller loads on their merits.
+    Two moves matter and they are different: fly less and dig for less time, or
+    fly less and concentrate it harder from the same dig.  So it searches the
+    load and the concentration ratio together: four smaller loads each way
+    first, then steps in every direction from the best, halved until they are
+    under 1%.  A raw load has no ratio and only the load moves.
+
+    `solve(ratio, beneficiate, cap_kg)` is one candidate's key under a ceiling on
+    its load.  The mission it starts from stays unless something beats it, so no
+    body gets worse.
+    """
+    best_key = selection_key(best, config)
+    conc = bool(best["_beneficiate"])
+    top = float(config.max_concentration_ratio)
+    load, ratio = float(best["max_payload_kg"]), float(best["_target_ratio"])
+    seen = {(load, ratio)}
+    at = (load, ratio)
+
+    def attempt(m, r):
+        """Price one load at one ratio; True where it is the best so far."""
+        nonlocal best, best_key, at
+        if conc:
+            r = min(top, max(1.0, r))
+        if (m, r) in seen or not m > 0.0:
+            return False
+        seen.add((m, r))
+        res = solve(r, conc, m)
+        key = selection_key(res, config)
+        if res is None or not key > best_key:
+            return False
+        best, best_key, at = _at_load(res, m, r), key, (m, r)
+        return True
+
+    for f in _FIRST_LOADS:
+        attempt(load * f, ratio)
+        if conc:
+            attempt(load * f, ratio / f)
+    ways = ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, 1), (1, -1)) if conc else ((-1, 0), (1, 0))
+    octave = 1.0 / 8.0
+    for _ in range(max(0, int(config.load_search_rounds))):
+        for _move in range(8):
+            m, r = at
+            hit = [attempt(m * 2.0 ** (a * octave), r * 2.0 ** (b * octave)) for a, b in ways]
+            if not any(hit):
+                break
+        octave /= 2.0
+    return best_key, best
+
+
+# The shares of the load `_search_load` tries first.
+_FIRST_LOADS = [2.0 ** (-j / 4.0) for j in range(1, 5)]
+# A measurement switch: False searches every load in Python, of every mission kept.
+_NATIVE_LOADS = True
+
+
+def _load_searched(f: _Flown, beat, solve) -> Optional[_Flown]:
+    """One mission kept, with its load searched (`_search_load`), from Rust where it answers.
+
+    None where it cannot get above `beat`, the key of another, whatever it loads.  A load
+    found here may use as few pieces of hold as it likes; the mission as it was keeps the
+    row that priced it, or the last look at it would fly another.
+    """
+    free = _any_pieces(f.won)
+    combo = f.best.get("_combo") if _NATIVE_LOADS else None
+    if combo is not None:
+        octaves = [2.0 ** -(3 + i) for i in range(max(0, int(f.config.load_search_rounds)))]
+        got = combo.loads(
+            f.key, float(f.best["max_payload_kg"]), float(f.best["_target_ratio"]),
+            bool(f.best["_beneficiate"]), float(f.config.max_concentration_ratio),
+            _FIRST_LOADS, [(2.0 ** -o, 2.0 ** o) for o in octaves], beat)
+        if got is False:
+            return None
+        if got is not None:
+            priced, key, better = got
+            _FRAME_COUNTS[0] += priced
+            return f if better is None else f._replace(
+                key=key, won=free, best=_at_load(*better))
+    key, best = _search_load(solve(f._replace(won=free)), f.best, f.config)
+    return f if best is f.best else f._replace(key=key, won=free, best=best)
+
+
+def _candidate_solver(asteroid_row, won, config, ctx, bulk_value, ops_df,
+                      phases, markets, market_mode, refinery, best_phase_value):
+    """`solve(ratio, beneficiate, cap_kg)`: the winning combo's key at another
+    ratio and under a ceiling on its load, from Rust where it answers."""
+    (vehicle, propellant, dv_out, dv_ret, aero, isru, apsis, power_mode,
+     dv_capture, tps_frac) = won
+    native = None
+    if _NATIVE_FRAME and _ES_CORE is not None and not _KEY_ONLY_AUDIT:
+        native = _m3f_handle(asteroid_row, vehicle, propellant, bulk_value, ops_df,
+                             config, phases, markets, isru, ctx, market_mode,
+                             refinery)
+
+    def solve(ratio, beneficiate, cap_kg):
+        """One candidate under one ceiling."""
+        if native is not None:
+            res = _m3f_solve(native, dict(
+                dv_out_m_s=dv_out, dv_ret_m_s=dv_ret, aero=aero,
+                tps_frac=tps_frac, isru=bool(isru), power_rtg=power_mode == "rtg",
+                target_ratio=ratio, beneficiate=beneficiate,
+                dv_capture_m_s=dv_capture, relax=False), cap_kg)
+            if res is not _HANDED_BACK:
+                return res
+        return _evaluate_combo_at_ratio(
+            asteroid_row, vehicle, propellant, bulk_value, dv_out, dv_ret,
+            ops_df, config, best_phase_value_per_kg=best_phase_value,
+            phases=phases, target_ratio=ratio, beneficiate=beneficiate,
+            markets=markets, market_mode=market_mode, aero=aero, isru=isru,
+            rendezvous_apsis=apsis, power_mode=power_mode, ctx=ctx,
+            refinery=refinery, payload_cap_kg=cap_kg, dv_capture_m_s=dv_capture,
+            tps_frac=tps_frac, key_only=True)
+    return solve
+
+
+def _any_pieces(won):
+    """A winner's combo, free to use as few pieces of hold as it likes."""
+    return (dict(won[0], hold_over=0), *won[1:]) if _hold_over(won[0]) else won
+
+
+def evaluate_asteroid(
+    asteroid_row: Row,
+    catalogs:     Dict[str, pd.DataFrame],
+    config:       CalcConfig,
+    combos:       Optional[List[Tuple[Dict[str, Any], Dict[str, Any]]]] = None,
+) -> Optional[dict]:
+    """Pick the highest-profit mission for one asteroid.
+
+    The search space is (vehicle × propellant × return mode × propellant
+    sourcing × concentration ratio), and every axis of it is resolved for THIS
+    asteroid.  v1.10.0 added the last two architecture axes: before it, the
+    return mode and whether to make propellant on site were set once for the
+    whole catalog, which meant a body whose best mission was an aerocaptured
+    return was flown propulsively, or vice versa, purely because of what some
+    other asteroid needed.
+
+    Returns a single result dict (best mission) or None if nothing is viable.
+
+    `combos` is the precomputed candidate cross-join from candidate_combos().
+    Left as None it is rebuilt per call, correct but slow, so the main loop
+    builds it once and passes it in.
+
+    `asteroid_row` may be a Series or a dict; it is normalised to a dict here,
+    once, because the search below reads it thousands of times.
+    """
+    # the search's handle cache holds one body (`_m3f_handle`)
+    _M3F_BODY.clear()
+    asteroid_row = _row_to_dict(asteroid_row)
+
+    minerals = catalogs["minerals"]
+    ops_df   = catalogs["ops"]
+    config   = depot_config(landing_config(config, catalogs), catalogs)
+
+    # Bulk $/kg for this asteroid's blended composition
+    bulk_value = asteroid_bulk_value_usd_per_kg(asteroid_row, minerals)
+    if bulk_value <= 0:
         return None
 
-    if key_only:
-        # The winner, evaluated in full with the arguments `evaluate_combo`'s
-        # `solve` passed it, and held to its key.
-        (vehicle, propellant, dv_out, dv_ret, dv_aero, isru, dv_apsis,
-         power_mode, dv_capture, dv_tps) = won
-        #
-        # calc 1.49.16: a key from the native search carries `_link`, the
-        # arguments of the frame that priced it.  A repair solves the candidate
-        # again from the top and hands that answer up as it is, so evaluating
-        # the last frame alone gives the row the whole chain gives.  The one
-        # thing a frame above adds is `volume_fits = False`, the sixth entry.
-        cap, depth, damped, relax, resize, unfit, layout = best.get(
-            "_link", (None, 0, 0, None, True, False, None))
-        full = _evaluate_combo_at_ratio(
-            asteroid_row, vehicle, propellant, bulk_value,
-            dv_out, dv_ret, ops_df, config,
-            best_phase_value_per_kg=best_phase_value,
-            phases=phases, target_ratio=best["_target_ratio"],
-            beneficiate=best["_beneficiate"], markets=markets,
-            market_mode=market_mode,
-            aero=dv_aero, isru=isru, rendezvous_apsis=dv_apsis,
-            power_mode=power_mode, ctx=ctx, refinery=refinery,
-            dv_capture_m_s=dv_capture, tps_frac=dv_tps,
-            payload_cap_kg=cap, _repair_depth=depth, _damped_steps=damped,
-            _relax=relax, _resize_load=resize, _ep_layout=layout,
-        )
-        if unfit and full is not None:
-            full["volume_fits"] = False
-        _check_winner(best, full, asteroid_row, won)
-        if full is None:            # counted, not raised: the gate's plant only
+    # Everything about this BODY that the mission search would otherwise
+    # re-derive per candidate: mineable mass, throughput cap, launch-window
+    # wait, ops constants, dark period, eclipse-corrected specific power
+    # (v1.14.1).  None means no usable mass, which no candidate could rescue.
+    ctx = asteroid_context(asteroid_row, ops_df, config)
+    if ctx is None:
+        return None
+    if config.model_cargo_volume:
+        ctx = ctx._replace(phase_density_kg_per_L=phase_densities(minerals))
+    # v1.34.0: a body measured to spin faster than its lift period has no loose
+    # regolith to dig, so no candidate is flown to it.  Read only when the flag
+    # is on, so a default run takes no new branch.
+    if config.model_spin_limit:
+        lift_period_h = spin_lift_period_h(asteroid_row.get("density_gcm3"))
+        if spin_limited(asteroid_row.get("rotation_period_h"), lift_period_h):
             return None
-        best = full
+    # Purity bound for beneficiation, the richest concentrate obtainable.
+    # Computed once per asteroid rather than per combo; it depends only on
+    # composition and prices.
+    # Phase table for the load optimiser, and the purity ceiling for reporting.
+    # Both depend only on composition and prices, so compute once per asteroid
+    # rather than once per (vehicle x propellant) combo.
+    # v1.7.0: the phase table is needed even without beneficiation, because
+    # the market model prices each commodity in the haul separately.
+    phases  = asteroid_phase_table(asteroid_row, minerals)
+    markets = market_table(minerals)
+    # v1.25.0: per-body, so resolved once here rather than per candidate.
+    refinery = asteroid_refinery(asteroid_row, minerals)
+    # v1.21.0.  A per-RUN config value, resolved beside `markets` and threaded
+    # the same way.  Asked once per CANDIDATE it was 332 calls per evaluable
+    # row and ~47 s of a full beneficiated cell; asked here it is one.
+    market_mode = _market_mode(config)
+    best_phase_value = (asteroid_best_phase_usd_per_kg(asteroid_row, minerals)
+                        if config.use_beneficiation else bulk_value)
+
+    if combos is None:
+        combos = candidate_combos(catalogs, config)
+
+    # Whether to make return propellant on site is a (target × propellant)
+    # question; it needs water in the rock AND a stage that can burn what
+    # water makes, so it is decided inside the combo loop rather than here.
+    isru_allowed = (config.use_isru_return_propellant
+                    and config.optimise_architecture_per_asteroid)
+
+    # ── Power sources worth pricing for this body (v1.14.0) ──────────────────
+    # A radioisotope plant is only ever a candidate where it would be LIGHTER
+    # than photovoltaics, which depends on the body's distance and, since the
+    # eclipse term, on its rotation.  Both are properties of the asteroid, so
+    # the filter is resolved once here rather than per candidate mission, and
+    # inner-system bodies never pay for a second pass.
+    #
+    # `power_source_for_target` keeps its job as the MASS comparator; what
+    # changed in v1.14.0 is that its answer generates a candidate instead of
+    # being the decision.  Probed at 1 W, any positive draw under the ceiling
+    # answers "could nuclear ever be lighter here", and the ceiling itself is
+    # enforced per candidate against the real draw.
+    power_modes = ["solar"]
+    if config.allow_rtg_power:
+        (_dw, _bw, _base_w, _ee, _ekw,
+         _rtg_w, _ppu, _df, _swh, _seta, _bdh, _cpk) = _ops_sizing_constants(ops_df)
+        _bare = solar_specific_power_w_per_kg(
+            asteroid_row.get("semi_major_axis_au"), _base_w)
+        _dark, _ = dark_period_hours(
+            asteroid_row.get("rotation_period_h"),
+            _df if config.model_eclipse_power else 0.0,
+            config.default_rotation_period_h, config.max_dark_period_h,
+        )
+        _eff, _ = eclipse_effective_w_per_kg(
+            _bare, _dark, _df if config.model_eclipse_power else 0.0,
+            _swh, _seta, _bdh,
+        )
+        if power_source_for_target(
+                _eff, _rtg_w, 1.0, config.rtg_max_power_w)[1] == "rtg":
+            power_modes.append("rtg")
+
+    # v1.17.6: the Δv options resolved to plain scalars once per asteroid.  All
+    # three call sites below re-read them out of the dict and re-ran `float()` /
+    # `bool()` / `str()` on every (combo × Δv × ISRU) iteration, for a list this
+    # asteroid has two or three entries in.  Values and types are unchanged; only
+    # the conversions stop repeating.  The options are the return modes worth
+    # flying to this body, each with its best rendezvous apsis already resolved
+    # against the destination; from Rust where it answers (calc 1.49.17).
+    dv_resolved = _native_dv_options(asteroid_row, config)
+    if dv_resolved is None:
+        dv_resolved = _resolve_dv_options(
+            asteroid_dv_options(asteroid_row, config), config)
+
+    supplies = _supplies(ctx, ops_df, combos, power_modes, config)
+
+    whole = _Body(asteroid_row, bulk_value, phases, refinery, best_phase_value)
+    kept: Dict[Any, Any] = {}           # what this body's searches share (`_search_combos`)
+
+    def search(cfg, supply, start_key=(-np.inf, -np.inf), body=whole, only=None, slow=None):
+        """This body's combos under one config and supply, from the best key in hand."""
+        return _search_combos(
+            body.row, supply.combos, cfg, dv_resolved, supply.modes, supply.ctx,
+            isru_allowed, body.bulk, supply.ops_df, body.phases, markets, market_mode,
+            body.refinery, body.best, start_key, kept, only, slow)
+
+    key_only = _KEY_ONLY_SEARCH
+    # calc 1.52.0: the rig, the burn time and the supply are searched like
+    # everything else, and the row is written from what the winner flew.  With
+    # nothing to choose this is the one search it always was.
+    run = _settings_run(config)
+    if len(run["rigs"]) > 1 or len(run["times"]) > 1 or len(supplies) > 1:
+        found = _search_settings(search, config, supplies)
+    else:
+        key, best, won = search(config, supplies[0])
+        found = [_Flown(key, best, won, config, supplies[0])] if best is not None else []
+    if not found:
+        return None
+    found = [f._replace(body=whole) for f in found]
+    # calc 1.52.0: the same with the rock taken apart, kept where it is better.
+    if config.refine_rock and refinery is not None:
+        rate = _ops_value(ops_df, "In-space processing plant throughput", default=100.0)
+        for share in _ROCK_SHARES:
+            apart = rock_apart(asteroid_row, minerals, share, rate)
+            if apart is None:
+                break
+            body = _body_of(apart[0], minerals, config, share, apart[1])
+            found[:0] = [f._replace(body=body) for f in _search_settings(
+                functools.partial(search, body=body), config, supplies, found[0])]
+    # calc 1.52.0: and with a hold in two pieces, in four...  Each from somewhat worse
+    # than the best so far: a bigger hold often wants less in it, which only the load
+    # search below finds, and that one may use as few pieces as it likes.
+    body = found[0].body
+    for i, joined in enumerate(getattr(combos, "joined", ()), 1):
+        more = [f._replace(body=body) for f in _search_settings(
+                    functools.partial(search, body=body), config,
+                    [s._replace(combos=joined if s.name == "solar" else joined.on_reactor)
+                     for s in supplies], joined=i,
+                    near=max(found, key=lambda f: f.key))]
+        if not more:
+            break                       # nor does a hold in more pieces come near
+        found += more
+    if config.search_load and not key_only:
+        raise RuntimeError("search_load needs the key-only search")
+
+    def solver(f):
+        """A mission's combo at other loads, in Python."""
+        return _candidate_solver(f.body.row, f.won, f.config, f.supply.ctx, f.body.bulk,
+                                 f.supply.ops_df, f.body.phases, markets, market_mode,
+                                 f.body.refinery, f.body.best)
+
+    loaded = [None if config.search_load else f for f in found]
+    while True:
+        # the best with its load searched, the first of equals; the best before that
+        # goes first, and then only those that may still pass it
+        first = None
+        for i in sorted(range(len(found)), key=lambda i: found[i].key, reverse=True):
+            if loaded[i] is None:
+                with _tables_of(found[i].supply, run):
+                    loaded[i] = _load_searched(
+                        found[i], None if first is None else loaded[first].key, solver)
+                if loaded[i] is None:
+                    continue
+            if first is None or (loaded[i].key, -i) > (loaded[first].key, -first):
+                first = i
+        flown = loaded[first]
+        best = _written(flown, markets, market_mode, key_only)
+        # A mission that melts rock and loads next to nothing from it only happened on
+        # a better load of what the body has anyway: the next one is the answer.
+        if not (best is not None and flown.body.apart
+                and _from_rock(best["payload_mix"], flown.body.refinery[2]) < 0.01):
+            break
+        del found[first], loaded[first]
+    if best is None:                # counted, not raised: the gate's plant only
+        return None
+    _key, search_best, _won, config, supply, _at, body = flown
+    load_limit, load_ratio = search_best.get("_load", (None, None))
     # A key never reaches a CSV.
     assert "vehicle" in best
 
@@ -9033,6 +10627,41 @@ def evaluate_asteroid(
     # unchanged.  None where the body has no density.
     if config.model_spin_limit:
         best["spin_lift_period_h"] = lift_period_h
+    # calc 1.52.0: written only where the switch is on, the searches' because the
+    # config says it otherwise.
+    if config.model_full_makeup:
+        best["full_makeup"] = (_MAKEUP_COL in asteroid_row
+                               and _row_phases(asteroid_row) is not None)
+        best[ready.CLASS] = asteroid_row.get(ready.CLASS)
+        if config.refine_rock:
+            best["rock_taken_apart"] = body.apart
+    if config.land_on_rockets:
+        landing = getattr(config, "_landing", None)
+        best["landing_stage_kg"] = (0.0 if landing is None
+                                    else landing.kg(float(best["max_payload_kg"])))
+    launches, pieces, rows, ships, reflown = (best.pop(k) for k in (
+        "_launches_per_ship", "_hold_pieces", "_rigs_in_a_row", "_ships_built",
+        "_reflown_share"))
+    if config.max_launches_per_ship > 1:
+        best["launches_per_ship"] = float(launches)
+        if config.hold_in_pieces:
+            best["hold_pieces"] = float(pieces)
+    if config.programme_launch_years > 0.0:
+        best["rigs_in_a_row"] = float(rows)
+    if config.reuse_ships:
+        best["ships_built"] = ships
+        best["reflown_share"] = reflown
+    if config.search_rig_size:
+        best["mining_rig_kg"] = float(config.mining_hardware_kg)
+    if config.search_burn_time:
+        best["ep_burn_limit_yr"] = float(config.ep_target_thrust_yr)
+    # Both blank where the mission flies all its binding limit allows.  The ratio
+    # is the one asked for, and `concentration_ratio` the one the feed gave.
+    if config.search_load:
+        best["load_limit_kg"] = load_limit
+        best["load_limit_ratio"] = load_ratio
+    if supply.name == "fission":
+        best["power_source"] = "fission"
 
     return best
 
@@ -9041,10 +10670,9 @@ def evaluate_asteroid(
 # calc 1.49.8: the names the combo loop calls, as this module defines them;
 # `_native_loop` runs only while each is still its own (a harness that
 # rebinds one gets the Python loop that calls it).
-_LOOP_NAMES = ("evaluate_combo", "_bound_key", "_closes_stage2", "_m3f_handle",
-               "_combo_close_terms", "_closes_with", "selection_key",
-               "isru_feed_kg_per_kg_propellant")
-_LOOP_ORIGINALS = tuple(globals()[n] for n in _LOOP_NAMES)
+_LOOP_ORIGINALS = (evaluate_combo, _bound_key, _closes_stage2, _m3f_handle,
+                   _combo_close_terms, _closes_with, selection_key,
+                   isru_feed_kg_per_kg_propellant)
 
 
 def _native_loop_applies() -> bool:
@@ -9053,8 +10681,10 @@ def _native_loop_applies() -> bool:
             or not (_NATIVE_FRAME and _NATIVE_SEARCH and _NATIVE_BOUND
                     and _NATIVE_PREFILTER)):
         return False
-    g = globals()
-    return all(g[n] is o for n, o in zip(_LOOP_NAMES, _LOOP_ORIGINALS))
+    # tuples compare by identity first
+    return (evaluate_combo, _bound_key, _closes_stage2, _m3f_handle,
+            _combo_close_terms, _closes_with, selection_key,
+            isru_feed_kg_per_kg_propellant) == _LOOP_ORIGINALS
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -9071,15 +10701,13 @@ def _native_loop_applies() -> bool:
 # __main__.  Which module that is depends on how the pipeline was launched, and
 # one of the three launch paths is actively hostile; see _spawn_environment.
 
+# Where a run flies to: one place, or each hub of the solar system.
+# (its tables, its config, its vehicle x propellant combinations)
+Site = Tuple[Dict[str, pd.DataFrame], CalcConfig, List[Tuple[Dict[str, Any], Dict[str, Any]]]]
 _WORKER_CTX: Dict[str, Any] = {}
 
 
-def _worker_init(
-    minerals: pd.DataFrame,
-    ops:      pd.DataFrame,
-    combos:   List[Tuple[Dict[str, Any], Dict[str, Any]]],
-    config:   CalcConfig,
-) -> None:
+def _worker_init(sites: List[Site]) -> None:
     """Seed one worker with the read-only state every chunk needs.
 
     Sent once per worker rather than once per chunk.  Only two of the upstream
@@ -9088,9 +10716,39 @@ def _worker_init(
     catalog is never shipped whole; a worker only ever receives the block it is
     about to evaluate.
     """
-    _WORKER_CTX["catalogs"] = {"minerals": minerals, "ops": ops}
-    _WORKER_CTX["combos"]   = combos
-    _WORKER_CTX["config"]   = config
+    _WORKER_CTX["sites"] = sites
+
+
+RATIO_AT = "ratio_at_%s"        # a solar system run's column for each hub
+
+
+def _evaluate_rows(rows, sites: List[Site]):
+    """Each asteroid's best mission, or None; at the best hub where there are several.
+
+    A hub at a time, because what a run works out once is kept for one config.  A
+    solar system row is the row a run to that hub writes, and beside it what the
+    asteroid came to at every hub: cost over revenue, blank where it cannot be flown.
+    """
+    if len(sites) == 1:
+        (catalogs, config, combos), = sites
+        for row in rows:
+            yield evaluate_asteroid(row, catalogs, config, combos)
+        return
+    rows = list(rows)
+    on_profit = _selects_on_profit(sites[0][1].selection_objective)
+    found = [[evaluate_asteroid(row, *site) for row in rows] for site in sites]
+    for missions in zip(*found):
+        ratios = [math.nan if m is None else m["total_cost_usd"] / m["gross_value_usd"]
+                  if m["gross_value_usd"] > 0.0 else math.inf for m in missions]
+        flown = [(-m["profit_usd"] if on_profit else ratio, n)
+                 for n, (m, ratio) in enumerate(zip(missions, ratios)) if m is not None]
+        if not flown:
+            yield None
+            continue
+        best = dict(missions[min(flown)[1]])
+        best.update((RATIO_AT % site[1].delivery_destination, ratio)
+                    for site, ratio in zip(sites, ratios))
+        yield best
 
 
 # Rows are handed to the search a BLOCK at a time, not one at a time (v1.17.4).
@@ -9175,16 +10833,9 @@ def _evaluate_chunk(chunk: pd.DataFrame) -> List[dict]:
     and both paths hand `evaluate_asteroid` identical input because both go
     through `_iter_row_dicts`.
     """
-    catalogs = _WORKER_CTX["catalogs"]
-    combos   = _WORKER_CTX["combos"]
-    config   = _WORKER_CTX["config"]
-
     before = _rust_counters()
-    out: List[dict] = []
-    for row in _iter_row_dicts(chunk):
-        result = evaluate_asteroid(row, catalogs, config, combos)
-        if result is not None:
-            out.append(result)
+    out = [result for result in _evaluate_rows(_iter_row_dicts(chunk), _WORKER_CTX["sites"])
+           if result is not None]
     if before is None:
         return out
     # Rust mode: the chunk's counters travel back with its rows (a worker's
@@ -9310,9 +10961,7 @@ def _spawn_environment():
 
 def _evaluate_in_parallel(
     work_df:     pd.DataFrame,
-    catalogs:    Dict[str, pd.DataFrame],
-    config:      CalcConfig,
-    combos:      List[Tuple[Dict[str, Any], Dict[str, Any]]],
+    sites:       List[Site],
     n_workers:   int,
     on_progress,
     rust_totals: Optional[List[int]] = None,
@@ -9335,14 +10984,17 @@ def _evaluate_in_parallel(
     which `_evaluate_chunk` returns beside its rows in that mode.
     """
     chunks = _chunk_frame(work_df, n_workers)
+    # A worker is sent no propellant table, so the landing stage is worked out here.
+    sites = [({"minerals": catalogs["minerals"], "ops": catalogs["ops"]},
+              depot_config(landing_config(config, catalogs), catalogs), combos)
+             for catalogs, config, combos in sites]
 
     with _spawn_environment():
         try:
             pool = mp.get_context("spawn").Pool(
                 processes   = n_workers,
                 initializer = _worker_init,
-                initargs    = (catalogs["minerals"], catalogs["ops"],
-                               combos, config),
+                initargs    = (sites,),
             )
         except (OSError, ValueError, RuntimeError, ImportError) as exc:
             _warn("no_workers",
@@ -9386,6 +11038,24 @@ def write_stage4_csv(df: pd.DataFrame, out_path: str) -> str:
     return writing.write_csv(df, out_path, _ES_CORE if _NATIVE_CSV else None)
 
 
+# What a result has beside its missions.
+TAGS = ["catalog_date", "pipeline_version", "viable", "profit_M$", "gross_M$", "cost_M$"]
+
+
+def tagged(df: pd.DataFrame, day: str, version: str) -> pd.DataFrame:
+    """The missions ranked by profit, with the columns in `TAGS`."""
+    df["catalog_date"]     = day
+    df["pipeline_version"] = version
+    df = df.sort_values("profit_usd", ascending=False).reset_index(drop=True)
+
+    # Sanity flags for downstream
+    df["viable"]      = df["profit_usd"] > 0
+    df["profit_M$"]   = df["profit_usd"] / 1e6   # for human-readable preview
+    df["gross_M$"]    = df["gross_value_usd"] / 1e6
+    df["cost_M$"]     = df["total_cost_usd"] / 1e6
+    return df
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # MAIN PIPELINE
 # ─────────────────────────────────────────────────────────────────────────────
@@ -9398,16 +11068,25 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
     print("=" * 75)
 
     # ── Step 1, Load catalogs ───────────────────────────────────────────────
+    # One place, or every hub of the solar system, which differ in their prices only.
     _WARNINGS.clear()
-    catalogs = load_all_catalogs(config)
+    solar = str(config.delivery_destination).strip().lower() == SOLAR_SYSTEM
+    if solar:
+        from . import economy
+        economy.config_check(config)
+    places = ([dataclasses.replace(config, delivery_destination=hub) for hub in HUBS]
+              if solar else [config])
+    catalogs = load_all_catalogs(places[0])
+    tables = [catalogs] + [{**catalogs, "minerals": load_prices(place)} for place in places[1:]]
     read = ready.record(config)
 
     # ── Step 2, Integrity checks ────────────────────────────────────────────
-    integrity_check(catalogs, config)
-    destination_check(catalogs, config, delivery_architecture)
+    integrity_check(catalogs, places[0])
     market_config_check(config)
-    if not phase_price_check(catalogs):
-        return pd.DataFrame()
+    for theirs, place in zip(tables, places):
+        destination_check(theirs, place, delivery_architecture)
+        if not phase_price_check(theirs):
+            return pd.DataFrame()
 
     # ── Step 3, Iterate asteroids ───────────────────────────────────────────
     asteroids = catalogs["asteroids"]
@@ -9451,12 +11130,14 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
 
     # Candidate (vehicle × propellant) grid is config-driven, not asteroid-
     # driven, build it once and hand it to every evaluation.
-    combos = candidate_combos(catalogs, config)
-    if not combos:
+    sites = [(theirs, place, candidate_combos(theirs, place))
+             for theirs, place in zip(tables, places)]
+    if not all(combos for _theirs, _place, combos in sites):
         print("\nFAIL  No candidate vehicle x propellant combinations after "
               "filtering - check operational_vehicles_only / candidate_* in CalcConfig.")
         return pd.DataFrame()
-    print(f"       {len(combos):,} vehicle x propellant combinations per asteroid")
+    print(f"       {sum(len(site[2]) for site in sites):,} vehicle x propellant "
+          f"combinations per asteroid" + (f", {len(sites)} hubs" if solar else ""))
 
     # ── How much the pre-filter is actually removing (v1.14.1) ───────────────
     # Probed rather than tallied.  A running count would have to come back from
@@ -9475,12 +11156,13 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
             .round().astype(int)
         )
         seen = past_first = kept = 0
-        for prow in _iter_row_dicts(work_df.iloc[probe_idx]):
-            seen_row, first_row, kept_row = _prefilter_probe(
-                prow, combos, catalogs["ops"], config)
-            seen += seen_row
-            past_first += first_row
-            kept += kept_row
+        for theirs, place, combos in sites:
+            for prow in _iter_row_dicts(work_df.iloc[probe_idx]):
+                seen_row, first_row, kept_row = _prefilter_probe(
+                    prow, combos, theirs["ops"], place)
+                seen += seen_row
+                past_first += first_row
+                kept += kept_row
         if seen:
             print(f"        Pre-filter keeps {kept / seen * 100:.1f}% of "
                   f"candidates ({seen - kept:,} of {seen:,} pruned on a "
@@ -9526,18 +11208,22 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
             print(f"     ... {i:,} / {n:,} evaluated  ({progress['pct']}%)")
 
     results = None
+    joined = economy.joined(work_df, sites, config) if solar and config.hub_results else None
+    if joined is not None:
+        print(f"       {len(joined):,} asteroids taken from the hubs' own finished results")
+        results = joined.index                # nothing left to fly
     # Rust mode: workers' counter deltas are added here as their chunks
     # arrive; this process's own counters (pre-filter probe, serial search)
     # are added at the end.
     rust_totals = [0] * len(_RUST_COUNTER_NAMES) if _ES_CORE is not None else None
     print(f"       Rust: {_RUST_STATUS}")
-    n_workers = _resolve_worker_count(config, n)
-    if n_workers > 1:
+    n_workers = _resolve_worker_count(config, n * len(sites))
+    if n_workers > 1 and results is None:
         print(f"       {n_workers} worker processes "
               f"({os.cpu_count()} logical CPUs, parallel_workers="
               f"{config.parallel_workers or 'auto'})")
         results = _evaluate_in_parallel(
-            work_df, catalogs, config, combos, n_workers, report, rust_totals,
+            work_df, sites, n_workers, report, rust_totals,
         )
         if results is None and rust_totals is not None:
             rust_totals = [0] * len(_RUST_COUNTER_NAMES)
@@ -9545,33 +11231,25 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
     if results is None:                       # serial path, or no pool started
         progress["done"] = progress["pct"] = 0
         results = []
-        for asteroid in _iter_row_dicts(work_df):
-            result = evaluate_asteroid(asteroid, catalogs, config, combos)
-            if result is not None:
-                results.append(result)
-            report(1)
+        block = _ROW_DICT_BLOCK if solar else n         # a hub at a time, a block at a time
+        for i in range(0, n, max(1, block)):
+            for result in _evaluate_rows(_iter_row_dicts(work_df.iloc[i:i + block]), sites):
+                if result is not None:
+                    results.append(result)
+                report(1)
 
     if rust_totals is not None:
         # everything this process answered itself (probe, serial search)
         own = _rust_counters()
         _report_rust_counters(tuple(a + b for a, b in zip(rust_totals, own)))
 
-    if not results:
+    if not len(results):
         print("\nFAIL  No viable evaluations - every asteroid failed.")
         return pd.DataFrame()
 
-    df = _records_frame(results)
-
     # ── Step 4, Rank + tag ──────────────────────────────────────────────────
-    df["catalog_date"]     = t0.strftime("%Y-%m-%d")
-    df["pipeline_version"] = config.pipeline_version
-    df = df.sort_values("profit_usd", ascending=False).reset_index(drop=True)
-
-    # Sanity flags for downstream
-    df["viable"]      = df["profit_usd"] > 0
-    df["profit_M$"]   = df["profit_usd"] / 1e6   # for human-readable preview
-    df["gross_M$"]    = df["gross_value_usd"] / 1e6
-    df["cost_M$"]     = df["total_cost_usd"] / 1e6
+    df = tagged(_records_frame(results) if joined is None else joined,
+                t0.strftime("%Y-%m-%d"), config.pipeline_version)
 
     # ── Step 5, Export ──────────────────────────────────────────────────────
     out_path = os.path.join(config.output_dir, config.output_filename)
@@ -9583,8 +11261,11 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
     print(f"\n       Profitability catalog -> {out_path}  ({len(df):,} rows)")
 
     writing.report_choices(df, config, _market_mode(config))
+    flown = economy.of_run(df, sites, work_df, config) if solar else None
 
-    write_result_manifest(out_path, df, read, _ES_CORE)
+    write_result_manifest(out_path, df, read, _ES_CORE,
+                          makeup_record(catalogs["asteroids"], catalogs["minerals"],
+                                        ready.CLASS), flown)
 
     n_viable = int(df["viable"].sum())
     elapsed  = (datetime.now() - t0).total_seconds()

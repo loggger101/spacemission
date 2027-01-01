@@ -146,6 +146,10 @@ DV_LEO_DEORBIT_KM_S = 0.100
 # the 2,050 m/s Apollo 15-17 flew (NASA SP-4029).  Typed, not read, so a
 # Delta-v row moving cannot reach Stage 4 without a calc release.
 DV_NRHO_TO_LUNAR_SURFACE_KM_S = 0.730 + 2.050
+# The two apart (calc 1.52.0): any engine can fly the first, and only a rocket the
+# second.
+DV_NRHO_TO_LLO_KM_S  = 0.730
+DV_LUNAR_DESCENT_KM_S = 2.050
 
 # ── Mars  (v1.6.0) ───────────────────────────────────────────────────────────
 # Mars GM is the planet's, from JPL's MAR097 satellite ephemeris: 42,828.37362
@@ -401,6 +405,8 @@ def _transfer_legs_for_apsis(
         "ret_gto_aero":           dv_match + DV_AEROBRAKE_TRIM_KM_S,
         "ret_lunar_surface_prop": dv_match + dv_cislunar
                                   + DV_NRHO_TO_LUNAR_SURFACE_KM_S,
+        # calc 1.52.0: as far as low lunar orbit, where a landing stage takes over.
+        "ret_lunar_orbit_prop":   dv_match + dv_cislunar + DV_NRHO_TO_LLO_KM_S,
     }
 
     # ── Mars: a different journey, not a discounted Earth return ─────────────
@@ -565,6 +571,9 @@ def _asteroid_to_mars_dv_km_s(
         # reason nobody plans a Mars mission this way.
         "ret_mars_surface_prop":   dv_depart + dv_capture
                                    + DV_MARS_POWERED_DESCENT_KM_S,
+        # calc 1.52.0: the same two as far as the cruise engine can take them.
+        "ret_mars_entry_aero":     dv_depart,
+        "ret_mars_low_orbit_prop": dv_depart + dv_capture,
         # ── Mars ORBIT depot (v1.18.0) ───────────────────────────────────────
         # Nothing lands, so neither the retropropulsion nor the powered
         # descent applies and there is no entry-survival fraction on the

@@ -32,7 +32,7 @@ charge for and what it cannot capture is in [MODEL.md](MODEL.md).
 ## Installing it
 
 ```bash
-pip install git+https://github.com/loggger101/spacemission@v0.6.0
+pip install git+https://github.com/loggger101/spacemission@v0.7.0
 ```
 
 It needs Python 3.12 or later, numpy and pandas below 3.1, and nothing else.
@@ -98,6 +98,24 @@ its dashboard shows every one there is.
 | `concentration_search_steps` | `7` | Ratios in the coarse sweep of how hard to concentrate, before one refinement pass |
 | `concentration_narrowing_rounds` | `4` | Rounds that then close in on the best ratio, each pricing the middle between it and its nearest priced neighbours. **Since calc v1.51.0**; `0` is the search before it, to the bit |
 | `use_per_asteroid_dv` | `True` | Δv from each asteroid's own orbital elements. `False` gives every asteroid the same Δv |
+| `search_rig_size` | `True` | Give each asteroid the mining rig that makes its best mission, between `rig_size_min_kg` and `rig_size_max_kg`, instead of `mining_hardware_kg` for all. Several times the run time. **Default since calc v1.52.0**; `False` flies the one size. See [The size of the rig](MODEL.md#the-size-of-the-rig-is-searched) |
+| `mining_hardware_kg` | `2_000` | The rig's mass, and with the search on the size it tries first |
+| `rig_size_min_kg` | `500.0` | The smallest rig the search may pick. A judgement, and ordinary asteroids feel it |
+| `rig_size_max_kg` | `32_000.0` | The largest |
+| `size_ep_on_flown_load` | `True` | Size the electric stage on the fuel the mission burns. **Default since calc v1.52.0**; `False` is the earlier model, whose engine is far too small wherever the return fuel is made at the asteroid. See [Low-thrust trip time](MODEL.md#gaps-in-what-the-model-charged-for) |
+| `search_burn_time` | `True` | Give each asteroid the burn time that makes its best mission, between `burn_time_min_yr` and `burn_time_max_yr`, instead of `ep_target_thrust_yr` for all. **Default since calc v1.52.0**; `False` burns the one time. See [the searches](MODEL.md#so-are-the-burn-time-the-power-supply-and-the-load) |
+| `ep_target_thrust_yr` | `3.0` | How long an electric stage may burn, and with the search on the time it tries first |
+| `burn_time_max_yr` | `5.87` | The longest burn the search may pick, the most any spacecraft has done. Most missions go to it, because waiting is nearly free here |
+| `allow_development_hardware` | `True` | Let missions fly what is being built and has not flown: a reactor, and four engines. **Default since calc v1.52.0** |
+| `search_load` | `True` | Try smaller loads than the mission could carry. **Default since calc v1.52.0** |
+| `land_on_rockets` | `True` | Set cargo down on the Moon or Mars with a rocket stage carried along for it, not with the engine of the cruise. **Default since calc v1.52.0**; `False` lands on the ion engine. See [Landing](MODEL.md#landing-is-done-by-a-rocket) |
+| `mars_landed_fraction` | `0.30` | How much of what enters the air of Mars is cargo on the ground, the same share goods from Earth are priced with. `0` works it out from the heat shield and landing fuel |
+| `vehicle_access` | `"on_sale"` | Who has to be able to book the rocket. `"any"` adds NASA's SLS and the sold-out ones, as before calc v1.52.0; `"open"` keeps those any buyer can book |
+| `max_launches_per_ship` | `8` | How many launches may fill one ship at a depot in low orbit. **Default since calc v1.52.0**; `1` is one launch a ship. See [Fuel depots](MODEL.md#fuel-depots-and-ships-that-fly-again) |
+| `hold_in_pieces` | `True` | Give a ship filled by several launches a hold in as many pieces, joined in orbit. Orbits only. **Default since calc v1.52.0**; `False` keeps it to one fairing |
+| `hold_fairing_share` | `0.25` | How much of a rocket's fairing a piece of the hold may take. A judgement with no source |
+| `reuse_ships` | `True` | Refit and refuel the ship where it sells its cargo, and fly it again. Orbits only. **Default since calc v1.52.0**; `False` builds a ship for every trip |
+| `programme_launch_years` | `30.0` | How many years a programme may go on launching, with a new rig when the last wears out. **Default since calc v1.52.0**; `0` ends it with its first rigs |
 | `mining_rate_kg_per_day_per_kg_rig` | `0.10` | Extraction throughput per kg of rig; caps payload and sets time at the asteroid |
 | `max_mining_duration_yr` | `3.0` | Ceiling on time at the asteroid, binds how much you can return |
 | `nre_recurring_overlap_fraction` | `0.30` | Development share already inside the per-kg recurring rate; `0.0` books both in full |
@@ -109,13 +127,15 @@ its dashboard shows every one there is.
 | `use_isru_return_propellant` | `True` | Makes ISRU *available* at bodies whose composition supplies the propellant, with the extra rock dug, timed and charged |
 | `model_isru_processing` | `True` | Charge the energy and the plant that turn the feed into propellant: Stage 3's `isru_processing_wh_per_kg` (hydrolox 15,200 Wh/kg, electrolysis and liquefaction) goes through the array, and the plant (Stage 3's "ISRU propellant plant throughput") rides with the rig at the rig's rate. **Default since calc v1.32.0**; `False` is the earlier model to the bit. See [What the model charges for](MODEL.md#what-the-model-charges-for) |
 | `isru_processing_usd_per_kg` | `0.0` | A flat $/kg on propellant made on site. **Retired at calc v1.32.0**: it was an unsourced `50.0` that `model_isru_processing` now charges as energy and plant, and it was billed on water ISRU, which processes nothing. `50.0` with `model_isru_processing = False` reproduces v1.31.0 |
-| `operational_propellants_only` | `True` | Restrict the search to propellants that have flown. `False` admits Stage 3's development and concept rows: nuclear thermal, VASIMR, fusion, Orion pulse |
+| `operational_propellants_only` | `True` | Restrict the search to propellants that have flown, and those `allow_development_hardware` adds. `False` admits every development and concept row of Stage 3: nuclear thermal, VASIMR, fusion, Orion pulse |
 | `model_tank_mass` | `True` | Put propellant tankage in the rocket equation. Tank mass scales with volume, so this is what stops low-density propellants flying their tanks for free |
 | `allow_rtg_power` | `True` | Let the processing plant use radioisotope power where it is lighter than solar (past 3.46 AU), capped by `rtg_max_power_w` |
 | `charge_tanker_flights` | `True` | Charge the orbital-refuelling flights a vehicle's escape payload assumes |
 | `model_mineral_phases` | `True` | Sell a body as the MINERALS it is made of (Stage 1's `comp_phases`) rather than as four coarse fractions: each phase at the better of its own price and the value of its elements. **Default since calc v1.24.0**; `False` is the earlier model to the bit. See [What the rock is made of](MODEL.md#what-the-rock-is-made-of) |
 | `model_refinery` | `True` | Fly the refinery (its energy through the array, its plant with the rig) and value every phase before Stage 2's refining deduction, instead of taking an estimated plant out of the price. **Default since calc v1.25.0**; `False` is the earlier model to the bit. See [What the rock is made of](MODEL.md#what-the-rock-is-made-of) |
 | `model_detailed_phases` | `True` | Read Stage 1's `comp_phases_detailed` rather than `comp_phases`: the metal as the kamacite, taenite, tetrataenite and cohenite a class holds, the sulfide by species (pyrrhotite, pentlandite, niningerite, oldhamite, daubreelite), and the phosphates and CAI oxides named. **Default since calc v1.26.0**; `False` is the earlier model to the bit. See [What the rock is made of](MODEL.md#what-the-rock-is-made-of) |
+| `model_full_makeup` | `True` | Read Stage 1's `comp_makeup` instead: every mineral of the asteroid's type, adding up to the whole of it. **Default since calc v1.52.0**; `False`, or tables without the columns, is the detailed phases above. See [All of it](MODEL.md#all-of-it-by-mineral-and-by-element) |
+| `refine_rock` | `False` | Also try melting the rock for its oxygen and metals, and keep it where it pays. It has not, at the published plant. See [Taking the rock apart](MODEL.md#taking-the-rock-apart) |
 | `charge_insurance` | `False` | Charge Module 3's two insurance premiums: a $1.5M third-party liability flat and launch insurance at 10% of (launch + spacecraft book value). **Off since calc v1.20.0** because a premium is priced off an underwriter's book rather than off a mass; every table measured before it is a `True` run. See [What the model deliberately does not charge for](MODEL.md#what-the-model-deliberately-does-not-charge-for) |
 | `optimise_architecture_per_asteroid` | `True` | Search return mode and propellant sourcing per target rather than fixing them catalog-wide |
 | `selection_objective` | `"cost_revenue_ratio"` | What the per-asteroid search maximises. `"profit"` restores pre-v1.10.0 behaviour |
@@ -123,9 +143,10 @@ its dashboard shows every one there is.
 | `nre_amortization_missions` | `1` | Programme size N. With the search on it is the FLOOR rather than the answer |
 | `optimise_programme_scale` | `True` | Search programme size and fleet size per asteroid instead of setting N. **Default since calc v1.17.0.** It changes the question the run answers, so most historical tables are `False`, at N = 1. See [Programme scale](MODEL.md#programme-scale) |
 | `market_model` | `"capacity_cap"` | What a delivered kilogram sells for and how much of it clears. `"capacity_cap"` holds price constant and clips quantity at Stage 2's `annual_market_kg`; `"single_mission"` pins N = 1; `"elasticity"` is the v1.14.0 demand curve; `"unbounded"` is a diagnostic. **Default since calc v1.21.0**, replacing the `model_market_saturation` flag. See [The market model](MODEL.md#what-the-model-charges-for) |
-| `demand_elasticity` | `0.5` | The e in `(1 + Q/Q_market)^(-1/e)`. Read ONLY when `market_model` is `"elasticity"` |
+| `demand_elasticity` | `0.5` | How fast a price falls as more is sold. Read by `surplus_price_curve`, for the cargo past a ceiling, and by the `"elasticity"` market model, for all of it |
 | `sell_surplus_at_discount` | `True` | Sell what is past a market ceiling at a discount instead of abandoning it. **Default since calc v1.22.0**; `False` is v1.21.0's hard wall, which is what the 2026-09 campaign measured. Ceilings still bound the programme, because the marginal kilogram past one is worth strictly less than the one before it. See [The market model](MODEL.md#what-the-model-charges-for) |
 | `surplus_price_fraction` | `0.5` | What a kilogram past a ceiling fetches, as a fraction of the full price. Read ONLY when `sell_surplus_at_discount` is `True`; `0.0` reproduces the wall |
+| `surplus_price_curve` | `True` | Let the price go on falling the further past the ceiling the cargo goes, down a curve of `demand_elasticity`, instead of the flat fraction above. **Default since calc v1.52.0** |
 | `max_fleet_ships` | `64` | Where the fleet ladder stops. Rows piling up against it mean their payloads have no finite market, not that bigger is better; the run says so |
 | `programme_search_steps` | `8` | Rungs in the coarse fleet sweep, before one refinement pass. Same idiom as `concentration_search_steps` |
 | `refine_every_fleet_size` | `True` | What that pass prices: every fleet size between the rungs on either side of the best one. **Since calc v1.51.0**; `False` is the four sizes it priced before, to the bit |
@@ -202,7 +223,8 @@ The ones to look at first:
 | `bulk_value_usd_per_kg` | Stage-2 prices × Stage-1 composition × PGM enrichment |
 | `volume_fits` | `False` means the capsule volume cap bound the payload, not the mass budget |
 | `m_launch_kg`, `m_outbound_prop_kg`, `m_return_prop_kg`, `m_at_asteroid_kg`, `tps_mass_kg` | The mass cascade |
-| `m_dry_return_kg` | Return-vehicle dry mass actually flown, the 500 kg base plus `return_structure_frac_of_payload` of the haul. Compare it to `max_payload_kg`: a ratio far above ~7:1 means something has gone slack |
+| `landing_stage_kg` | The rocket stage, or on Mars the entry system, that sets the cargo down (calc v1.52.0). It is inside `m_dry_return_kg`, and 0.0 where nothing lands |
+| `m_dry_return_kg` | Return-vehicle dry mass actually flown, the 500 kg base plus `return_structure_frac_of_payload` of the haul, and what lands it. Compare it to `max_payload_kg`: a ratio far above ~7:1 means something has gone slack |
 | `ep_system_kg`, `ep_power_w`, `ep_system_cost_usd` | The electric stage: its mass, its power and its price |
 | `*_cost_usd` | The cost cascade, line by line: launch, outbound and return propellant, hardware, mining rig, power system, EP stage, tankage, tanker flights, capsule, heat shield, ops, recovery, liability, licensing, launch insurance, NRE, autonomy NRE, contingency. **Do not add up every column**: `hardware_cost_usd` is already the sum of the mining rig, capsule, power system, EP stage and tankage columns, `launch_cost_usd` already holds the tanker flights, and `total_cost_usd` and the time buckets in the next row are totals too. `liability_cost_usd` and `launch_insurance_cost_usd` are **0.0** unless `charge_insurance` is set; the columns stay so a charged run and an uncharged one have the same schema |
 | `upfront_cost_usd`, `ongoing_cost_usd`, `end_of_mission_cost_usd`, `wacc_multiplier*` | Cost by time bucket, and the WACC factor applied to each. ⚠️  Every `wacc_multiplier*` is **1.0** unless `apply_wacc_compounding` is set, which is off by default since calc v1.22.0. With it set the rig's salvage sits in the end bucket, so `end_of_mission_cost_usd` can be negative |
@@ -239,12 +261,12 @@ Python 3.12 and later. Nothing has to be compiled:
 
 | computer | file |
 |---|---|
-| Windows, Intel or AMD | `es_core-1.0.0-cp312-abi3-win_amd64.whl` |
-| Linux, Intel or AMD | `es_core-1.0.0-cp312-abi3-manylinux_2_28_x86_64.whl` |
-| Linux, ARM | `es_core-1.0.0-cp312-abi3-manylinux_2_28_aarch64.whl` |
+| Windows, Intel or AMD | `es_core-1.1.0-cp312-abi3-win_amd64.whl` |
+| Linux, Intel or AMD | `es_core-1.1.0-cp312-abi3-manylinux_2_28_x86_64.whl` |
+| Linux, ARM | `es_core-1.1.0-cp312-abi3-manylinux_2_28_aarch64.whl` |
 
 ```bash
-pip install https://github.com/loggger101/spacemission/releases/download/engine-1.0.0/es_core-1.0.0-cp312-abi3-win_amd64.whl
+pip install https://github.com/loggger101/spacemission/releases/download/engine-1.1.0/es_core-1.1.0-cp312-abi3-win_amd64.whl
 ```
 
 `SHA256SUMS`, beside them, has each file's checksum; pip checks it if the
@@ -334,6 +356,7 @@ The rest, each on its own:
 | | what it answers |
 |---|---|
 | `checks/bound_destinations.py` | check 8 at all eight destinations. A bound right at one can be wrong at another; run it after any change to a bound |
+| `checks/reach_destinations.py` | the Rust engine's closer test, which has no twin in Python: an engine built to do so flies what the test rules out. Run it after any change to `reach.rs` or to what a mission pays |
 | `rust/es_core/gate/gate_all.sh` | the whole Rust gate: every ported part against the Python, and every planted fault caught. [Its README](rust/es_core/README.md) says how to run it |
 | `check_docs.py` | the documents still describe the code: counts, links, tables, pins and stamps, in about a second |
 | `tree_check.py` | the files on disk are the ones git holds; every harness runs it first |
@@ -351,7 +374,7 @@ repository, so that stays a check you run before committing.
 
 - `spacemission.__version__` counts releases of this package, and is what an
   application pins. [CHANGELOG.md](CHANGELOG.md) has them.
-- `calc.CalcConfig.pipeline_version`, now `1.51.0`, is the model's own line. It
+- `calc.CalcConfig.pipeline_version`, now `1.52.0`, is the model's own line. It
   is stamped into every row, and moves when a release can move a number a run
   produces. It carried on from economicspace's, whose
   [versions.md](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#module-changelogs)
@@ -380,12 +403,14 @@ spacemission/          The package
                        the refinery, market ceilings, the best load
     dials.py           Which settings a screen should show, and their limits
     ready.py           Which tables a run reads, and what stops or spoils one
+    economy.py         The solar_system destination: programmes to all of them at once
     _runtime.py        Encoding, worker quiet mode, the folders, and what an
                        application registers
 stage4.py              Run the model from here
 verify.py              The checks every change to the model runs
 checks/                Checks run on their own:
     bound_destinations.py     the bounds at every destination
+    reach_destinations.py     what the engine's closer test rules out, flown
     cargo_golden.py           records the calls tests/test_cargo_golden.py replays
     cargo_codec.py            how those calls are written down and read back
     catalog_cache_check.py    the opt-in catalog cache against the CSV

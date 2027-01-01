@@ -136,7 +136,7 @@ def counts(rust: str, plant: str) -> dict:
     report = {}
     ok = True
     for name, cap in CELLS:
-        ok &= verify.check_bound(m, [name], report, eval_row_cap=cap)
+        ok &= verify.check_bound(m, [name], report, eval_row_cap=cap, **verify.ONE_SIZE)
     report["_ok"] = int(ok)
     return report
 

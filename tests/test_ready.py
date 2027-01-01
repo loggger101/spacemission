@@ -180,6 +180,8 @@ def test_each_column_of_a_split_catalog_is_missed_from_its_own_file(split, colum
     write(path, [name for name in ready._columns(path) if name != column], field)
     assert [(name, what) for name, what, _does in ready.gaps(split)] == [
         ("catalog_composition.csv" if told else "asteroid_catalog.csv", column)]
+    assert ready.gaps(split)[0][2] == ready.WITHOUT["asteroid_catalog_file"].get(
+        column, ready.UNKNOWN)                      # as of a whole catalog
 
 
 @pytest.mark.parametrize("row", sorted(ready.ROWS))

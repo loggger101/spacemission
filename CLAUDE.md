@@ -77,7 +77,7 @@ CLAUDE.md means the files here.
 
 ## Releases and stamps
 
-Current: calc `1.51.0`, spacemission `0.6.0`, es_core `1.0.0` (checked by `check_docs.py`).
+Current: calc `1.52.0`, spacemission `0.7.0`, es_core `1.1.0` (checked by `check_docs.py`).
 
 - **Changing any number a run produces means bumping `pipeline_version`.**
   Bumping it does not mean a number moved. Comments, docstrings and console
@@ -138,6 +138,10 @@ are under `frozen/` in spacesheet).
 | calc 1.45.0 | sixteen General_Research method flags (versions.md master v1.73.0 lists them; `verify.RESET_FIELDS` holds them) | True | False |
 | calc 1.50.0 | `search_ep_layout`, `finish_settle_repairs` | True | False |
 | calc 1.51.0 | `concentration_narrowing_rounds` / `refine_every_fleet_size` | 4 / True | 0 / False |
+| calc 1.52.0 | `size_ep_on_flown_load`, `search_rig_size`, `search_burn_time`, `search_load`, `surplus_price_curve`, `allow_development_hardware`, `land_on_rockets` | True | False |
+| calc 1.52.0 | `model_full_makeup`, on tables that carry `comp_makeup` and `sold_as` | True | False |
+| calc 1.52.0 | `vehicle_access` | `"on_sale"` | `"any"` |
+| calc 1.52.0 | `max_launches_per_ship` / `reuse_ships` / `programme_launch_years` | 8 / True / 30.0 | 1 / False / 0.0 |
 
 Traps in that table:
 - `apply_wacc_compounding` off makes `model_programme_calendar` (still True)
@@ -195,13 +199,16 @@ Traps in that table:
   sizing path calls it so); `caps` is keyed by market (`phase_market_key`) and
   consumed as spent.
 - **The mission architecture is searched per asteroid** (vehicle, propellant,
-  return mode, ISRU, rendezvous apsis, concentration ratio, power source).
+  return mode, ISRU, rendezvous apsis, concentration ratio, power source, rig size).
   Add a new choice to the search, never as a catalog-wide `CalcConfig` global,
   then check never-worse. The apsis is searched (a rule cost 18.5 km/s where
-  perihelion needs 12.1); the concentration ratio is searched and the search
+  perihelion needs 12.1); the rig's size is searched outside the combo loop, one
+  whole search a size from the best key in hand, so every bound is still proved
+  at one rig (`_search_rigs`); the concentration ratio is searched and the search
   always includes **not concentrating** (`beneficiate=False`, which is not
   ratio 1.0).
-- **Never-worse**: beneficiated <= raw and searched <= N = 1, row by row, max
+- **Never-worse**: beneficiated <= raw and searched <= N = 1 at one rig, and a
+  searched rig <= the one size, row by row, max
   exactly 1.0 where it declines. A widened search making the reported answer
   worse means it optimises something other than what it reports
   (`verify.py` check 5). `selection_key` is lexicographic: profit if any
@@ -229,9 +236,9 @@ Traps in that table:
   a 0.25-year stay, not a fifteen-year life), so the refinery helps
   concentrating missions and hurts raw ones. Not a defect.
 - **ISRU water is the water phase**, not the ice fraction
-  (`_row_water_fraction`); CO2 and ammonia are not hydrolox. calc sizes an ISRU
-  mission's electric stage on a placeholder load; the derivation mirrors it, and
-  changing that is a model release.
+  (`_row_water_fraction`); CO2 and ammonia are not hydrolox. An ISRU
+  mission's electric stage burns the return fuel too, and is sized on it since
+  calc 1.52.0 (`size_ep_on_flown_load`); before, on a placeholder load with none.
 - **A default run produces zero viable missions.** That is the answer, not a
   regression.
 
@@ -302,8 +309,8 @@ of past harness bugs first):
   them as `str`, not `object`).
 - When a release adds a column, hash the **shared** column set and name it
   (`samebytes.frames.shared_hash`; check 1 prints it when the columns differ).
-- Set `delivery_destination` explicitly; `mining_hardware_kg` is a config
-  constant, not a column; join never-worse pairs at a **matched** row cap.
+- Set `delivery_destination` explicitly; a row's rig is its `mining_rig_kg`, and
+  `mining_hardware_kg` where it has no such column; join never-worse pairs at a **matched** row cap.
 - A config field that cells can differ on joins `run_cell`'s explicit resets,
   or every later cell inherits the previous one's value.
 - `verify.py` builds cells into `.verify/scratch/` (`output_dir`);
@@ -351,7 +358,30 @@ there first. `rust.yml` runs the check on Linux.
   `damp_sizing_loop` on it sizes the EP stage off the **floor** (full-vehicle
   outbound load plus the empty return vehicle, less 1%), except under ISRU.
   Pass 1 and that stage are `_pass1_cascade` and `_ep_stage_floor`, which the
-  combo bound reads too; a change there is a change to both pruners.
+  combo bound reads too; a change there is a change to both pruners. Under
+  `size_ep_on_flown_load` the stage is `_flown_stage_floor`'s for both, and its
+  proof is the refusal of a burn past `_BURN_RTOL`: change one, re-prove the
+  other. Claiming no stage there made a run with a searched rig 7 to 15 times
+  as long.
+- **A cost the model stops charging makes the engine's `reach.rs` wrong, and
+  nothing in Python shows it**: that test has no twin here. After such a change
+  build it with `--features audit_reach` and fly thousands of asteroids at every
+  destination (`checks/reach_destinations.py`): a test wrong on one in 1,200
+  passed 150 at each.
+- **The engine takes it that a longer window never earns less for the same load**
+  (`flat.rs`, `rising`), and skips sales by it. Another curve for what a hub pays past its
+  yearly limit needs that proof again, or `rising` false for it.
+- **One rig stands for them all in the question which designs can still win**
+  (`_every_rig`; A RANGE OF RIGS in `reach.rs`): as light as the lightest, as fast as the
+  heaviest. A cost or a limit that a bigger rig makes better has to be given to that one
+  too, or `ask` in `_search_settings` turned off, or designs are passed over in silence.
+- **Two electric units are split on `bare_ret_kg`, the return fuel less what the return
+  unit takes for itself**, which looks like a slip and is the least they can weigh
+  (`_ep_units_kg` has the proof). `_flown_stage_floor` is the same least, so a split that
+  weighs more is also slower: the closer test stops ruling missions out.
+- **Two missions compared before their loads are searched need a margin**
+  (`_HOLD_WITHIN`, `_SUPPLY_WITHIN`): the load search helps a bigger hold or a reactor
+  ship more. A change that helps only one side shows up as a few asteroids getting worse.
 - A pre-filter proven against the loop is not proven against the problem: the
   prune and the loop can be wrong together and check 2 cannot see it.
 - A damped loop must converge; an undamped one may fly its last pass. At step
@@ -419,7 +449,10 @@ there first. `rust.yml` runs the check on Linux.
   repair is solved without it from the top (`_may_finish`), and a refinement
   centre skips a rescued rung (`_exact`). Discarding a rescued answer on the
   way out is too late: it has already beaten the ordinary one inside. A held layout is not a bound on the pass-by-pass one, so all
-  three solves stay.
+  three solves stay where one candidate is solved alone. The ratio's search goes by
+  layout instead since calc 1.52.0, one stage and then two units (`_layouts_searched`,
+  `search_each` in `frame.rs`): a change to either is made in both, and a third place
+  that solves a layout's candidates is a second answer to which one flies.
 - **A capped rung the Rust ladder sells never enters `cap_by_programme`**
   (calc 1.49.2): calc seeds the winner's entry from the ladder's answer, so
   a change to how `_price_programme` builds that entry changes both.
@@ -460,7 +493,7 @@ there first. `rust.yml` runs the check on Linux.
 - TPS mass is inside the rocket-equation cascade; the return-capsule volume cap
   binds; propellant made on site is never billed at the propellant table's
   price (it pays processing energy and a plant on the rig since calc 1.32.0).
-- `hardware_total_kg == mining_hardware_kg (config) + power_system_kg +
+- `hardware_total_kg == mining_rig_kg + power_system_kg +
   ep_system_kg + refinery_kg + isru_plant_kg` (`verify.py` check 4). A mass
   with no price, or a price with no mass, is defect class 1: look there first.
 - A reference row must describe one physical article (argon once had a
@@ -517,6 +550,15 @@ cheap items; the ranking changes. Each of these looks like a win and is closed:
 | remembering `programme_options` and the fleet ladder per (trips, dials) in es_core | bit-identical, and no wall-clock gain on a 4,000-row searched sample; a native profile charged them about 5%, which identical-code folding misattributes |
 | refusing a search that finds nothing before its candidates run | its candidates are refused for not converging near a fixed point a few kilograms above zero, not for being infeasible, so no certificate predicts the refusal |
 | pre-sizing es_core's and spacevalue's per-candidate Vecs, and the phase view on the stack (M13) | bit-identical, and no wall-clock gain on a 4,000-row searched sample in ABBA order; AB order credited the second build with the session's warm-up |
+| what a perfect guess would still save calc 1.52.0 (measured as if known, 2026-12-30) | each body's best rig size searched first: 0.5% to 2%, 6% at `lunar_surface`, 9% at `earth_surface`; each search begun at its best ratio: 8% to 10%. No rule comes near either |
+| a sharper question in `reach.rs`, or skipping ratios by the ore grade alone | 6% and 10%, for a proof each |
+| es_core built for x86-64-v3 | bit-identical; 0% to 4% on the plain build. On one tuned to a recorded run it is 4% slower, at seven destinations of eight |
+| asking which designs can win once more, of only the rigs a step from the best | costs what it saves: those rigs are where the designs left are close |
+| the yearly limit of a hub, line by line in `reach.rs` | closes almost none of the gap between what it asks and what is flown: 0.780 to 0.788 of it. What stops a long programme is that the rock runs out, which it knows now |
+| flying the usual rig before the configured one | about 5%, and other answers for a few asteroids |
+| one electric stage or two units picked before the solve, by what each weighs at the load | 22% faster, and 309 missions of 4,678 worse, by up to four times, with 70 lost |
+| the load search held to the layout that won | 1% to 2%, within the noise |
+| keeping each setting's grid of combos longer | it is rebuilt about 260 times a process and not once a search: a second in all |
 
 **Branch-and-bound over combos is in** (calc 1.41.0, `_combo_key_bound`,
 `prune_dominated_combos`). It is exact only while the bound is admissible, and

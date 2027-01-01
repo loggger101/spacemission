@@ -15,7 +15,7 @@ from typing import Callable, Dict, List
 import pandas as pd
 
 from . import _runtime, ready
-from .cargo import _DETAILED_COL, _PHASES_COL, _parse_phases
+from .cargo import _DETAILED_COL, _MAKEUP_COL, _PHASES_COL, _parse_phases
 from .loading import _CATALOG_PROVENANCE
 from .settings import CalcConfig
 
@@ -67,6 +67,13 @@ def market_config_check(config: CalcConfig) -> None:
             "It is what a kilogram past a market ceiling fetches as a "
             "fraction of the full price; 0.0 is v1.21.0's hard wall and 1.0 "
             "removes the ceiling entirely." % (frac,))
+    if getattr(config, "surplus_price_curve", False):
+        if not float(config.demand_elasticity) > 0.0:
+            raise ValueError("surplus_price_curve needs a demand_elasticity above 0, not %r."
+                             % (config.demand_elasticity,))
+        if not config.price_engineered_hold:
+            raise ValueError("surplus_price_curve needs price_engineered_hold: the mix "
+                             "that is re-picked under a ceiling knows only a flat fraction.")
 
 
 def destination_check(catalogs: Dict[str, pd.DataFrame], config: CalcConfig,
@@ -118,12 +125,12 @@ def phase_price_check(catalogs: Dict[str, pd.DataFrame]) -> bool:
     producing a hybrid of the two models that nobody designed.
 
     True when there is nothing to check: no phase column (an older catalog,
-    or `model_mineral_phases` off).  v1.26.0: whichever of the two columns
+    or `model_mineral_phases` off).  v1.26.0: whichever of the columns
     `load_all_catalogs` kept.
     """
     asteroids = catalogs["asteroids"]
-    col = next((c for c in (_DETAILED_COL, _PHASES_COL) if c in asteroids.columns),
-               None)
+    col = next((c for c in (_MAKEUP_COL, _DETAILED_COL, _PHASES_COL)
+                if c in asteroids.columns), None)
     if col is None:
         return True
     names: set = set()
@@ -138,7 +145,12 @@ def phase_price_check(catalogs: Dict[str, pd.DataFrame]) -> bool:
         return True
     print(f"\nFAIL  {len(missing)} mineral phase(s) in the catalog's {col} have "
           f"no Stage 2 price: {missing}")
-    if col == _DETAILED_COL:
+    if col == _MAKEUP_COL:
+        print("     Stage 2 at mineral_value 1.26.0 or later prices them.  Either "
+              "re-run Stage 2 (it installs the pinned price release), or set "
+              "CALC_CONFIG.model_full_makeup = False to read "
+              "comp_phases_detailed.  Aborting.")
+    elif col == _DETAILED_COL:
         print("     Stage 2 at mineral_value 1.12.0 or later prices them.  Either "
               "re-run Stage 2 (it installs the pinned price release), or set "
               "CALC_CONFIG.model_detailed_phases = False to read comp_phases.  "

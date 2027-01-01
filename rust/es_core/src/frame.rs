@@ -21,7 +21,11 @@
 //! frame's cost), and per candidate the `cand` dict.  A child frame differs
 //! from its parent only in its own arguments (`Args`).
 
-use crate::{cost, evaluator, helpers, ladder, sizing};
+use crate::{cost, evaluator, helpers, ladder, repeats, sizing};
+#[path = "reach.rs"]
+pub(crate) mod reach;
+#[path = "loads.rs"]
+pub(crate) mod loads;
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyTuple};
@@ -94,6 +98,24 @@ pub(crate) enum Ev {
 pub(crate) struct Tally {
     pub frames: u64,
     pub trace: Option<Vec<Ev>>,
+    /// the frames that any higher ratio answers alike (`repeats.rs`)
+    kept: Vec<Kept>,
+}
+
+/// A frame's answer, that of every ratio from `from` up.
+struct Kept {
+    args: Args,
+    from: f64,
+    ans: Option<Key>,
+    /// what else it told apart
+    saw: u8,
+}
+
+impl Args {
+    fn same(&self, o: &Args) -> bool {
+        self.cap.map(f64::to_bits) == o.cap.map(f64::to_bits) && self.depth == o.depth && self.damped == o.damped
+            && self.layout == o.layout && self.resize == o.resize && self.relax == o.relax && self.may_finish == o.may_finish
+    }
 }
 
 /// Python's recursion never runs longer than this in practice (the repairs
@@ -134,8 +156,7 @@ pub(crate) struct Parsed {
     bd: evaluator::Body,
     c: evaluator::Combo,
     // the loop's passthrough keywords (`m3b_core`'s order) and the exits'
-    pass_f: [(&'static str, f64); 7],
-    pass_b: [(&'static str, bool); 9],
+    pass: evaluator::Pass,
     relax_osc: bool,
     // L1: what a combo shares with its body's other combos is held once
     native: Option<std::sync::Arc<sizing::Native>>,
@@ -189,6 +210,12 @@ pub(crate) struct Parsed {
     phases5: std::sync::Arc<Vec<(String, f64, f64, f64, String)>>,
     /// `phases5` as the ladder reads it, (name, price), built once a handle (M7)
     phases2: std::sync::Arc<Vec<(String, f64)>>,
+    /// `phases5` by price as `reach` reads it, built once a body
+    fill: std::sync::Arc<std::sync::OnceLock<Option<Vec<reach::Fill>>>>,
+    /// what a kilogram of the body sells for at the most, unsorted (`bound_on_the_way`)
+    rough: std::sync::Arc<std::sync::OnceLock<(bool, f64)>>,
+    /// the least of the body's density and its phases', kg/L (`bound_on_the_way`)
+    lightest: std::sync::Arc<std::sync::OnceLock<f64>>,
     relt: (f64, f64, f64, f64, f64),
     // M3e: the prologue's fixed keywords, parsed; the dials
     cin: Option<cost::In>,
@@ -198,6 +225,7 @@ pub(crate) struct Parsed {
     base_w: f64,
     oversize: f64,
     dials: helpers::ProgrammeDials,
+    launch_years: f64,
     budget: bool,
     body_kg: Option<f64>,
     price_engineered_hold: bool,
@@ -213,6 +241,22 @@ pub(crate) struct Parsed {
 }
 
 impl Parsed {
+    /// `run` with this one's body: every field `M3fHandle::body_of` sets, and the most
+    /// that `run`'s rig digs.  `body_ab.py` holds the two to each other.
+    fn on_rig(&self, run: &Parsed, throughput_cap_kg: f64) -> Parsed {
+        let mut p = run.clone();
+        macro_rules! same { ($($($f:ident).+),* $(,)?) => { $(p.$($f).+ = self.$($f).+.clone();)* } }
+        same!(bd.mineable_kg, bd.structure_frac, bd.window_wait_yr, bd.solar_w_per_kg, ep_w,
+              bd.plant_w_per_kg_solar, bd.has_refinery, has_refinery, has_phases, ice_frac, pass.ice_frac,
+              pass.has_refinery, pass.has_phases, native, density_gcm3, bulk_value, synodic, oversize,
+              body_kg, hold_ben, hold_raw, water_ben, water_raw, phases2, phases5);
+        p.bd.throughput_cap_kg = throughput_cap_kg;
+        p.fill = Default::default();
+        p.rough = Default::default();
+        p.lightest = Default::default();
+        p
+    }
+
     /// `Ok(Ok(parsed))`, `Ok(Err(why))` when a value is not exact, or a
     /// TypeError naming a missing key (a handle built by another calc.py).
     pub(crate) fn from_dicts<'py>(h: &Handles<'py>) -> PyResult<Result<Parsed, &'static str>> {
@@ -233,19 +277,19 @@ impl Parsed {
         macro_rules! nx { ($v:expr) => { match $v { Some(v) => v, None => return Ok(Err("not_exact")) } } }
         let Some((r, bd, c)) = crate::read_rbc(&h.run, &h.body, &h.combo)? else { return Ok(Err("not_exact")) };
         let e = |n: &str| get(&h.extra, n);
-        let mut pass_f = [("", 0.0f64); 7];
-        for (i, n) in ["ep_target_thrust_yr", "rtg_max_power_w", "mining_hardware_kg", "return_vehicle_dry_kg",
-                       "station_keeping_floor_yr", "mine_rate_kg_per_day", "ice_frac"].into_iter().enumerate() {
-            pass_f[i] = (n, nx!(num(&e(n)?)));
-        }
-        let mut pass_b = [("", false); 9];
-        for (i, n) in ["carry_ep_home", "model_isru_feed_budget", "size_ep_on_flown_load",
-                       "model_raw_excavation_power", "model_water_liberation", "model_volatile_containment",
-                       "refit_rtg_ceiling", "has_refinery", "has_phases"].into_iter().enumerate() {
-            pass_b[i] = (n, nx!(bx(&e(n)?)));
-        }
-        let pf = |n: &str| pass_f.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v).unwrap_or(f64::NAN);
-        let pb = |n: &str| pass_b.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v).unwrap_or(false);
+        macro_rules! pf { ($n:literal) => { nx!(num(&e($n)?)) } }
+        macro_rules! pb { ($n:literal) => { nx!(bx(&e($n)?)) } }
+        let pass = evaluator::Pass {
+            ep_target_thrust_yr: pf!("ep_target_thrust_yr"), rtg_max_power_w: pf!("rtg_max_power_w"),
+            mining_hardware_kg: pf!("mining_hardware_kg"), return_vehicle_dry_kg: pf!("return_vehicle_dry_kg"),
+            station_keeping_floor_yr: pf!("station_keeping_floor_yr"), mine_rate_kg_per_day: pf!("mine_rate_kg_per_day"),
+            ice_frac: pf!("ice_frac"), carry_ep_home: pb!("carry_ep_home"),
+            model_isru_feed_budget: pb!("model_isru_feed_budget"), size_ep_on_flown_load: pb!("size_ep_on_flown_load"),
+            model_raw_excavation_power: pb!("model_raw_excavation_power"),
+            model_water_liberation: pb!("model_water_liberation"),
+            model_volatile_containment: pb!("model_volatile_containment"),
+            refit_rtg_ceiling: pb!("refit_rtg_ceiling"), has_refinery: pb!("has_refinery"), has_phases: pb!("has_phases"),
+        };
         let relax_osc = nx!(bx(&e("relax_oscillating_sizing")?));
         let native = sizing::native_from(&e("cargo")?).map(std::sync::Arc::new);
         let g1 = |n: &str| get(&h.s1, n);
@@ -262,14 +306,14 @@ impl Parsed {
             fairing_m3: nx!(fx(&g1("fairing_m3")?)),
             feed_budget: nx!(bx(&g1("model_isru_feed_budget")?)),
             reclose: nx!(bx(&g1("reclose_volume_capped_hold")?)),
-            has_refinery: pb("has_refinery"), has_phases: pb("has_phases"),
-            water_lib: pb("model_water_liberation"), contain: pb("model_volatile_containment"),
-            carry_ep_home: pb("carry_ep_home"), ice_frac: pf("ice_frac"),
-            rvd: pf("return_vehicle_dry_kg"),
-            mhk: pf("mining_hardware_kg"), mine_rate: pf("mine_rate_kg_per_day"),
-            floor: pf("station_keeping_floor_yr"), rtg_max: pf("rtg_max_power_w"),
-            raw_ex: pb("model_raw_excavation_power"), refit_rtg: pb("refit_rtg_ceiling"),
-            flown: pb("size_ep_on_flown_load"),
+            has_refinery: pass.has_refinery, has_phases: pass.has_phases,
+            water_lib: pass.model_water_liberation, contain: pass.model_volatile_containment,
+            carry_ep_home: pass.carry_ep_home, ice_frac: pass.ice_frac,
+            rvd: pass.return_vehicle_dry_kg,
+            mhk: pass.mining_hardware_kg, mine_rate: pass.mine_rate_kg_per_day,
+            floor: pass.station_keeping_floor_yr, rtg_max: pass.rtg_max_power_w,
+            raw_ex: pass.model_raw_excavation_power, refit_rtg: pass.refit_rtg_ceiling,
+            flown: pass.size_ep_on_flown_load,
             g0: nx!(fx(&get(&h.run, "g0")?)),
             rtol: nx!(fx(&g1("launch_capacity_rtol")?)),
             rep_over: nx!(bx(&g1("repair_settled_overshoot")?)),
@@ -293,6 +337,9 @@ impl Parsed {
             dens5: std::sync::Arc::new(g1("phase_density")?.extract()?),
             phases5: std::sync::Arc::new(g1("phases")?.extract()?),
             phases2: Default::default(),
+            fill: Default::default(),
+            rough: Default::default(),
+            lightest: Default::default(),
             relt: g1("reliability")?.extract()?,
             cin: crate::cost_in(&h.s2)?,
             on_profit: nx!(bx(&g2("on_profit")?)),
@@ -309,6 +356,7 @@ impl Parsed {
                 every_fleet: nx!(bx(&g2("refine_every_fleet_size")?)),
                 single_mission: false,
             },
+            launch_years: nx!(fx(&g2("programme_launch_years")?)),
             budget: nx!(bx(&g2("model_body_resource_budget")?)),
             body_kg: if bk.is_none() { None } else { Some(nx!(fx(&bk))) },
             price_engineered_hold: nx!(bx(&g2("price_engineered_hold")?)),
@@ -321,12 +369,12 @@ impl Parsed {
                 g0: r.g0, model_tank_mass: r.model_tank_mass,
                 model_propellant_boiloff: r.model_propellant_boiloff,
                 station_keeping_floor_yr: r.station_keeping_floor_yr,
-                mining_hardware_kg: pf("mining_hardware_kg"),
-                return_vehicle_dry_kg: pf("return_vehicle_dry_kg"),
-                ep_target_thrust_yr: pf("ep_target_thrust_yr"),
+                mining_hardware_kg: pass.mining_hardware_kg,
+                return_vehicle_dry_kg: pass.return_vehicle_dry_kg,
+                ep_target_thrust_yr: pass.ep_target_thrust_yr,
             },
             bound_applies: bx(&g2("combo_bound_applies")?),
-            r, bd, c, pass_f, pass_b, relax_osc, native,
+            r, bd, c, pass, relax_osc, native,
         };
         let mut p = p;
         p.phases2 = std::sync::Arc::new(p.phases5.iter().map(|(n, _f, pr, _m, _k)| (n.clone(), *pr)).collect());
@@ -365,16 +413,28 @@ impl Parsed {
 /// `solve` wrapper in check 8 records every frame's (a parent returning its
 /// child's answer is recorded twice, as there).
 pub(crate) fn eval_frame(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args, t: &mut Tally) -> PyResult<Ans> {
-    let ans = eval_frame_inner(py, p, x0, args, t)?;
-    if let (Some(tr), Ok(Some(k))) = (t.trace.as_mut(), &ans) {
-        tr.push(Ev::Solve(k.payload, k.gross));
+    if t.trace.is_some() || x0.beneficiate != Some(true) {
+        let ans = eval_frame_inner(py, p, x0, args, t)?;
+        if let (Some(tr), Ok(Some(k))) = (t.trace.as_mut(), &ans) {
+            tr.push(Ev::Solve(k.payload, k.gross));
+        }
+        return Ok(ans);
     }
+    if let Some(had) = t.kept.iter().find(|f| x0.target_ratio >= f.from && f.args.same(&args)) {
+        repeats::saw(had.saw);
+        return Ok(Ok(had.ans.map(|k| Key { target_ratio: x0.target_ratio, ..k })));
+    }
+    // what this frame tells apart, by itself, and then what its parent has
+    let before = repeats::seen();
+    repeats::forget(repeats::ALL);
+    let ans = eval_frame_inner(py, p, x0, args, t)?;
+    let saw = repeats::seen();
+    if let (true, Ok(k)) = (saw & repeats::RATIO == 0, &ans) {
+        t.kept.push(Kept { args, from: x0.target_ratio, ans: *k, saw });
+    }
+    repeats::saw(before);
     Ok(ans)
 }
-
-/// The names `After` reads off the loop's inputs, in `get_f`'s order (M10).
-const AFTER_F: [&str; 7] = ["mining_hardware_kg", "rtg_max_power_w", "station_keeping_floor_yr",
-                            "throughput_cap_kg", "mineable_kg", "window_wait_yr", "isru_plant_rate"];
 
 fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args, t: &mut Tally) -> PyResult<Ans> {
     t.frames += 1;
@@ -389,6 +449,17 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
         for layout in [evaluator::FREE, evaluator::ONE, evaluator::TWO] {
             if cfg!(feature = "planted_layout_defect") && layout == evaluator::TWO {
                 continue;
+            }
+            if layout == evaluator::FREE {
+                repeats::forget(repeats::ONE_STAGE | repeats::TWO_STAGES);
+            } else if t.trace.is_none() {
+                // the free solve never picked the other one: this is it again,
+                // and the first of equals stays
+                let picked = repeats::seen() & (repeats::ONE_STAGE | repeats::TWO_STAGES);
+                let this = if layout == evaluator::ONE { repeats::ONE_STAGE } else { repeats::TWO_STAGES };
+                if picked & !this == 0 {
+                    continue;
+                }
             }
             let k = match eval_frame(py, p, x0, Args { layout, ..args }, t)? {
                 Ok(k) => k,
@@ -419,41 +490,15 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
         evaluator::Exit::HandBack(why) => return Ok(Err(why)),
         evaluator::Exit::Loop(li) => li,
     };
-    let Some(input) = sizing::in_from_parts([&li.f, &p.pass_f], [&li.b, &p.pass_b], args.cap)
-        else { return Ok(Err("loop_inputs")) };
+    let input = sizing::in_from_parts(&li, &p.pass, args.cap);
     let ran = sizing::run_native(p.r.g0, &input, p.native.as_deref(), hold_cb, water_cb)?;
-    // the first match in `to_loop`'s list, then the passthrough's
-    let scan_f = |name: &str| li.f.iter().chain(p.pass_f.iter()).find(|(k, _)| crate::same(k, name))
-        .map(|(_, v)| *v).unwrap_or(f64::NAN);
-    // M10: `to_loop`'s list is one literal and the passthrough one array, so
-    // each name's first place in the two is the same on every frame: found
-    // once (`AFTER_AT`), checked by name on every read, scanned for otherwise
-    static AFTER_AT: std::sync::OnceLock<[usize; AFTER_F.len()]> = std::sync::OnceLock::new();
-    let at = AFTER_AT.get_or_init(|| {
-        let mut at = [usize::MAX; AFTER_F.len()];
-        for (j, n) in AFTER_F.iter().enumerate() {
-            if let Some(i) = li.f.iter().chain(p.pass_f.iter()).position(|(k, _)| crate::same(k, n)) {
-                at[j] = i;
-            }
-        }
-        at
-    });
-    let get_f = |j: usize| {
-        let name = AFTER_F[j];
-        let i = at[j];
-        let e = if i < li.f.len() { li.f.get(i) } else { p.pass_f.get(i.wrapping_sub(li.f.len())) };
-        match e {
-            Some((k, v)) if crate::same(k, name) => *v,
-            _ => scan_f(name),
-        }
-    };
     let a = evaluator::After {
         relax_oscillating_sizing: p.relax_osc, repair_depth: args.depth, max_repairs: if args.may_finish { p.r.max_settle_repairs } else { p.r.max_settle_repairs.min(evaluator::EXACT_REPAIRS) }, damped_steps: args.damped,
         relax: args.relax, resize_load: args.resize, payload_cap: args.cap,
-        mining_hardware_kg: get_f(0), rtg_max_power_w: get_f(1),
-        station_keeping_floor_yr: get_f(2),
-        throughput_cap_kg: get_f(3), mineable_kg: get_f(4),
-        window_wait_yr: get_f(5), isru_plant_rate: get_f(6),
+        mining_hardware_kg: p.pass.mining_hardware_kg, rtg_max_power_w: p.pass.rtg_max_power_w,
+        station_keeping_floor_yr: p.pass.station_keeping_floor_yr,
+        throughput_cap_kg: li.throughput_cap_kg, mineable_kg: li.mineable_kg,
+        window_wait_yr: li.window_wait_yr, isru_plant_rate: li.isru_plant_rate,
     };
     let on_profit = p.on_profit;
 
@@ -490,17 +535,15 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
         evaluator::Next::Continue { .. } => {}
     }
 
-    let lf_scan = |n: &str| li.f.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v);
-    let lb_scan = |n: &str| li.b.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v);
-    // `to_loop`'s lists are fixed: read at the name's place when it is there
-    let lf = |i: usize, n: &str| match li.f.get(i) { Some((k, v)) if crate::same(k, n) => Some(*v), _ => lf_scan(n) };
-    let lb = |i: usize, n: &str| match li.b.get(i) { Some((k, v)) if crate::same(k, n) => Some(*v), _ => lb_scan(n) };
     // M3c1
-    let (Some(isru), Some(beneficiate), Some(models_boiloff), Some(target_ratio)) =
-        (lb(3, "isru"), lb(4, "beneficiate"), lb(1, "models_boiloff"), lf(25, "target_ratio")) else { return Ok(Err("m3a")) };
+    let (isru, beneficiate, models_boiloff, target_ratio) =
+        (li.isru, li.beneficiate, li.models_boiloff, li.target_ratio);
+    let flown_stage = li.is_electric && p.flown;
+    let (piece_m3, hold_most) = p.c.hold(x0.aero.unwrap_or(p.r.uses_tps));
+    let usable_return_m3 = piece_m3 * hold_most as f64;
     let x1 = evaluator::Settle1 {
-        density_gcm3: p.density_gcm3, fairing_m3: p.fairing_m3, throughput_cap_kg: a.throughput_cap_kg,
-        mineable_kg: a.mineable_kg, isru, beneficiate, target_ratio, models_boiloff, payload_cap: a.payload_cap,
+        density_gcm3: p.density_gcm3, fairing_m3: p.fairing_m3, usable_return_m3, throughput_cap_kg: a.throughput_cap_kg,
+        mineable_kg: a.mineable_kg, isru, beneficiate, target_ratio, models_boiloff, flown_stage, payload_cap: a.payload_cap,
         repair_depth: a.repair_depth, damped_steps: a.damped_steps, resize_load: a.resize_load,
         model_isru_feed_budget: p.feed_budget, reclose_volume_capped_hold: p.reclose,
         isru_feed_kg: ran.isru_feed_kg, trial_payload: ran.trial_payload,
@@ -527,23 +570,22 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
             evaluator::Next1::Continue(d) => break d,
         }
     };
-    let df = |n: &str| done.f.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v).unwrap_or(f64::NAN);
-    let m_payload = df("m_payload");
-    let feed_kg = df("feed_kg");
+    let m_payload = done.m_payload;
+    let feed_kg = done.feed_kg;
 
     // M3c2a: the containment settle
-    let Some(containment_per_kg) = lf(28, "containment_per_kg") else { return Ok(Err("m3a")) };
+    let containment_per_kg = li.containment_per_kg;
     let need = p.water_lib || (p.contain && containment_per_kg > 0.0);
-    let Some((refine_wh, hold_water, cargo_water)) = sizing::hold_and_water(
+    let Some((hold, cargo_water)) = sizing::hold_and_water(
         p.native.as_deref(), hold_cb, water_cb, p.has_refinery, p.has_phases,
         beneficiate, need, p.ice_frac, m_payload, feed_kg)? else { return Ok(Err("knapsack")) };
     let (k_ret, k_out) = ran.k_ret_out();
-    let (Some(tps_frac), Some(tank_frac), Some(structure_frac), Some(fpp), Some(wpp), Some(separate_ep)) = (
-        lf(5, "tps_frac"), lf(6, "tank_frac"), lf(7, "structure_frac"), lf(20, "isru_feed_per_kg_prop"),
-        lf(21, "isru_water_per_kg_prop"), lb(0, "separate_ep")) else { return Ok(Err("m3a")) };
+    let (tps_frac, tank_frac, structure_frac, fpp, wpp, separate_ep) = (
+        li.tps_frac, li.tank_frac, li.structure_frac, li.isru_feed_per_kg_prop,
+        li.isru_water_per_kg_prop, li.separate_ep);
     let x2 = evaluator::Settle2a {
-        m_payload, feed_kg, r_ret: df("r_ret"), k_ret, k_out, refine_wh, hold_water,
-        cargo_water_kg: cargo_water, model_volatile_containment: p.contain, containment_per_kg,
+        m_payload, feed_kg, r_ret: done.r_ret, k_ret, k_out, refine_wh: hold.wh, hold_water: hold.water,
+        refine_work_kg: hold.work_kg, cold_kg: hold.cold_kg, cargo_water_kg: cargo_water, model_volatile_containment: p.contain, containment_per_kg,
         structure_frac, return_vehicle_dry_kg: p.rvd, ep_system_kg: ran.ep_system_kg,
         ep_ret_share: ran.ep_ret_share(), separate_ep, carry_ep_home: p.carry_ep_home, tps_frac, tank_frac,
         isru, isru_feed_per_kg_prop: fpp, isru_water_per_kg_prop: wpp,
@@ -559,29 +601,29 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
         evaluator::Next2::Recurse(r) => return recurse(Args::settle(&r), t),
         evaluator::Next2::Continue(vals, _hw) => vals,
     };
-    let v2 = |n: &str| vals.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v).unwrap_or(f64::NAN);
 
     // M3c2b: the plant settle
-    let (Some(dig_wh), Some(benef_wh), Some(water_wh), Some(refinery_rate), Some(isru_plant_rate),
-         Some(iproc), Some(plant_w), Some(isp), Some(dv_out), Some(leo_cap)) = (
-        lf(26, "dig_wh"), lf(27, "benef_wh"), lf(29, "water_wh"), lf(24, "refinery_rate"), lf(23, "isru_plant_rate"),
-        lf(22, "isru_process_wh_per_kg"), lf(30, "plant_w_per_kg"), lf(1, "isp_s_val"), lf(2, "dv_out_m_s"),
-        lf(0, "leo_cap")) else { return Ok(Err("m3a")) };
-    let (Some(rtg), Some(is_electric)) = (lb(5, "power_is_rtg"), lb(2, "is_electric")) else { return Ok(Err("m3a")) };
+    let (dig_wh, benef_wh, water_wh, refinery_rate, isru_plant_rate,
+         iproc, plant_w, isp, dv_out, leo_cap) = (
+        li.dig_wh, li.benef_wh, li.water_wh, li.refinery_rate, li.isru_plant_rate,
+        li.isru_process_wh_per_kg, li.plant_w_per_kg, li.isp_s_val, li.dv_out_m_s,
+        li.leo_cap);
+    let (rtg, is_electric) = (li.power_is_rtg, li.is_electric);
     let x3 = evaluator::Settle2b {
-        m_payload, feed_kg, fairing_m3: p.fairing_m3, r_ret: df("r_ret"), r_out: df("r_out"),
-        cargo_water_kg: v2("cargo_water_kg"), refine_wh: v2("refine_wh"),
-        structure_frac_eff: v2("structure_frac_eff"), m_dry_return: v2("m_dry_return"),
-        carried_ep_kg: v2("carried_ep_kg"), m_tps: v2("m_tps"), k_ret: v2("k_ret_c"),
-        k_out: v2("k_out_c"), m_return_prop: v2("m_return_prop"),
-        m_tank_return: v2("m_tank_return"), isru_prop_kg: v2("isru_prop_kg"),
-        isru_feed_kg: v2("isru_feed_kg"), isru_water_kg: v2("isru_water_kg"),
+        m_payload, feed_kg, fairing_m3: p.fairing_m3, r_ret: done.r_ret, r_out: done.r_out,
+        cargo_water_kg: vals.cargo_water_kg, refine_wh: vals.refine_wh,
+        refine_work_kg: vals.refine_work_kg,
+        structure_frac_eff: vals.structure_frac_eff, m_dry_return: vals.m_dry_return,
+        carried_ep_kg: vals.carried_ep_kg, m_tps: vals.m_tps, k_ret: vals.k_ret_c,
+        k_out: vals.k_out_c, m_return_prop: vals.m_return_prop,
+        m_tank_return: vals.m_tank_return, isru_prop_kg: vals.isru_prop_kg,
+        isru_feed_kg: vals.isru_feed_kg, isru_water_kg: vals.isru_water_kg,
         dig_wh, benef_wh, water_wh, refinery_rate, isru_plant_rate,
         isru_process_wh_per_kg: iproc, plant_w_per_kg: plant_w, power_is_rtg: rtg,
         isp_s_val: isp, dv_out_m_s: dv_out, dv_ret_eff: ran.dv_ret_eff(),
         tps_frac, tank_frac, leo_cap, is_electric, beneficiate, isru,
         ep_system_kg: ran.ep_system_kg, ep_thrust_n: ran.ep_thrust_n_yr().0,
-        ep_thrust_yr: ran.ep_thrust_n_yr().1, mining_hardware_kg: p.mhk,
+        ep_thrust_yr: ran.ep_thrust_n_yr().1, ep_ret_share: ran.ep_ret_share(), mining_hardware_kg: p.mhk,
         mine_rate_kg_per_day: p.mine_rate, station_keeping_floor_yr: p.floor,
         model_raw_excavation_power: p.raw_ex, model_water_liberation: p.water_lib,
         rtg_max_power_w: p.rtg_max, refit_rtg_ceiling: p.refit_rtg,
@@ -597,7 +639,6 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
         evaluator::Next2::Recurse(r) => return recurse(Args::settle(&r), t),
         evaluator::Next2::Continue(vals3, _) => vals3,
     };
-    let v3 = |n: &str| vals3.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v).unwrap_or(f64::NAN);
 
     // M3d: the delivered value and the mission shape
     let mix = if beneficiate && p.has_phases {
@@ -608,15 +649,15 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
     } else {
         Some(None)
     };
-    let (Some(dv_out2), Some(is_el)) = (lf(2, "dv_out_m_s"), lb(2, "is_electric")) else { return Ok(Err("m3a")) };
+    let (dv_out2, is_el) = (li.dv_out_m_s, li.is_electric);
     let mut x4 = evaluator::Shape {
-        m_payload, feed_kg, beneficiate, has_phases: p.has_phases, mix,
-        bulk_value_per_kg: p.bulk_value, bulk_density_kg_per_l: df("bulk_density_kg_per_L"),
-        usable_return_m3: df("usable_return_m3"), return_volume_m3: df("return_volume_m3"),
+        m_payload, beneficiate, has_phases: p.has_phases, mix,
+        bulk_value_per_kg: p.bulk_value, bulk_density_kg_per_l: done.bulk_density_kg_per_L,
+        usable_return_m3: done.usable_return_m3, return_volume_m3: done.return_volume_m3,
         model_cargo_volume: p.cargo_vol, phase_density: &p.dens5,
-        mining_yr: v3("mining_yr"), window_wait_yr: a.window_wait_yr,
+        mining_yr: vals3.mining_yr, window_wait_yr: a.window_wait_yr,
         dv_out_m_s: dv_out2, dv_ret_m_s: li.dv_ret_m_s, is_electric: is_el,
-        ep_thrust_yr: v3("ep_thrust_yr"), max_mission_duration_yr: p.max_dur,
+        ep_thrust_yr: vals3.ep_thrust_yr, max_mission_duration_yr: p.max_dur,
         model_launch_windows: p.windows, synodic_yr: p.synodic,
         model_rig_service_life: p.svc_life, life_yr: p.life_yr, max_trips_raw: p.max_trips,
         model_rig_calendar_cadence: p.cal_cad, model_rig_trip_limit: p.trip_lim,
@@ -637,19 +678,36 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
     // else reads them off `sh`
     let sale_terms = std::mem::take(&mut sh.sale_terms);
     let payload_mix = std::mem::take(&mut sh.payload_mix);
-    let sf = |n: &str| sh.f.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v);
-    let sb = |n: &str| sh.b.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v);
+
+    // calc 1.52.0: each piece of a ship too heavy to come up in one has to
+    // arrive; a tank of fuel that is lost is sent again
+    let (launches_most, leo_cap) = (p.c.launches, p.c.leo_cap);
+    let bare = vals3.m_launch - vals3.m_outbound_prop - (if isru { 0.0 } else { vals.m_return_prop });
+    let (Some(launches), Some(pieces)) = (cost::launches_for(vals3.m_launch, leo_cap, launches_most),
+                                          cost::launches_for(bare, leo_cap, launches_most))
+        else { return Ok(Err("launches")) };
+    // and a launch for every piece of the hold, light as it is
+    let Some(hold_pieces) = cost::launches_for(sh.n.return_volume_m3, usable_return_m3, hold_most)
+        else { return Ok(Err("hold")) };
+    if hold_pieces <= p.c.hold_over {
+        return Ok(Ok(None));
+    }
+    let (launches, pieces) = if cfg!(feature = "planted_hold_defect") { (launches, pieces) }
+        else { (launches.max(hold_pieces), pieces.max(hold_pieces)) };
 
     // M3e: the cost prologue, the programme choice and the key
     let Some(rig) = sh.rig_trips else { return Ok(Err("rig_trips")) };
-    let (Some(mission_duration_yr), Some(stay_yr), Some(cadence_yr), Some(gross_base),
-         Some(p_launch), Some(p_cruise), Some(p_first), Some(rel_alpha), Some(p_mature),
-         Some(surplus_frac)) = (
-        sf("mission_duration_yr"), sf("stay_yr"), sf("cadence_yr"), sf("gross_base"),
-        sf("p_launch"), sf("p_cruise"), sf("p_first"), sf("rel_alpha"), sf("p_mature"),
-        sf("surplus_frac")) else { return Ok(Err("m3d")) };
-    let (Some(capacity_applies), Some(saturation_applies)) = (sb("capacity_applies"), sb("saturation_applies"))
-        else { return Ok(Err("m3d")) };
+    let evaluator::Numbers {
+        mission_duration_yr, stay_yr, cadence_yr, gross_base, p_launch, p_cruise, p_first, rel_alpha, p_mature,
+        surplus_frac, capacity_applies, saturation_applies, ..
+    } = sh.n;
+    let one_launch = p_launch;
+    let mut p_launch = p_launch;
+    if p.rel {
+        for _ in 1..pieces {
+            p_launch *= one_launch;
+        }
+    }
     // `cost_in` over the fixed keywords with this frame's set, as a dict
     // would carry them: an int slot past 2**53 is not exact
     let Some(mut cin) = p.cin else { return Ok(Err("prologue_inputs")) };
@@ -657,19 +715,24 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
     if big(rig.0) || big(rig.1) || rig.2.is_some_and(big) {
         return Ok(Err("prologue_inputs"));
     }
-    cin.m_launch = v3("m_launch");
-    cin.m_outbound_prop = v3("m_outbound_prop");
-    cin.m_return_prop = v2("m_return_prop");
-    cin.refinery_kg = v3("refinery_kg");
-    cin.isru_plant_kg = v3("isru_plant_kg");
-    cin.m_dry_return = v2("m_dry_return");
-    cin.m_tank_return = v2("m_tank_return");
-    cin.m_tank_outbound = v3("m_tank_outbound");
-    cin.m_tps = v2("m_tps");
-    cin.m_at_asteroid_strict = Some(v3("m_at_asteroid"));
-    cin.m_tank_outbound_strict = Some(v3("m_tank_outbound"));
+    cin.m_launch = vals3.m_launch;
+    cin.m_outbound_prop = vals3.m_outbound_prop;
+    cin.m_return_prop = vals.m_return_prop;
+    cin.refinery_kg = vals3.refinery_kg;
+    cin.isru_plant_kg = vals3.isru_plant_kg;
+    cin.m_dry_return = vals.m_dry_return;
+    cin.m_payload = m_payload;
+    cin.launches = launches;
+    cin.k_ret = vals.k_ret_c;
+    cin.r_ret = done.r_ret;
+    cin.p_ship_back = p_launch * p_cruise;
+    cin.m_tank_return = vals.m_tank_return;
+    cin.m_tank_outbound = vals3.m_tank_outbound;
+    cin.m_tps = vals.m_tps;
+    cin.m_at_asteroid_strict = Some(vals3.m_at_asteroid);
+    cin.m_tank_outbound_strict = Some(vals3.m_tank_outbound);
     cin.mission_duration_yr = mission_duration_yr;
-    cin.processing_power_w = v3("processing_power_watts");
+    cin.processing_power_w = vals3.processing_power_watts;
     cin.stay_yr = stay_yr;
     cin.ep_power_w = ran.ep_power_watts();
     cin.cadence_yr = Some(cadence_yr);
@@ -691,7 +754,7 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
     let x = ladder::ProgIn {
         dials: helpers::ProgrammeDials { single_mission: sh.market_mode == "single_mission", ..p.dials },
         model_body_resource_budget: p.budget, body_kg: p.body_kg,
-        feed_kg, isru_feed_kg: v2("isru_feed_kg"), resize_load: a.resize_load,
+        feed_kg, isru_feed_kg: vals.isru_feed_kg, resize_load: a.resize_load,
         capacity_applies, saturation_applies, gross_base, m_payload,
         sale_terms, payload_mix,
         phases: p.phases2.clone(),
@@ -701,6 +764,7 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
         model_reliability: p.rel, model_reliability_growth: p.growth,
         model_market_wave_clock: p.wave_clock,
         surplus_frac, bound_rel: p.bound_rel,
+        launch_slots: match p.launch_slots(cadence_yr) { Some(v) => v, None => return Ok(Err("launch_slots")) },
     };
     let mut lt = ladder::LadderTrace::default();
     let kn = ladder::key_native(&x, &pro, t.trace.as_ref().map(|_| &mut lt));
@@ -719,7 +783,8 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
             let Some(body_kg) = p.body_kg else { return Ok(Err("body_mass")) };
             let damped = a.damped_steps + ran.damped_here as i64;
             let fpp = if beneficiate { target_ratio } else { 1.0 };
-            let (fuel, sfe, dry) = (v2("isru_feed_kg"), v2("structure_frac_eff"), ran.return_dry_kg);
+            repeats::saw(repeats::RATIO);
+            let (fuel, sfe, dry) = (vals.isru_feed_kg, vals.structure_frac_eff, ran.return_dry_kg);
             let step = std::cmp::max(1, over.len() / LOAD_RESIZE_TRIES);
             let mut cands: Vec<Option<Key>> = Vec::with_capacity(1 + over.len());
             let mut loads: Vec<Option<Key>> = Vec::new();
@@ -767,7 +832,7 @@ fn eval_frame_inner(py: Python<'_>, p: &Parsed, x0: &evaluator::Cand, args: Args
         }
         ladder::KeyNext::Refuse => Ok(Ok(None)),
         ladder::KeyNext::HandBack(why) => Ok(Err(why)),
-        ladder::KeyNext::Key(total, gross, _n, _f, _w, _priced) => Ok(Ok(Some(Key {
+        ladder::KeyNext::Key(total, gross, _n, _f, _w, _rows, _priced) => Ok(Ok(Some(Key {
             profit: gross - total, gross, total, settle_repairs: a.repair_depth,
             sizing_damped: a.damped_steps + ran.damped_here as i64, payload: m_payload,
             target_ratio, beneficiate, link: args, unfit: false,
@@ -785,7 +850,19 @@ pub(crate) struct M3fHandle {
     p: Result<Parsed, &'static str>,
 }
 
+/// One candidate under a ceiling on its load, as `M3fHandle.key(cand, cap)` prices it.
+pub(crate) fn price(py: Python<'_>, p: &Parsed, x: &evaluator::Cand, cap: f64) -> PyResult<Ans> {
+    let mut t = Tally { frames: 0, trace: None, kept: Vec::new() };
+    let args = Args { cap: Some(cap), depth: 0, damped: 0, relax: None, resize: true, layout: x.layout, may_finish: true };
+    eval_frame(py, p, x, args, &mut t)
+}
+
 impl M3fHandle {
+    /// This combo as the winner of its search.
+    pub(crate) fn won(&self, x: evaluator::Cand) -> Option<loads::Won> {
+        self.p.as_ref().ok().map(|p| loads::Won::new(p, x))
+    }
+
     pub(crate) fn from_dicts(h: &Handles<'_>) -> PyResult<M3fHandle> {
         Ok(M3fHandle { p: Parsed::from_dicts(h)? })
     }
@@ -793,7 +870,7 @@ impl M3fHandle {
     /// The candidate `cand` (its own arguments and `layout`, as `read_cand` reads them)
     /// with the frame arguments given, as a Python answer.
     pub(crate) fn answer<'py>(&self, py: Python<'py>, cand: &Bound<'py, PyDict>, args: Args, trace: bool) -> PyResult<Bound<'py, PyAny>> {
-        let mut t = Tally { frames: 0, trace: if trace { Some(Vec::new()) } else { None } };
+        let mut t = Tally { frames: 0, trace: if trace { Some(Vec::new()) } else { None }, kept: Vec::new() };
         let ans: Ans = match (&self.p, crate::read_cand(cand)?) {
             (Err(why), _) => { t.frames = 1; Err(why) }
             (Ok(_), None) => { t.frames = 1; Err("not_exact") }
@@ -805,18 +882,10 @@ impl M3fHandle {
     /// M4: `evaluate_combo(key_only=True)` for the candidate's other
     /// arguments in `cand` (its ratio and `beneficiate` are the search's).
     pub(crate) fn search_answer<'py>(&self, py: Python<'py>, cand: &Bound<'py, PyDict>, trace: bool) -> PyResult<Bound<'py, PyAny>> {
-        let t = Tally { frames: 0, trace: if trace { Some(Vec::new()) } else { None } };
         let (ans, n, tr) = match (&self.p, crate::read_cand(cand)?) {
             (Err(why), _) => (Err(*why), 0, None),
             (Ok(_), None) => (Err("not_exact"), 0, None),
-            (Ok(p), Some(x)) => match &p.search {
-                None => (Err("not_exact"), 0, None),
-                Some(sp) => {
-                    let mut sv = Solver { py, p, x, t, candidates: 0, tried: Vec::with_capacity(32), near: None };
-                    let a = search(&mut sv, sp)?;
-                    (a, sv.candidates, sv.t.trace)
-                }
-            },
+            (Ok(p), Some(x)) => search_each(py, p, x, None, None, trace.then(Vec::new))?,
         };
         render(py, ans, n, tr)
     }
@@ -982,13 +1051,8 @@ impl M3fHandle {
         p.has_refinery = has_refinery;
         p.has_phases = !p5.is_empty();
         p.ice_frac = f!(6);
-        for (k, v) in p.pass_f.iter_mut() {
-            if *k == "ice_frac" { *v = p.ice_frac; }
-        }
-        for (k, v) in p.pass_b.iter_mut() {
-            if *k == "has_refinery" { *v = has_refinery; }
-            if *k == "has_phases" { *v = !p5.is_empty(); }
-        }
+        p.pass.ice_frac = p.ice_frac;
+        (p.pass.has_refinery, p.pass.has_phases) = (p.has_refinery, p.has_phases);
         p.native = sizing::native_from(&cargo).map(std::sync::Arc::new);
         p.density_gcm3 = fo!(8);
         p.bulk_value = f!(9);
@@ -1003,29 +1067,47 @@ impl M3fHandle {
         p.water_raw = std::sync::Arc::new(t.get_item(16)?.unbind());
         p.phases2 = std::sync::Arc::new(p5.iter().map(|(n, _f, pr, _m, _k)| (n.clone(), *pr)).collect());
         p.phases5 = std::sync::Arc::new(p5);
+        p.fill = Default::default();
+        p.rough = Default::default();
+        p.lightest = Default::default();
         Ok(Some(p))
     }
 
-    /// L2 of COMBO_LOOP.md: `.bound(cand)` for a candidate already read.
-    pub(crate) fn bound_native(&self, x: &evaluator::Cand) -> Option<(f64, f64)> {
+    /// L2 of COMBO_LOOP.md: `.bound(cand)` for a candidate already read, as far as
+    /// `Parsed::bound_on_the_way` goes; `bound_rest` is the rest.
+    pub(crate) fn bound_native(&self, x: &evaluator::Cand, keep: &mut Option<reach::Flight>) -> Option<(f64, f64)> {
         match &self.p {
-            Ok(p) => p.bound(x),
+            Ok(p) => p.bound_on_the_way(x, keep),
             Err(_) => None,
         }
     }
 
+    /// The rest of the bound that `bound_native` began.
+    pub(crate) fn bound_rest(&self, x: &evaluator::Cand, keep: &Option<reach::Flight>, first: (f64, f64)) -> Option<(f64, f64)> {
+        match &self.p {
+            Ok(p) => p.bound_at_the_load(x, keep, first),
+            Err(_) => None,
+        }
+    }
+
+    /// `Parsed::reaches`: false only where nothing `x` can fly beats `key`.
+    pub(crate) fn reaches(&self, x: &evaluator::Cand, fl: &reach::Flight, key: Option<(f64, f64)>, slow: f64) -> Option<bool> {
+        self.p.as_ref().ok()?.reaches(x, fl, key, slow)
+    }
+
     /// L2: `.search(cand)` for a candidate already read, untraced: the
     /// answer (`Err` a handback) and the candidates it evaluated.
-    pub(crate) fn search_native(&self, py: Python<'_>, x: evaluator::Cand) -> PyResult<(Ans, u64)> {
-        let p = match &self.p {
-            Err(why) => return Ok((Err(*why), 0)),
-            Ok(p) => p,
-        };
-        let Some(sp) = &p.search else { return Ok((Err("not_exact"), 0)) };
-        let t = Tally { frames: 0, trace: None };
-        let mut sv = Solver { py, p, x, t, candidates: 0, tried: Vec::with_capacity(32), near: None };
-        let a = search(&mut sv, sp)?;
-        Ok((a, sv.candidates))
+    ///
+    /// `fl` and `known`, the key of a mission in hand, only say which candidates to
+    /// leave out and which to price first (`Solver::settled`), and which layout has
+    /// nothing better than `known`: an answer that is better is the same without them,
+    /// and `audit_reach` checks that it is.
+    pub(crate) fn search_native(&self, py: Python<'_>, x: evaluator::Cand, fl: &Option<reach::Flight>,
+                                known: Option<(f64, f64)>) -> PyResult<(Ans, u64)> {
+        match &self.p {
+            Err(why) => Ok((Err(*why), 0)),
+            Ok(p) => search_each(py, p, x, fl.as_ref(), known, None).map(|(ans, n, _)| (ans, n)),
+        }
     }
 
     /// Whether this handle parsed.
@@ -1095,6 +1177,16 @@ impl M3fHandle {
         Ok(self.body_of(&body, &markets)?.map(|p| M3fHandle { p: Ok(p) }))
     }
 
+    /// This body's handle on another rig (calc 1.52.0): `run`, a handle parsed under
+    /// that rig's config, with what `body_of` read off the body and the rig's own
+    /// `throughput_cap_kg`.
+    fn on_rig(&self, run: PyRef<'_, M3fHandle>, throughput_cap_kg: f64) -> PyResult<M3fHandle> {
+        match (&self.p, &run.p) {
+            (Ok(body), Ok(run)) => Ok(M3fHandle { p: Ok(body.on_rig(run, throughput_cap_kg)) }),
+            _ => Err(PyTypeError::new_err("M3fHandle.on_rig: a handle that did not parse")),
+        }
+    }
+
     /// M4: the combo's whole ratio search; answers as `key` does, with the
     /// count of candidates evaluated where `key` gives frames.
     #[pyo3(signature = (cand, trace=false))]
@@ -1136,7 +1228,7 @@ impl Search {
 
 /// `key > best_key` on two selection keys, or None where a NaN makes the
 /// tuple comparison something this port does not reproduce.
-fn key_gt(a: (f64, f64), b: (f64, f64)) -> Option<bool> {
+pub(crate) fn key_gt(a: (f64, f64), b: (f64, f64)) -> Option<bool> {
     if a.0.is_nan() || a.1.is_nan() || b.0.is_nan() || b.1.is_nan() {
         return None;
     }
@@ -1177,6 +1269,15 @@ fn saturation_ratio(phases: &[(String, f64, f64, f64, String)], recovery: f64, c
     crate::py_max(1.0, crate::py_min(1.0 / denom, cap))
 }
 
+/// The arguments `evaluate_combo` prices a candidate with.
+const FIRST: Args = Args { cap: None, depth: 0, damped: 0, relax: None, resize: true, layout: 0, may_finish: true };
+
+// the kinds of rung `sweep` goes on from
+fn unrepaired(k: &Key) -> bool { k.settle_repairs == 0 && k.sizing_damped == 0 }
+/// calc 1.50.0: a rung the last repair rescued is not a centre of theirs
+fn exact(k: &Key) -> bool { k.settle_repairs <= evaluator::EXACT_REPAIRS }
+fn undamped(k: &Key) -> bool { exact(k) && k.sizing_damped == 0 }
+
 /// The search's candidates' own arguments, and their running count.
 struct Solver<'a, 'py> {
     py: Python<'py>,
@@ -1187,13 +1288,30 @@ struct Solver<'a, 'py> {
     /// calc 1.51.0, `evaluate_combo`'s `tried`, `near_r` and `near_key`
     tried: Vec<f64>,
     near: Option<(f64, (f64, f64))>,
+    /// spacemission 0.7.0: what tells a ratio that cannot matter, and the key of the
+    /// mission in hand (`settled`)
+    reach: Option<reach::Reach<'a>>,
+    known: Option<(f64, f64)>,
 }
+
+/// A candidate's answer and its key; None where it was not priced.
+type Rung = Option<(Option<Key>, (f64, f64))>;
 
 impl Solver<'_, '_> {
     /// `priced(r)`: one concentrated candidate and its selection key,
-    /// remembered for `narrow`.
+    /// remembered for `narrow`.  No answer where it cannot beat the best so far:
+    /// `narrow` would not go on from it, and the best of all is no worse.
     fn priced(&mut self, r: f64) -> PyResult<Result<(Option<Key>, (f64, f64)), &'static str>> {
+        if self.beaten(r, true, self.near.map_or(NO_KEY, |n| n.1))? {
+            self.tried.push(r);
+            return Ok(Ok((None, NO_KEY)));
+        }
         let res = match self.solve(r, true)? { Ok(v) => v, Err(why) => return Ok(Err(why)) };
+        self.note(r, res)
+    }
+
+    /// The candidate at `r`, already priced, as `priced` remembers it.
+    fn note(&mut self, r: f64, res: Option<Key>) -> PyResult<Result<(Option<Key>, (f64, f64)), &'static str>> {
         let key = selection_key(&res, self.p.on_profit);
         self.tried.push(r);
         if res.is_some() {
@@ -1205,14 +1323,126 @@ impl Solver<'_, '_> {
         Ok(Ok((res, key)))
     }
 
+    /// True only where the candidate at `r` has no key above `key`.
+    fn beaten(&mut self, r: f64, b: bool, key: (f64, f64)) -> PyResult<bool> {
+        let Some(q) = &mut self.reach else { return Ok(false) };
+        // one already made costs less than the question
+        if key == NO_KEY || (b && self.t.kept.iter().any(|f| r >= f.from && f.args.same(&Args { layout: self.x.layout, ..FIRST }))) || q.may_at(r, b, key) {
+            return Ok(false);
+        }
+        if cfg!(feature = "audit_reach") {
+            if let Ok(res) = self.solve(r, b)? {
+                let has = selection_key(&res, self.p.on_profit);
+                if key_gt(has, key) != Some(false) {
+                    return Err(PyTypeError::new_err(format!("audit_reach: ratio {r} ({b}) was out of reach of {key:?} and has {has:?}")));
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// Prices those of `rungs` that say how the search goes on, `None` for the rest.
+    ///
+    /// A rung matters where it is the best concentrated one so far (`near`), and where
+    /// it is the best of one of `kinds`, for the two ratios half a step from it are
+    /// priced next (`h`).  Those two change nothing where they cannot be the best and
+    /// are not next to it (`idle`).  So what is priced is every rung that may be the
+    /// best, every one whose two are not idle, and, where the best of a kind has two
+    /// that are not, every one that may be better of its kind.
+    ///
+    /// The ones that may beat the mission in hand go first, being the best there are:
+    /// the better those, the fewer the rest.
+    fn settled(&mut self, rungs: &[(f64, bool)], h: f64, kinds: &[fn(&Key) -> bool]) -> PyResult<Result<Vec<Rung>, &'static str>> {
+        let mut got: Vec<Rung> = vec![None; rungs.len()];
+        macro_rules! price {
+            ($i:expr) => {{
+                let (r, b) = rungs[$i];
+                let res = match self.solve(r, b)? { Ok(v) => v, Err(why) => return Ok(Err(why)) };
+                got[$i] = Some((res, selection_key(&res, self.p.on_profit)));
+            }};
+        }
+        if self.reach.is_none() {
+            for i in 0..rungs.len() {
+                price!(i);
+            }
+            return Ok(Ok(got));
+        }
+        let before = self.near.unwrap_or((f64::NAN, NO_KEY));
+        let near = |got: &[Rung]| {
+            let mut near = before;
+            for (rung, &(r, b)) in got.iter().zip(rungs) {
+                if let (Some((Some(_), key)), true) = (rung, b) {
+                    if key_gt(*key, near.1) == Some(true) {
+                        near = (r, *key);
+                    }
+                }
+            }
+            near
+        };
+        for ahead in [self.known, None] {
+            for (i, &(r, b)) in rungs.iter().enumerate() {
+                if got[i].is_none() {
+                    let best = near(&got).1;
+                    let ahead = ahead.filter(|k| key_gt(*k, best) == Some(true));
+                    if !self.beaten(r, b, ahead.unwrap_or(best))? {
+                        price!(i);
+                    }
+                }
+            }
+        }
+        let (at, best) = near(&got);
+        // a hundredth under the best, so that of two ratios as good as one neither is
+        let under = (best.0, best.1 - 0.01 * best.1.abs());
+        let mut idle = vec![false; rungs.len()];
+        for (i, &(r, _)) in rungs.iter().enumerate() {
+            let mut still = true;
+            for q in [r / h, r * h] {
+                let (mut below, mut above) = (f64::NEG_INFINITY, f64::INFINITY);
+                for t in self.tried.iter().copied().chain(rungs.iter().map(|x| x.0)) {
+                    if t < q { below = below.max(t) } else { above = above.min(t) }
+                }
+                still = still && !(below <= at && at <= above) && self.beaten(q, true, under)?;
+            }
+            idle[i] = still;
+            if !still && got[i].is_none() {
+                price!(i);
+            }
+        }
+        for kind in kinds {
+            loop {
+                let mut top: Option<(usize, (f64, f64))> = None;
+                for (i, rung) in got.iter().enumerate() {
+                    if let Some((Some(k), key)) = rung {
+                        if kind(k) && key_gt(*key, top.map_or(NO_KEY, |t| t.1)) == Some(true) {
+                            top = Some((i, *key));
+                        }
+                    }
+                }
+                let Some((_, key)) = top.filter(|t| !idle[t.0]) else { break };
+                let mut more = false;
+                for (i, &(r, b)) in rungs.iter().enumerate() {
+                    if got[i].is_none() && !self.beaten(r, b, key)? {
+                        price!(i);
+                        more = true;
+                        break;
+                    }
+                }
+                if !more {
+                    break;
+                }
+            }
+        }
+        Ok(Ok(got))
+    }
+
     /// `solve(r, b)`: one candidate, as `evaluate_combo`'s lambda calls it.
     fn solve(&mut self, r: f64, b: bool) -> PyResult<Ans> {
+        self.candidates += 1;
         let mut x = self.x;
         x.target_ratio = r;
         x.beneficiate = Some(b);
         self.t.frames = 0;
-        self.candidates += 1;
-        eval_frame(self.py, self.p, &x, Args { cap: None, depth: 0, damped: 0, relax: None, resize: true, layout: 0, may_finish: true }, &mut self.t)
+        eval_frame(self.py, self.p, &x, Args { layout: x.layout, ..FIRST }, &mut self.t)
     }
 }
 
@@ -1224,6 +1454,65 @@ macro_rules! gt {
 }
 macro_rules! pw {
     ($e:expr) => { match $e { Some(v) => v, None => return Ok(Err("pow")) } };
+}
+
+/// The best of the ratio's search for each electric layout (calc's `_layouts_searched`),
+/// the first of equals.
+///
+/// A layout none of whose missions beats `known`, or the best of the other, is not
+/// searched: `Parsed::reaches` asks that of the whole search at once.
+fn search_each(py: Python<'_>, p: &Parsed, x: evaluator::Cand, fl: Option<&reach::Flight>,
+               mut known: Option<(f64, f64)>, mut trace: Option<Vec<Ev>>) -> PyResult<(Ans, u64, Option<Vec<Ev>>)> {
+    let Some(sp) = &p.search else { return Ok((Err("not_exact"), 0, None)) };
+    let audit = cfg!(feature = "audit_reach");
+    let both = [evaluator::ONE, evaluator::TWO];
+    let each = if !(p.flown && evaluator::splits_layout(&p.r, &p.c, &x, p.flown)) {
+        std::slice::from_ref(&x.layout)
+    } else if cfg!(feature = "planted_layout_defect") {
+        &both[..1]
+    } else {
+        &both[..]
+    };
+    let (mut best, mut best_key, mut n) = (None, NO_KEY, 0);
+    for &layout in each {
+        let x = evaluator::Cand { layout, ..x };
+        let out = match (fl, known) {
+            (Some(fl), Some(key)) if each.len() > 1 => p.reaches(&x, fl, known, 1.0) == Some(false) && key != NO_KEY,
+            _ => false,
+        };
+        if out && !audit {
+            continue;
+        }
+        let reach = fl.and_then(|fl| reach::Reach::new(p, &x, fl, None));
+        let solver = |reach, known, trace| Solver {
+            py, p, x, t: Tally { frames: 0, trace, kept: Vec::with_capacity(16) }, candidates: 0,
+            tried: Vec::with_capacity(32), near: None, reach, known,
+        };
+        let mut sv = solver(reach, known, trace.take());
+        let a = search(&mut sv, sp)?;
+        if audit && sv.reach.is_some() {
+            let b = search(&mut solver(None, None, None), sp)?;
+            if format!("{a:?}") != format!("{b:?}") {
+                return Err(PyTypeError::new_err(format!("audit_reach: a search that leaves ratios out has {a:?} and one that does not {b:?}")));
+            }
+        }
+        n += sv.candidates;
+        trace = sv.t.trace.take();
+        let a = match a { Ok(a) => a, Err(why) => return Ok((Err(why), n, trace)) };
+        let key = selection_key(&a, p.on_profit);
+        if out && key_gt(key, known.unwrap_or(NO_KEY)) != Some(false) {
+            return Err(PyTypeError::new_err(format!("audit_reach: layout {layout} was out of reach of {known:?} and has {key:?}")));
+        }
+        match key_gt(key, best_key) {
+            Some(true) => (best, best_key) = (a, key),
+            Some(false) => {}
+            None => return Ok((Err("nan"), n, trace)),
+        }
+        if a.is_some() && known.is_none_or(|k| key_gt(key, k) == Some(true)) {
+            known = Some(key);
+        }
+    }
+    Ok((Ok(best), n, trace))
 }
 
 /// `evaluate_combo(key_only=True)`'s search, line for line: the unconcentrated
@@ -1270,33 +1559,37 @@ fn narrow(s: &mut Solver<'_, '_>, sp: &Search, mut best: Option<Key>) -> PyResul
 fn sweep(s: &mut Solver<'_, '_>, sp: &Search) -> PyResult<Ans> {
     let on_profit = s.p.on_profit;
     let sk = |k: &Option<Key>| selection_key(k, on_profit);
-    let mut best = ask!(s.solve(1.0, false));
+    let r_max = saturation_ratio(&s.p.phases5, sp.recovery, sp.max_ratio);
+    if r_max.is_nan() {
+        return Ok(Err("nan"));
+    }
+    let n = sp.steps.max(2);
+    let nm1 = (n - 1) as f64;
+    let mut rungs = Vec::with_capacity(n as usize + 1);
+    rungs.push((1.0, false));
+    if r_max > 1.0 {
+        for i in 0..n {
+            rungs.push((pw!(cost::py_pow(r_max, i as f64 / nm1)), true));
+        }
+    }
+    let h = pw!(half_power(pw!(cost::py_pow(r_max, 1.0 / nm1))));
+    let got = ask!(s.settled(&rungs, h, &[unrepaired, undamped, exact]));
+    let mut best = got[0].and_then(|g| g.0);
     let mut best_key = sk(&best);
     let mut best_r = 1.0f64;
     let mut old_found = matches!(best, Some(k) if k.settle_repairs == 0 && k.sizing_damped == 0);
     let mut old_key = if old_found { best_key } else { NO_KEY };
     let mut old_r = 1.0f64;
-    // calc 1.50.0: a rung the last repair rescued is not a centre of theirs
-    let exact = |k: &Key| k.settle_repairs <= evaluator::EXACT_REPAIRS;
     let mut ex_found = matches!(&best, Some(k) if exact(k));
     let mut ex_key = if ex_found { best_key } else { NO_KEY };
     let mut ex_r = 1.0f64;
     let mut und_found = matches!(&best, Some(k) if exact(k) && k.sizing_damped == 0);
     let mut und_key = if und_found { best_key } else { NO_KEY };
     let mut und_r = 1.0f64;
-    let r_max = saturation_ratio(&s.p.phases5, sp.recovery, sp.max_ratio);
-    if r_max.is_nan() {
-        return Ok(Err("nan"));
-    }
     if r_max > 1.0 {
-        let n = sp.steps.max(2);
-        let nm1 = (n - 1) as f64;
-        let mut candidates = Vec::with_capacity(n as usize);
-        for i in 0..n {
-            candidates.push(pw!(cost::py_pow(r_max, i as f64 / nm1)));
-        }
-        for r in candidates {
-            let (res, key) = ask!(s.priced(r));
+        for (&(r, _), rung) in rungs[1..].iter().zip(&got[1..]) {
+            let Some((res, _)) = *rung else { s.tried.push(r); continue };
+            let (res, key) = ask!(s.note(r, res));
             if let Some(k) = res {
                 if gt!(key, best_key) {
                     best_key = key;
@@ -1356,18 +1649,19 @@ fn sweep(s: &mut Solver<'_, '_>, sp: &Search) -> PyResult<Ans> {
         return Ok(Ok(best));
     }
     let lo = crate::py_max(1.0, r_max);
-    let n = sp.steps.max(2);
     let step = pw!(cost::py_pow(top / lo, 1.0 / (n - 1) as f64));
     let mut rs = Vec::with_capacity(n as usize);
     for i in 1..n {
-        rs.push(lo * pw!(cost::py_pow(step, i as f64)));
+        rs.push((lo * pw!(cost::py_pow(step, i as f64)), true));
     }
+    let got = ask!(s.settled(&rs, pw!(half_power(step)), &[|_| true, exact]));
     let mut best_past: Option<f64> = None;
     let mut past_key = NO_KEY;
     let mut ex_past: Option<f64> = None;
     let mut ex_past_key = NO_KEY;
-    for r in rs {
-        let (res, key) = ask!(s.priced(r));
+    for (&(r, _), rung) in rs.iter().zip(&got) {
+        let Some((res, _)) = *rung else { s.tried.push(r); continue };
+        let (res, key) = ask!(s.note(r, res));
         if res.is_some() && gt!(key, past_key) {
             best_past = Some(r);
             past_key = key;
@@ -1402,23 +1696,54 @@ fn sweep(s: &mut Solver<'_, '_>, sp: &Search) -> PyResult<Ans> {
 const NO_BOUND: (f64, f64) = (f64::INFINITY, f64::INFINITY);
 const NO_RESULT: (f64, f64) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
 
-/// `int(x)` of a float: None where Python raises or past 2**53.
-fn py_int(x: f64) -> Option<i64> {
-    if !x.is_finite() {
-        return None;
-    }
-    let t = x.trunc();
-    if t.abs() >= 9_007_199_254_740_992.0 {
-        return None;
-    }
-    Some(t as i64)
-}
+use crate::evaluator::py_int;
 
 impl Parsed {
+    /// `_launch_slots(cadence_yr, config)`; None where Python raises.
+    fn launch_slots(&self, cadence_yr: f64) -> Option<i64> {
+        let d = &self.dials;
+        if !(self.launch_years > 0.0 && cadence_yr > 0.0 && d.optimise_programme_scale
+             && d.model_programme_calendar) {
+            return Some(0);
+        }
+        Some(1 + py_int(evaluator::py_floordiv(self.launch_years, cadence_yr)?)?)
+    }
+
+    /// `_reflown_most(config, tps_frac, duration_floor)`; None where Python must answer.
+    fn reflown_most(&self, cin: &cost::In, tps_frac: f64, duration_floor: f64) -> Option<f64> {
+        if cin.freight.is_none() || tps_frac > 0.0 {
+            return Some(0.0);
+        }
+        let away = duration_floor + cin.ship_turnaround_yr;
+        let trips = if away > 0.0 { evaluator::py_floordiv(cin.ship_life_yr, away)? } else { f64::INFINITY };
+        Some(if trips > 1.0 { 1.0 - 1.0 / trips } else { 0.0 })
+    }
+
     /// `_combo_key_bound(...)[0]` for the candidate's combo arguments in `x`
     /// (its Δv, aero, ISRU and shield fraction): the key no result of this
     /// combo can beat, line for line.  None where Python must answer.
     pub(crate) fn bound(&self, x: &evaluator::Cand) -> Option<(f64, f64)> {
+        let mut keep = None;
+        let first = self.bound_on_the_way(x, &mut keep)?;
+        self.bound_at_the_load(x, &keep, first)
+    }
+
+    /// `bound` the rest of the way: `first`, or the one priced at the load flown
+    /// where that is lower.
+    fn bound_at_the_load(&self, x: &evaluator::Cand, keep: &Option<reach::Flight>, first: (f64, f64)) -> Option<(f64, f64)> {
+        if let Some(fl) = keep {
+            if let Some(flown) = self.payload_bound(x, &fl.pass1, fl.sc, fl.tps_frac, fl.payload_ub, fl.duration_floor)? {
+                if flown.0 < first.0 || (flown.0 == first.0 && flown.1 < first.1) {
+                    return Some(flown);
+                }
+            }
+        }
+        Some(first)
+    }
+
+    /// `bound` as far as the cheapest mission there is with the most cargo there is,
+    /// keeping what the rest and `reaches` go on from.  Never under `bound`.
+    pub(crate) fn bound_on_the_way(&self, x: &evaluator::Cand, keep: &mut Option<reach::Flight>) -> Option<(f64, f64)> {
         let p = self;
         if !p.bound_applies? {
             return Some(NO_BOUND);
@@ -1428,6 +1753,11 @@ impl Parsed {
         let (c, bd, r) = (&p.c, &p.bd, &p.r);
         let leo = c.leo_cap;
         if leo <= 0.0 {
+            return Some(NO_RESULT);
+        }
+        let (piece_m3, hold_most) = c.hold(x.aero == Some(true));
+        if hold_most <= c.hold_over {
+            // a ship that brakes in the air has one hold: the row before had it
             return Some(NO_RESULT);
         }
         let sc: crate::prefilter::Sc = (c.dv_penalty, c.thruster_eff_row, c.thruster_kg_per_n_row,
@@ -1449,7 +1779,14 @@ impl Parsed {
             return Some(NO_RESULT);
         }
         let (mut ep_kg, mut ep_w) = (0.0f64, 0.0f64);
-        if r.model_low_thrust_time && dv_penalty > 1.0 && !p.flown {
+        if r.model_low_thrust_time && dv_penalty > 1.0 && p.flown {
+            (ep_kg, ep_w) = crate::prefilter::flown_stage_floor(
+                p1, &pass1, sc, &bd.ops, bd.solar_w_per_kg, bd.structure_frac, tps_frac, x.isru,
+                r.separate_ep_units, p.carry_ep_home)?.stage(0.0, 0.0);
+            if ep_kg == f64::INFINITY {
+                return Some(NO_RESULT);
+            }
+        } else if r.model_low_thrust_time && dv_penalty > 1.0 {
             let (k, w) = crate::prefilter::ep_stage_floor(p1, &pass1, sc, &bd.ops, bd.solar_w_per_kg, tps_frac, !x.isru)?;
             ep_kg = crate::py_max(0.0, k - 0.01 * crate::py_max(k, 1.0));
             ep_w = crate::py_max(0.0, w);
@@ -1478,20 +1815,39 @@ impl Parsed {
             Some(d) if d > 0.0 => d,
             _ => 2.0,
         };
-        let payload_ub = crate::py_min(crate::py_min(casc_payload, bd.mineable_kg), 0.25 * p.fairing_m3 * 1000.0 * density);
-        let bulk = p.bulk_value;
-        let prices: Vec<f64> = p.phases5.iter().map(|ph| ph.2).collect();
-        let mut gross_ub;
-        if bulk < 0.0 || !prices.iter().all(|&pr| pr >= 0.0) {
-            // `max([0.0, bulk] + [p for p in prices if p == p])`
-            let mut m = 0.0f64;
-            for v in std::iter::once(bulk).chain(prices.iter().copied().filter(|v| !v.is_nan())) {
-                if v > m {
-                    m = v;
+        if c.hold_over > 0 {
+            // all it could load, at its lightest, in no more pieces than are refused
+            let lightest = *p.lightest.get_or_init(|| {
+                let mut lightest = density;
+                if p.cargo_vol {
+                    for ph in p.phases5.iter() {
+                        if let Some((_, d)) = p.dens5.iter().find(|(n, _)| *n == ph.0) {
+                            lightest = crate::py_min(lightest, *d);
+                        }
+                    }
                 }
+                lightest
+            });
+            let most_m3 = crate::py_min(casc_payload, bd.mineable_kg) / lightest / 1000.0 * (1.0 + p.bound_rel);
+            if most_m3 <= piece_m3 * c.hold_over as f64 {
+                return Some(NO_RESULT);
             }
-            gross_ub = payload_ub * m;
-        } else {
+        }
+        let payload_ub = crate::py_min(crate::py_min(casc_payload, bd.mineable_kg), piece_m3 * hold_most as f64 * 1000.0 * density);
+        // the body's own: (whether every price is one, the most a kilogram sells for unsorted)
+        let &(priced, per_kg) = p.rough.get_or_init(|| {
+            let bulk = p.bulk_value;
+            let prices: Vec<f64> = p.phases5.iter().map(|ph| ph.2).collect();
+            if bulk < 0.0 || !prices.iter().all(|&pr| pr >= 0.0) {
+                // `max([0.0, bulk] + [p for p in prices if p == p])`
+                let mut m = 0.0f64;
+                for v in std::iter::once(bulk).chain(prices.iter().copied().filter(|v| !v.is_nan())) {
+                    if v > m {
+                        m = v;
+                    }
+                }
+                return (false, m);
+            }
             let mut per_kg = bulk;
             let fracs: Vec<f64> = p.phases5.iter().map(|ph| ph.1).collect();
             let frac_sum = evaluator::py_sum(&fracs);
@@ -1499,10 +1855,17 @@ impl Parsed {
                 let fp: Vec<f64> = p.phases5.iter().map(|ph| ph.1 * ph.2).collect();
                 per_kg = crate::py_max(per_kg, evaluator::py_sum(&fp) / frac_sum);
             }
-            gross_ub = payload_ub * per_kg;
+            (true, per_kg)
+        });
+        let mut gross_ub = payload_ub * per_kg;
+        if priced {
             if r.use_beneficiation && !p.phases5.is_empty() && payload_ub > 0.0 {
                 let feed_ub = crate::py_max(payload_ub, crate::py_min(bd.throughput_cap_kg, bd.mineable_kg));
-                let (value, ..) = sizing::full_mix(p.native.as_deref()?, payload_ub, feed_ub)??;
+                let native = p.native.as_deref()?;
+                let value = match sizing::mix_value(native, payload_ub, feed_ub) {
+                    Some(v) => v,
+                    None => sizing::full_mix(native, payload_ub, feed_ub)??.0,
+                };
                 gross_ub = crate::py_max(gross_ub, value);
             }
         }
@@ -1562,25 +1925,42 @@ impl Parsed {
         if trips_cap_on {
             rig_share = cin.mining_hardware_kg * ops_c.hw_per_kg * (1.0 - salvage) / py_int(max_trips_raw)?.max(1) as f64;
         }
+        let again = p.reflown_most(cin, tps_frac, duration_floor)?;
+        let mut ship_less = 0.0;
         let mut per_unit = 0.0;
         if !cin.model_learning_curve {
             let mut ep_rated = 1.0;
             if p.rated_on && p.ep_w > 0.0 {
                 ep_rated = p.base_w / p.ep_w;
             }
-            per_unit = d0 * capsule_per_kg
+            let capsule_least = match cin.landing {
+                None => d0 * capsule_per_kg,
+                Some(l) => d0 * capsule_per_kg - l.0 * (capsule_per_kg - l.2),
+            };
+            ship_less = again * (1.0 - cin.ship_refit_fraction) * capsule_least;
+            per_unit = capsule_least
                 + (if tps_frac > 0.0 { tps_frac * d0 * ops_c.tps_per_kg } else { 0.0 })
                 + tank_frac * (outbound_prop + return_prop) * ops_c.tank_per_kg
                 + ep_w * ops_c.power_per_w * ep_rated
                 + ep_w / 1000.0 * ops_c.ep_drive_per_kw;
         }
-        let lines = launch
+        let mut lines = launch
             + outbound_prop * prop_per_kg
             + return_prop * (if x.isru { cin.isru_processing_usd_per_kg } else { prop_per_kg })
             + rig_share + per_unit
             + ops_c.ops_per_year * duration_floor
             + recovery + licensing
             + (if cin.charge_insurance && ops_c.liability_cost > 0.0 { ops_c.liability_cost } else { 0.0 });
+        if again > 0.0 {
+            let freight = cin.freight?;
+            let esc = k_out * (r_out - 1.0);
+            let back = k_ret * (r_ret - 1.0);
+            let more = freight * (1.0 + back * (1.0 + tank_frac)) + back * prop_per_kg
+                - (price_leo * (1.0 + esc * (1.0 + tank_frac)) + esc * prop_per_kg);
+            lines = crate::py_min(lines, lines - ship_less
+                + again * ((at_asteroid - rig_kg) * more + rig_kg * crate::py_min(0.0, more)
+                           - d0 * freight));
+        }
         let cost_lb = cont * lines * (1.0 - 1e-9);
         #[cfg(feature = "planted_bound_defect")]
         let cost_lb = cost_lb * 1.6;
@@ -1594,11 +1974,7 @@ impl Parsed {
             (-1.0, -cost_lb)
         };
         if payload_ub > 0.0 && gross_ub > 0.0 {
-            if let Some(flown) = p.payload_bound(x, &pass1, sc, tps_frac, payload_ub, duration_floor)? {
-                if flown.0 < key.0 || (flown.0 == key.0 && flown.1 < key.1) {
-                    return Some(flown);
-                }
-            }
+            *keep = Some(reach::Flight { pass1, sc, tps_frac, payload_ub, duration_floor });
         }
         Some(key)
     }
@@ -1639,7 +2015,14 @@ impl Parsed {
         let (mut carried, mut root_a) = (0.0f64, 0.0f64);
         let mut units = 0;
         let mut both = false;
-        let staged = r.model_low_thrust_time && c.dv_penalty > 1.0 && !p.flown;
+        let mut staged = r.model_low_thrust_time && c.dv_penalty > 1.0;
+        let mut flown = None;
+        if staged && p.flown {
+            staged = false;
+            flown = Some(crate::prefilter::flown_stage_floor(
+                p1, pass1, sc, &bd.ops, bd.solar_w_per_kg, bd.structure_frac, tps_frac, x.isru,
+                r.separate_ep_units, p.carry_ep_home)?);
+        }
         if staged {
             let (k, wt) = crate::prefilter::ep_stage_kg(p1, sc, &bd.ops, bd.solar_w_per_kg, 1.0)?;
             e_kg = k / slack;
@@ -1664,7 +2047,10 @@ impl Parsed {
                 }
             }
         }
-        let stage = |m: f64| -> (f64, f64) {
+        let stage = |m: f64, plant_kg: f64| -> (f64, f64) {
+            if let Some(ref floor) = flown {
+                return floor.stage(m, plant_kg);
+            }
             let mut fuel = a + sized * (grow * m + d0 + carried);
             if units == 0 {
                 return (e_kg * fuel, e_w * fuel);
@@ -1716,9 +2102,13 @@ impl Parsed {
         };
         let largest = |feed: f64, conc: bool| -> f64 {
             let stack = |m: f64| -> f64 {
-                let mut kg = per_payload * m + stage(m).0;
+                let mut plant_kg = 0.0;
                 if plant_kg_w > 0.0 {
-                    kg += plant(m, feed, conc) / plant_kg_w;
+                    plant_kg = plant(m, feed, conc) / plant_kg_w;
+                }
+                let mut kg = per_payload * m + stage(m, plant_kg).0;
+                if plant_kg_w > 0.0 {
+                    kg += plant_kg;
                 }
                 kg
             };
@@ -1766,7 +2156,7 @@ impl Parsed {
         } else if !searched || !p.svc_life {
             n_cfg
         } else if cap != 0 {
-            n_cfg.max(p.dials.max_fleet_ships) * cap
+            n_cfg.max(p.dials.max_fleet_ships) * cap.max(p.launch_slots(stay_floor)?)
         } else {
             0
         };
@@ -1803,21 +2193,58 @@ impl Parsed {
         }
         let launch_per_kg = price_leo * (1.0 + esc * (1.0 + tank_frac)) + esc * prop_per_kg;
         let built_once = !cin.model_learning_curve;
-        let cost = |m: f64, feed: f64, conc: bool| -> f64 {
-            let (stage_kg, stage_w) = stage(m);
+        // a stage flown as sized: what a kilogram and a watt of it cost, and
+        // the longest it may burn
+        let longest = p1.ep_target_thrust_yr * (1.0 + crate::prefilter::BURN_RTOL);
+        let stay_least = stay_floor + bd.window_wait_yr;
+        let stage_per_kg = launch_per_kg + (if built_once { tank_frac * esc * o.tank_per_kg } else { 0.0 });
+        let stage_per_w = if built_once { o.power_per_w * ep_rated + o.ep_drive_per_kw / 1000.0 } else { 0.0 };
+        // calc 1.52.0: with no flight by a refuelled ship, or with the most
+        let again = p.reflown_most(cin, tps_frac, duration_floor)?;
+        let freight = if again > 0.0 { cin.freight? } else { 0.0 };
+        let refit = 1.0 - again * (1.0 - cin.ship_refit_fraction);
+        let hub_per_kg = (1.0 - again) * launch_per_kg
+            + again * (freight * (1.0 + beta * (1.0 + tank_frac)) + beta * prop_per_kg);
+        let way = |m: f64, feed: f64, conc: bool, hub: bool| -> f64 {
             let plant_w = plant(m, feed, conc);
+            let plant_kg = if plant_kg_w > 0.0 { plant_w / plant_kg_w } else { 0.0 };
+            let (mut stage_kg, mut stage_w) = stage(m, plant_kg);
+            let mut years = duration_floor;
+            if flown.is_some() && stage_kg > 0.0 {
+                let priced = stage_kg * (if hub { stage_per_kg - launch_per_kg + hub_per_kg } else { stage_per_kg })
+                    + stage_w * stage_per_w;
+                let mut burn = longest;
+                if o.ops_per_year > 0.0 {
+                    burn = crate::py_min(longest, crate::py_max(
+                        duration_floor - stay_least,
+                        (priced * longest / o.ops_per_year).sqrt()));
+                }
+                stage_kg *= longest / burn;
+                stage_w *= longest / burn;
+                years = crate::py_max(duration_floor, burn + stay_least);
+            }
             let mut at_body = rig_kg + stage_kg + base_home + per_payload * m;
             if plant_kg_w > 0.0 {
-                at_body += plant_w / plant_kg_w;
+                at_body += plant_kg;
             }
             let ret_prop = beta * (grow * m + d0);
             let mut lines = at_body * launch_per_kg + ret_prop * ret_per_kg + fixed
-                + o.ops_per_year * duration_floor;
+                + o.ops_per_year * years;
+            if hub {
+                lines += (at_body - rig_kg) * (hub_per_kg - launch_per_kg)
+                    + rig_kg * crate::py_min(0.0, hub_per_kg - launch_per_kg)
+                    - (d0 + f * m) * (again * freight);
+            }
             if feed > feed_floor {
                 lines += o.ops_per_year * ((feed - feed_floor) / rate);
             }
             if built_once {
-                lines += (d0 + f * m) * capsule_per_kg;
+                let ship = match cin.landing {
+                    None => (d0 + f * m) * capsule_per_kg,
+                    Some(l) => (d0 + f * m) * capsule_per_kg
+                        - crate::cost::landing_discount(l, m, capsule_per_kg),
+                };
+                lines += if hub { ship * refit } else { ship };
                 lines += tps_frac * (grow * m + d0) * o.tps_per_kg;
                 lines += tank_frac * (at_body * esc + ret_prop) * o.tank_per_kg;
                 lines += stage_w * (o.power_per_w * ep_rated + o.ep_drive_per_kw / 1000.0);
@@ -1827,6 +2254,10 @@ impl Parsed {
             #[cfg(feature = "planted_bound_defect")]
             let total = total * 1.6;
             total
+        };
+        let cost = |m: f64, feed: f64, conc: bool| -> f64 {
+            let least = way(m, feed, conc, false);
+            if again > 0.0 { crate::py_min(least, way(m, feed, conc, true)) } else { least }
         };
 
         // the corners

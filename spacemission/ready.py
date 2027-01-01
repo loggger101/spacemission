@@ -26,20 +26,23 @@ READS = {
         eccentricity semi_major_axis_au inclination_deg estimated_mass_kg
         density_gcm3 comp_group comp_minerals comp_metal_fraction
         comp_silicate_fraction comp_carbon_fraction comp_ice_fraction comp_phases
-        comp_phases_detailed comp_pgm_enrichment catalog_date pipeline_version
+        comp_phases_detailed comp_pgm_enrichment comp_makeup catalog_date
+        pipeline_version
         """.split(),
     "mineral_catalog_file": """
-        name density_gcm3 yields_json price_usd_per_kg refining_kwh_per_kg
+        name density_gcm3 yields_json sold_as elements_json rock_products_json
+        rock_plant_kwh_per_kg rock_plant_kg_per_yr_per_kg price_usd_per_kg
+        terrestrial_price_usd_per_kg in_space_utility refining_kwh_per_kg
         price_before_processing_usd_per_kg value_route annual_market_kg market_id
         catalog_date pipeline_version delivery_destination
         """.split(),
     "launch_vehicles_file": """
         name operator status payload_leo_kg fairing_volume_m3 list_price_usd
         usd_per_kg_to_leo origin max_accel_g tanker_flights_for_escape country
-        catalog_date pipeline_version
+        availability catalog_date pipeline_version
         """.split(),
     "propellants_file": """
-        name status restartable propellantless storage_class tank_kg_per_L
+        name type status restartable propellantless storage_class tank_kg_per_L
         isru_feed_kg_per_kg isru_feed_material dv_penalty_factor
         boiloff_pct_per_day isp_vac_s density_kg_per_L thruster_kg_per_n
         thruster_efficiency thrust_scaling isru_processing_wh_per_kg
@@ -63,7 +66,20 @@ def split(columns):
 
 # What a run becomes without a column, where that is known.  A flattering
 # answer in each case, and until calc 1.11.0 a silent one.
+_BY_PHASES = ("an asteroid is read by its detailed phases, and what they leave out, "
+              "up to 40% of it, is sold as rock with no name")
+_NO_SPLIT = "rock is never tried taken apart, whatever `refine_rock` says"
 WITHOUT = {
+    "asteroid_catalog_file": {"comp_makeup": _BY_PHASES},
+    "mineral_catalog_file": {
+        **dict.fromkeys(
+            ("terrestrial_price_usd_per_kg", "in_space_utility"),
+            "what a ship's fuel costs at its depot is unknown, and no ship flies again"),
+        "sold_as": _BY_PHASES,
+        "elements_json": "the manifest beside a result cannot say which elements a cargo is",
+        **dict.fromkeys(("rock_products_json", "rock_plant_kwh_per_kg",
+                         "rock_plant_kg_per_yr_per_kg"), _NO_SPLIT),
+    },
     "propellants_file": {
         "tank_kg_per_L": "propellant tankage reverts to ZERO MASS - every tank flies free",
         "status": "the maturity gate cannot fire; development and concept rows may enter the search",
@@ -89,7 +105,8 @@ UNKNOWN = "the model reads it, and nothing else says it is missing"
 # it is for.  They are not missing: nothing is repriced on Earth, so spacevalue
 # writes no in-space columns there, and the model goes without (`loading.py`).
 LEAVES_OUT = {
-    "earth_surface": ("refining_kwh_per_kg", "price_before_processing_usd_per_kg",
+    "earth_surface": ("terrestrial_price_usd_per_kg", "in_space_utility",
+                      "refining_kwh_per_kg", "price_before_processing_usd_per_kg",
                       "value_route"),
 }
 
@@ -176,19 +193,33 @@ def unusable(config, stages=()):
     return out
 
 
+# The destination that is all of them at once, and the name of a price table that
+# has more than one place's rows.  spacevalue calls it the same.
+SOLAR_SYSTEM = "solar_system"
+
+
+def _places(config):
+    """Every destination the price table has rows for, in its order."""
+    path = os.path.join(config.input_dir, config.mineral_catalog_file)
+    said = ((row.get("delivery_destination") or "").strip().lower() for row in _rows(path))
+    return list(dict.fromkeys(filter(None, said)))
+
+
 def priced_for(config):
     """The destination the price table is for, or None where it does not say
     (before mineral_value 1.3.0): the model warns of that one and goes on."""
-    path = os.path.join(config.input_dir, config.mineral_catalog_file)
-    row = next(_rows(path), None) or {}
-    return (row.get("delivery_destination") or "").strip().lower() or None
+    places = _places(config)
+    return SOLAR_SYSTEM if len(places) > 1 else places[0] if places else None
 
 
 def mismatch(config):
-    """The destination the prices are for, where a run would fly to another."""
-    stamped = priced_for(config)
+    """The destination the prices are for, where a run would fly to another.
+
+    The solar system's table is every hub's too, so a run to one of them can read it.
+    """
+    places, stamped = _places(config), priced_for(config)
     flown = str(config.delivery_destination).strip().lower()
-    return stamped if stamped and stamped != flown else None
+    return None if flown == stamped or flown in places else stamped
 
 
 def gaps(config):
@@ -198,9 +229,10 @@ def gaps(config):
     that reads one tolerates what is missing, and a run that flies every tank
     for free looks like a result.
     """
-    out, reads, tables = [], dict(READS), inputs(config)
+    out, reads, does_it, tables = [], dict(READS), dict(WITHOUT), inputs(config)
     if any(field == "composition_file" for field, _path, _stage in tables):
         reads["composition_file"] = COMPOSITION
+        does_it["composition_file"] = WITHOUT["asteroid_catalog_file"]
         reads["asteroid_catalog_file"] = [
             column for column in READS["asteroid_catalog_file"] if column not in COMPOSITION]
     left_out = LEAVES_OUT.get(priced_for(config), ())
@@ -208,7 +240,7 @@ def gaps(config):
         name, have = os.path.basename(path), set(_columns(path))
         if field == "mineral_catalog_file":
             have.update(left_out)
-        out += [(name, column, WITHOUT.get(field, {}).get(column, UNKNOWN))
+        out += [(name, column, does_it.get(field, {}).get(column, UNKNOWN))
                 for column in reads[field] if column not in have]
         if field == "operational_costs_file" and "category" in have:
             rows = {row["category"] for row in _rows(path)}

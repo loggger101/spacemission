@@ -78,7 +78,9 @@ def handles(a):
              else calc.WATER_KG_PER_KG_HYDROLOX if material is None else 0.0)
     wh = propellant.get("isru_processing_wh_per_kg")
     combo = dict(
-        leo_cap=vconsts[1], dv_penalty=sc[0], thruster_eff_row=sc[1],
+        leo_cap=vconsts[1], launches=calc._launches_of(vehicle),
+        **calc._hold_dict(vehicle, vconsts[0], config),
+        dv_penalty=sc[0], thruster_eff_row=sc[1],
         thruster_kg_per_n_row=sc[2], tank_frac=sc[3], isp_s_val=sc[4], boiloff_pct=sc[5],
         isru_ratio=None if ratio is None else float(ratio),
         isru_water_per_kg_prop=water,
@@ -90,6 +92,13 @@ def handles(a):
         dv_capture_m_s=a["dv_capture_m_s"], relax=bool(a["_relax"]),
         layout=a["_ep_layout"])
     return run, body, combo, cand
+
+
+def launch_density(a):
+    """The propellant's density with a fairing for every launch of the ship, which
+    is where Rust reads how many there are."""
+    return (float(a["propellant"].get("density_kg_per_L") or 0.0)
+            * calc._launches_of(a["vehicle"]))
 
 
 def passthrough(a):
@@ -742,7 +751,8 @@ def m3c2a(argv):
     mon = sys.monitoring
     tool = mon.PROFILER_ID
     mon.use_tool_id(tool, "verify_sections_m3c2a")
-    NAMES = ("cargo_water_kg", "refine_wh", "containment_frac", "structure_frac_eff",
+    NAMES = ("cargo_water_kg", "refine_wh", "refine_work_kg", "containment_frac",
+             "structure_frac_eff",
              "m_dry_return", "m_containment_kg", "carried_ep_kg", "m_tps", "k_ret_c",
              "k_out_c", "m_after_return", "m_return_prop", "m_tank_return",
              "isru_prop_kg", "isru_feed_kg", "isru_water_kg", "hold_water")
@@ -1002,7 +1012,7 @@ def m3c2b(argv):
                       fairing_m3=vc[0],
                       model_isru_feed_budget=bool(cfg.model_isru_feed_budget),
                       reclose_volume_capped_hold=bool(cfg.reclose_volume_capped_hold),
-                      density_kg_per_L=float(a["propellant"].get("density_kg_per_L") or 0.0),
+                      density_kg_per_L=launch_density(a),
                       launch_capacity_rtol=float(getattr(cfg, "launch_capacity_rtol", 0.0)),
                       repair_settled_overshoot=bool(getattr(cfg, "repair_settled_overshoot", False)),
                       model_launch_liquid_volume=bool(cfg.model_launch_liquid_volume))
@@ -1045,7 +1055,9 @@ def m3d(argv):
     the cost prologue's first line must hold every local Rust computed there
     (the mix, the sale terms and the rig trips included); a refusal returns
     None before it; the cargo-volume refit starts the next child with the
-    requested arguments."""
+    requested arguments.  A mission whose hold a combo with fewer pieces already
+    has (`_hold_over`) returns None there too: the shape says which those are, by
+    the model's own rule, and no other settled frame may."""
     expect = "--expect-defect" in argv
     argv = [x for x in argv if x != "--expect-defect"]
     if es_core.planted_defect() != expect:
@@ -1064,7 +1076,7 @@ def m3d(argv):
     cont_line = next(s[2] for s in secs if s[0].startswith("Delivered"))
     plant_line = next(s[2] for s in secs if s[0].startswith("v1.17.2: the cost cascade"))
     rs_loop = calc._rust_sizing_loop(es_core)
-    n = dict(frames=0, skipped=0, settled=0, refuse=0, recurse=0, match=0, differ=0, names=0)
+    n = dict(frames=0, skipped=0, settled=0, refuse=0, recurse=0, smaller=0, match=0, differ=0, names=0)
     back, shown, stack = {}, [], []
     mon = sys.monitoring
     tool = mon.PROFILER_ID
@@ -1089,7 +1101,8 @@ def m3d(argv):
     def on_line(code, line):
         if line == cont_line:
             if stack:
-                stack[-1]["cont"] = True
+                loc = sys._getframe(1).f_locals
+                stack[-1].update(cont=True, hold=(loc["usable_return_m3"], loc["hold_most"]))
             return None
         if line == plant_line:
             if stack and stack[-1]["plant"] is None and stack[-1]["next"] is not None:
@@ -1121,7 +1134,11 @@ def m3d(argv):
         else:
             n["settled"] += 1
             got = fr["plant"]
-            if got is None:
+            pieces = calc._launches_for(dict(nx[1])["return_volume_m3"], *fr["hold"])
+            if pieces <= calc._hold_over(fr["a"]["vehicle"]):
+                n["smaller"] += 1
+                ok = got is None and ret is None and not fr["children"]
+            elif got is None:
                 ok = False
             else:
                 want = dict(nx[1])
@@ -1178,7 +1195,7 @@ def m3d(argv):
                       fairing_m3=vc[0],
                       model_isru_feed_budget=bool(cfg.model_isru_feed_budget),
                       reclose_volume_capped_hold=bool(cfg.reclose_volume_capped_hold),
-                      density_kg_per_L=float(a["propellant"].get("density_kg_per_L") or 0.0),
+                      density_kg_per_L=launch_density(a),
                       launch_capacity_rtol=float(getattr(cfg, "launch_capacity_rtol", 0.0)),
                       repair_settled_overshoot=bool(getattr(cfg, "repair_settled_overshoot", False)),
                       model_launch_liquid_volume=bool(cfg.model_launch_liquid_volume))
@@ -1199,7 +1216,7 @@ def m3d(argv):
                 market_mode=a["market_mode"] or calc._market_mode(cfg),
                 has_markets=markets is not None,
                 sell_surplus_at_discount=bool(cfg.sell_surplus_at_discount),
-                surplus_price_fraction=float(cfg.surplus_price_fraction),
+                surplus_price_fraction=calc.surplus_terms(cfg),
                 phases=[(n, float(f), float(p), float(calc.phase_market_kg(markets, n)),
                          str(calc.phase_market_key(markets, n))) for n, f, p in phases],
                 model_reliability=bool(cfg.model_reliability),
@@ -1225,8 +1242,8 @@ def m3d(argv):
     print()
     print("M3D     %(frames)d frames reached the delivered value (%(skipped)d skipped: "
           "an earlier repair answered): %(settled)d reached the cost prologue (%(names)d "
-          "locals compared), %(refuse)d refused, %(recurse)d repaired; %(match)d as Python "
-          "did, %(differ)d not" % n)
+          "locals compared), %(smaller)d left to a smaller hold, %(refuse)d refused, "
+          "%(recurse)d repaired; %(match)d as Python did, %(differ)d not" % n)
     print("BACK    " + (", ".join("%s %d" % kv for kv in sorted(back.items())) or "none"))
     for s_ in shown:
         print("   ", "; ".join(s_))
@@ -1275,7 +1292,7 @@ def m3e(argv):
             loc["actual_cascade"], loc["vehicle"], loc["propellant"], loc["ops_df"], cfg,
             loc["mission_duration_yr"], loc["processing_power_watts"], loc["stay_yr"],
             loc["isru"], loc["ep_power_watts"], loc["power_source"], loc["cadence_yr"],
-            loc["rig_trips"], 1.0, 1.0)
+            loc["rig_trips"], 1.0, 1.0, loc["p_launch"] * loc["p_cruise"])
         body_kg = None
         if cfg.model_body_resource_budget:
             try:
@@ -1294,6 +1311,7 @@ def m3e(argv):
             max_fleet_ships=int(cfg.max_fleet_ships),
             programme_search_steps=int(cfg.programme_search_steps),
             refine_every_fleet_size=bool(cfg.refine_every_fleet_size),
+            launch_slots=calc._launch_slots(loc["cadence_yr"], cfg),
             single_mission=mm == "single_mission",
             model_body_resource_budget=bool(cfg.model_body_resource_budget), body_kg=body_kg,
             feed_kg=float(loc["feed_kg"]), isru_feed_kg=float(loc["isru_feed_kg"]),
@@ -1415,7 +1433,7 @@ def s1_dict(a):
         fairing_m3=vc[0],
         model_isru_feed_budget=bool(cfg.model_isru_feed_budget),
         reclose_volume_capped_hold=bool(cfg.reclose_volume_capped_hold),
-        density_kg_per_L=float(a["propellant"].get("density_kg_per_L") or 0.0),
+        density_kg_per_L=launch_density(a),
         launch_capacity_rtol=float(getattr(cfg, "launch_capacity_rtol", 0.0)),
         repair_settled_overshoot=bool(getattr(cfg, "repair_settled_overshoot", False)),
         model_launch_liquid_volume=bool(cfg.model_launch_liquid_volume),
@@ -1432,7 +1450,7 @@ def s1_dict(a):
         market_mode=a["market_mode"] or calc._market_mode(cfg),
         has_markets=markets is not None,
         sell_surplus_at_discount=bool(cfg.sell_surplus_at_discount),
-        surplus_price_fraction=float(cfg.surplus_price_fraction),
+        surplus_price_fraction=calc.surplus_terms(cfg),
         phases=[(n, float(f), float(p), float(calc.phase_market_kg(markets, n)),
                  str(calc.phase_market_key(markets, n))) for n, f, p in phases],
         model_reliability=bool(cfg.model_reliability),
@@ -1458,6 +1476,7 @@ def s2_dict(a):
         except (TypeError, ValueError):
             body_kg = None
     s2.update(
+        programme_launch_years=float(cfg.programme_launch_years),
         on_profit=bool(calc._selects_on_profit(cfg.selection_objective)),
         model_rated_array_cost=bool(cfg.model_rated_array_cost),
         array_oversize_factor=float(ctx.array_oversize_factor),

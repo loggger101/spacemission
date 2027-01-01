@@ -19,6 +19,8 @@ struct Cfg {
     model_low_thrust_time: bool,
     size_ep_on_flown_load: bool,
     damp_sizing_loop: bool,
+    separate_ep_units: bool,
+    carry_ep_home: bool,
 }
 
 #[pyclass(frozen, module = "es_core")]
@@ -157,6 +159,116 @@ pub(crate) fn ep_stage_kg(
     Some((array_kg + ppu_kg + thruster_kg, ep_power_w))
 }
 
+/// `_BURN_RTOL`: how far past its thrust time the stage flown may burn.
+pub(crate) const BURN_RTOL: f64 = 0.01;
+
+/// `_flown_stage_floor`'s closure (calc 1.52.0): the least electric stage a
+/// mission carries when its stage is sized on the fuel flown.  calc's docstring
+/// is the proof.
+pub(crate) struct FlownFloor {
+    e_kg: f64, e_w: f64, back: f64, push: f64, w: f64, grow: f64, rig: f64, d0: f64,
+    two: bool, home: bool, left_one: f64, out: f64, left_two: f64,
+    load_ret: f64, launch_ret: f64, watts_ret: f64,
+}
+
+/// `_flown_stage_floor(...)`; None where Python would raise or `pass1` is a
+/// refusal.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn flown_stage_floor(
+    c: &P1, pass1: &Outcome, sc: Sc, ops: &[f64; 12], solar_w_per_kg: f64,
+    structure_frac: f64, tps_frac: f64, isru: bool, two: bool, carry: bool,
+) -> Option<FlownFloor> {
+    let (r_out, k_out) = match *pass1 {
+        Outcome::Full { r_out, k_out, .. } | Outcome::Isru { r_out, k_out, .. } => (r_out, k_out),
+        Outcome::Infeasible { .. } => return None,
+    };
+    let (_v, _mo, _mr, k_ret, r_ret) = cascade(pass1);
+    let (kg, watts) = ep_stage_kg(c, sc, ops, solar_w_per_kg, 1.0)?;
+    let longest = (1.0 + BURN_RTOL) * (1.0 + 1e-9);
+    let e_kg = kg / longest;
+    let e_w = watts / longest;
+    let ks = k_ret * (1.0 + tps_frac);
+    let back = ks * (r_ret - 1.0);
+    let push = k_out * (r_out - 1.0);
+    let w = ks * (if isru { 1.0 } else { r_ret });
+    let home = two || carry;
+    let (out, ret) = (e_kg * push, e_kg * back);
+    let left_two = 1.0 - out - ret;
+    let (mut load_ret, mut launch_ret, mut watts_ret) = (0.0, 0.0, 0.0);
+    if two && left_two > 0.0 {
+        let both = out * w / left_two;
+        load_ret = w * ret / left_two;
+        (launch_ret, watts_ret) = (ret * (w + both), ret * (1.0 + both));
+    }
+    Some(FlownFloor {
+        e_kg, e_w, back, push, w, grow: 1.0 + py_max(0.0, structure_frac),
+        rig: c.mining_hardware_kg, d0: c.return_vehicle_dry_kg, two, home,
+        left_one: 1.0 - e_kg * (if home { push * w + back } else { push }),
+        out, left_two, load_ret, launch_ret, watts_ret,
+    })
+}
+
+impl FlownFloor {
+    /// The two layouts `stage` takes the lesser of, each as `(launch mass, watts,
+    /// return fuel its own way home takes)`, the first infinite where it cannot fly.
+    ///
+    /// One stage flown home is W / w at the body.  Of two units the one flown home
+    /// is y >= B D / c, whatever is left out there (calc's docstring: the first
+    /// term of its inequality is positive).  Linear in the load, as `stage` is
+    /// concave, and as `stage` they grow at least as the time they burn shrinks.
+    pub(crate) fn layouts(&self, m: f64, plant_kg: f64) -> [(f64, f64, f64); 2] {
+        let s = self;
+        let dry = s.grow * m + s.d0;
+        let others = s.rig + plant_kg + s.w * dry - m;
+        let mut out = [(f64::INFINITY, 0.0, 0.0); 2];
+        if s.left_one > 0.0 {
+            let kg = s.e_kg * ((s.push * others + s.back * dry) / s.left_one);
+            out[0] = if s.home { (s.w * kg, s.e_w * (kg / s.e_kg), s.back * kg) } else { (kg, s.e_w * (kg / s.e_kg), 0.0) };
+        }
+        if s.two && s.left_two > 0.0 {
+            let root = (s.out * (others + s.load_ret * dry)).sqrt();
+            let (kg, all) = (root + (s.launch_ret * dry).sqrt(), root + (s.watts_ret * dry).sqrt());
+            out[1] = (kg * kg / s.left_two, s.e_w * (all * all / s.left_two / s.e_kg),
+                      s.back * (s.e_kg * s.back * dry / s.left_two));
+        }
+        out
+    }
+
+    /// `stage(m, plant_kg)`: the least `(launch mass, watts)` under payload m.
+    pub(crate) fn stage(&self, m: f64, plant_kg: f64) -> (f64, f64) {
+        let s = self;
+        let dry = s.grow * m + s.d0;
+        let others = s.rig + plant_kg + s.w * dry - m;
+        let (mut kg, mut fuel) = (f64::INFINITY, f64::INFINITY);
+        if s.left_one > 0.0 {
+            fuel = (s.push * others + s.back * dry) / s.left_one;
+            kg = (if s.home { s.w } else { 1.0 }) * (s.e_kg * fuel);
+        }
+        if s.two && s.left_two > 0.0 {
+            let root = (s.out * (others + s.load_ret * dry)).sqrt();
+            let units = root + (s.launch_ret * dry).sqrt();
+            let units_kg = units * units / s.left_two;
+            let units = root + (s.watts_ret * dry).sqrt();
+            let units_fuel = units * units / s.left_two / s.e_kg;
+            if units_kg < kg {
+                kg = units_kg;
+            }
+            if units_fuel < fuel {
+                fuel = units_fuel;
+            }
+        }
+        #[cfg(feature = "planted_bound_defect")]
+        {
+            kg *= 1.6;
+        }
+        #[cfg(feature = "planted_prefilter_defect")]
+        {
+            kg *= 0.5;
+        }
+        (kg, s.e_w * fuel)
+    }
+}
+
 impl Prefilter {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn closes_native(
@@ -171,9 +283,6 @@ impl Prefilter {
         if !(c.model_low_thrust_time && dv_penalty > 1.0) {
             return Some(true);
         }
-        if c.size_ep_on_flown_load {
-            return Some(true);
-        }
         let Some((pass1, dv_ret_eff)) = pass1_cascade(p1, leo, sc, structure_frac, window_wait_yr,
                                                       dv_out_m_s, dv_ret_m_s, tps_frac, isru)?
             else { return Some(true) };
@@ -181,9 +290,18 @@ impl Prefilter {
             return Some(false);
         }
         let floor_basis = c.damp_sizing_loop && !isru;
-        let (mut ep_kg, _w) = ep_stage_floor(p1, &pass1, sc, ops, solar_w_per_kg, tps_frac, floor_basis)?;
-        if floor_basis {
-            ep_kg = py_max(0.0, ep_kg - 0.01 * py_max(ep_kg, 1.0));
+        let mut ep_kg;
+        if c.size_ep_on_flown_load {
+            ep_kg = flown_stage_floor(p1, &pass1, sc, ops, solar_w_per_kg, structure_frac, tps_frac, isru,
+                                      c.separate_ep_units, c.carry_ep_home)?.stage(0.0, 0.0).0;
+            if ep_kg == f64::INFINITY {
+                return Some(false);
+            }
+        } else {
+            (ep_kg, _) = ep_stage_floor(p1, &pass1, sc, ops, solar_w_per_kg, tps_frac, floor_basis)?;
+            if floor_basis {
+                ep_kg = py_max(0.0, ep_kg - 0.01 * py_max(ep_kg, 1.0));
+            }
         }
         if ep_kg <= 0.0 {
             return Some(true);
@@ -218,6 +336,8 @@ impl Prefilter {
                 model_low_thrust_time: match bx(&get("model_low_thrust_time")?) { Some(v) => v, None => return Ok(None) },
                 size_ep_on_flown_load: match bx(&get("size_ep_on_flown_load")?) { Some(v) => v, None => return Ok(None) },
                 damp_sizing_loop: match bx(&get("damp_sizing_loop")?) { Some(v) => v, None => return Ok(None) },
+                separate_ep_units: match bx(&get("separate_ep_units")?) { Some(v) => v, None => return Ok(None) },
+                carry_ep_home: match bx(&get("carry_ep_home")?) { Some(v) => v, None => return Ok(None) },
             }))
         })()?;
         Ok(Prefilter { c })

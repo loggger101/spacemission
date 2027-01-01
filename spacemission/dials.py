@@ -24,7 +24,8 @@ PATHS = ("input_dir", "output_dir", "transportation_subdir", "asteroid_catalog_f
 # The settings with a fixed set of values.  None: the values are not here to
 # list, and the comment says who has them.
 CHOICES = {
-    "delivery_destination": None,          # the keys of calc.DELIVERY_ARCHITECTURES
+    "delivery_destination": None,          # calc.DESTINATIONS
+    "vehicle_access": ["any", "on_sale", "open"],
     "market_model": None,                  # calc.MARKET_MODELS
     "selection_objective": ["cost_revenue_ratio", "profit"],
     # Only consulted when eval_row_cap > 0.  "stride" samples the whole
@@ -49,6 +50,16 @@ BOUNDS = {
     "top_n_preview":                     (1, 200, 1),
 
     "mining_hardware_kg":                (0.0, 100_000.0, 100.0),
+    "rig_size_min_kg":                   (1.0, 100_000.0, 100.0),
+    "rig_size_max_kg":                   (1.0, 100_000.0, 100.0),
+    "rig_size_narrowing_rounds":         (0, 5, 1),
+    "load_search_rounds":                (0, 8, 1),
+    "max_launches_per_ship":             (1, 32, 1),
+    "hold_fairing_share":                (0.0, 1.0, 0.01),
+    "ship_life_yr":                      (0.0, 100.0, 1.0),
+    "ship_refit_fraction":               (0.0, 1.0, 0.01),
+    "ship_turnaround_yr":                (0.0, 10.0, 0.1),
+    "programme_launch_years":            (0.0, 100.0, 1.0),
     "return_vehicle_dry_kg":             (0.0, 50_000.0, 50.0),
     "return_structure_frac_of_payload":  (0.0, 3.0, 0.01),
     "max_mining_fraction":               (0.0, 1.0, 0.01),
@@ -62,6 +73,11 @@ BOUNDS = {
     "concentration_narrowing_rounds":    (0, 12, 1),
 
     "ep_target_thrust_yr":               (0.1, 30.0, 0.25),
+    "burn_time_min_yr":                  (0.1, 30.0, 0.25),
+    "burn_time_max_yr":                  (0.1, 30.0, 0.25),
+    "reactor_fixed_kg":                  (0.0, 10_000.0, 10.0),
+    "reactor_kg_per_kw":                 (0.0, 1_000.0, 1.0),
+    "reactor_usd_per_w":                 (0.0, 1_000_000.0, 500.0),
     "max_mission_duration_yr":           (1.0, 100.0, 1.0),
     "learning_curve_rate":               (0.5, 1.0, 0.01),
     "demand_elasticity":                 (0.05, 5.0, 0.05),
@@ -72,12 +88,17 @@ BOUNDS = {
     "default_dv_return_m_s":             (0.0, 30_000.0, 100.0),
     "aerocapture_dv_savings_m_s":        (0.0, 15_000.0, 100.0),
     "heat_shield_frac_of_payload":       (0.0, 2.0, 0.01),
+    "mars_landed_fraction":              (0.0, 1.0, 0.01),
+    "mars_entry_system_usd_per_kg":      (0.0, 1_000_000.0, 1_000.0),
     "tps_reference_entry_km_s":          (5.0, 20.0, 0.1),
     "tps_entry_speed_exponent":          (0.0, 5.0, 0.01),
 
     "isru_processing_usd_per_kg":        (0.0, 100_000.0, 10.0),
     "rtg_max_power_w":                   (0.0, 1_000_000.0, 500.0),
     "nre_amortization_missions":         (1, 1_000, 1),
+    "economy_programmes":                (1, 200, 1),
+    "economy_offers":                    (1, 500, 5),
+    "hub_growth_per_yr":                 (0.0, 0.5, 0.005),
     "max_fleet_ships":                   (1, 500, 1),
     "programme_search_steps":            (2, 40, 1),
     "nre_recurring_overlap_fraction":    (0.0, 1.0, 0.05),
@@ -123,6 +144,9 @@ GROUPS = [
             "optimise_programme_scale",
             "selection_objective",
             "optimise_architecture_per_asteroid",
+            "search_rig_size",
+            "search_burn_time",
+            "search_load",
         ],
     ),
     (
@@ -151,6 +175,51 @@ GROUPS = [
             "refine_every_fleet_size",
             "model_rig_trip_limit",
             "model_programme_calendar",
+        ],
+    ),
+    (
+        "What the asteroid is made of",
+        "Every asteroid has a type, and the catalog says which minerals that "
+        "type holds. `model_full_makeup` (calc v1.52.0) reads all of them, "
+        "adding up to the whole asteroid, and every mineral has its elements. "
+        "Off, the detailed list before it leaves up to 40% of a type as rock "
+        "with no name. The breakdown is of the type and not of the one "
+        "asteroid: nobody has been to nearly all of them. `refine_rock` also "
+        "tries melting the rock for its oxygen and metals. It is off because it "
+        "never paid at the published plant: water and native metal sell into "
+        "the same markets and only need digging.",
+        [
+            "model_mineral_phases",
+            "model_detailed_phases",
+            "model_full_makeup",
+            "model_refinery",
+            "refine_rock",
+        ],
+    ),
+    (
+        "Fuel depots, and ships that fly again",
+        "Since calc v1.52.0. A ship can be put together and filled in low orbit "
+        "by several launches, so it leaves heavier than one rocket can lift, "
+        "with a hold in as many pieces. "
+        "Where the cargo is sold in orbit, the ship is refitted and refuelled "
+        "there and flies again, and its fuel pays what any goods from Earth pay "
+        "to get there. And a programme goes on when its first rig wears out: the "
+        "next one takes over, for as many years as you let it launch. With no "
+        "interest charged on money tied up for decades, longer always looks "
+        "better, so `programme_launch_years` is a limit and not an optimum. The "
+        "ship's life, the cost of a refit and its length are scenarios. For the "
+        "model before all this set `max_launches_per_ship` and "
+        "`programme_launch_years` to 1 and 0, and turn "
+        "`reuse_ships` off.",
+        [
+            "max_launches_per_ship",
+            "hold_in_pieces",
+            "hold_fairing_share",
+            "reuse_ships",
+            "ship_life_yr",
+            "ship_refit_fraction",
+            "ship_turnaround_yr",
+            "programme_launch_years",
         ],
     ),
     (
@@ -194,6 +263,7 @@ GROUPS = [
             "demand_elasticity",
             "sell_surplus_at_discount",
             "surplus_price_fraction",
+            "surplus_price_curve",
         ],
     ),
     (
@@ -201,15 +271,20 @@ GROUPS = [
         "Since v1.10.0 these mean *available*, not *mandatory*. The "
         "per-asteroid search decides whether to use them. "
         "`operational_propellants_only` is the gate on Stage 3's "
-        "propellant table: leave it ON unless you specifically want the run to "
-        "consider hardware that has never flown.",
+        "propellant table: leave it ON. `allow_development_hardware` adds what "
+        "is being built and has not flown; turning the first off adds pure "
+        "concepts too.",
         [
             "use_aerocapture_return",
+            "land_on_rockets",
+            "mars_landed_fraction",
             "use_isru_return_propellant",
             "use_per_asteroid_dv",
+            "vehicle_access",
             "operational_vehicles_only",
             "operational_propellants_only",
             "allow_rtg_power",
+            "allow_development_hardware",
         ],
     ),
     (

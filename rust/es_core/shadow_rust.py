@@ -96,14 +96,15 @@ import ast   # noqa: E402
 # stage4 writes these from its own flags after --set has run, so a
 # --set of one would print SET and then not take effect: use the flag.
 CLI_OWNED = ("eval_row_cap", "use_beneficiation", "optimise_programme_scale",
-             "delivery_destination")
+             "search_rig_size", "search_burn_time", "search_load", "delivery_destination")
 while args and args[0] == "--set":
     field, _, value = args[1].partition("=")
     if not hasattr(calc.CONFIG, field):
         raise SystemExit("--set: CalcConfig has no field %r" % field)
     if field in CLI_OWNED:
         raise SystemExit("--set: %s is set by stage4's own flags "
-                         "(--rows, --raw/--beneficiated, --search, --destination)"
+                         "(--rows, --raw/--beneficiated, --search, --rig-search, --burn-search, "
+                         "--load-search, --destination)"
                          % field)
     setattr(calc.CONFIG, field, ast.literal_eval(value))
     print("SET     %s = %r" % (field, getattr(calc.CONFIG, field)))

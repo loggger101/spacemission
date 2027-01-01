@@ -2,7 +2,7 @@
 name = "es_core"
 # Its own, not spacemission's: it is released under a tag `engine-X.Y.Z`, and only when
 # something here or in src/ changed.  Then raise it, and run  python source_id.py --write
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "spacemission's search, sizing, pricing and knapsack in Rust, bit-identical to the Python"
 license = "MIT"
@@ -24,6 +24,9 @@ mimalloc = { version = "=0.1.52", default-features = false }
 pyo3 = { version = "=0.26.0", features = ["extension-module", "abi3-py312"] }
 
 [features]
+# Searches the combos `reach.rs` rules out as well, and stops the run if one of
+# them wins.  No number moves; never shipped, it only takes longer.
+audit_reach = []
 # Builds a copy with a deliberate one-ulp error, so verify_rust.py can prove
 # its differential check fails on the smallest drift there is.  Never shipped.
 planted_defect = []
@@ -65,6 +68,8 @@ planted_helper_defect = []
 planted_sec_m3e = []
 # ...and in M3f's end-to-end key (one ulp of the key's payload).
 planted_sec_m3f = []
+# ...and in calc 1.52.0's hold in pieces: no launch is counted for a piece.
+planted_hold_defect = []
 planted_search_defect = []
 # ...and in calc 1.51.0's two finer searches: one bit of each narrowing ratio,
 # and the top fleet size of each bracket never priced.
@@ -96,6 +101,15 @@ planted_bound_defect = []
 # ...and in the native combo loop (L2): each body's first Delta-v option is
 # never flown, so `loop_ab.py` must see winners move.
 planted_loop_skip = []
+# ...and in the key a rig size starts from (calc 1.52.0): 2% better than it is,
+# so a size that beats the last by less is passed over.
+planted_start_defect = []
+# ...and in the closer test of a combo (reach.rs, engine 1.1.0): every cost a quarter
+# up, so a mission that beats the one in hand by less is never searched.
+planted_reach_defect = []
+# ...and in the same test of a range of rigs: the lightest is asked about as it is,
+# so a combo only a bigger one wins with is passed over at every size.
+planted_range_defect = []
 
 [profile.release]
 # No fast-math, no FMA contraction: rustc never fuses a*b+c unless asked, and

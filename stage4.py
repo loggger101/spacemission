@@ -26,11 +26,14 @@ from spacemission import ready
 # dataclass by tests/test_stage4.py.
 PRESETS = {
     "quick": dict(eval_row_cap=400, use_beneficiation=False,
-                  optimise_programme_scale=False),
+                  optimise_programme_scale=False, search_rig_size=False,
+                  search_burn_time=False, search_load=False),
     "standard": dict(eval_row_cap=20_000, use_beneficiation=False,
-                     optimise_programme_scale=False),
+                     optimise_programme_scale=False, search_rig_size=False,
+                  search_burn_time=False, search_load=False),
     "full": dict(eval_row_cap=0, use_beneficiation=True,
-                 optimise_programme_scale=True),
+                 optimise_programme_scale=True, search_rig_size=True,
+                 search_burn_time=True, search_load=True),
 }
 ASK_ABOVE = 50_000
 
@@ -67,6 +70,12 @@ SWITCHES = (
      "concentrate the ore before flying it, or fly it as mined"),
     ("--search", "--no-search", "optimise_programme_scale",
      "search fleet size and campaigns, or price one mission per body"),
+    ("--rig-search", "--no-rig-search", "search_rig_size",
+     "find each body's own mining rig, or fly the one size"),
+    ("--burn-search", "--no-burn-search", "search_burn_time",
+     "find how long each body's electric engine should burn, or use the one limit"),
+    ("--load-search", "--no-load-search", "search_load",
+     "try flying home less than the most a ship can carry, or always fill it"),
     ("--surplus-sales", "--no-surplus-sales", "sell_surplus_at_discount",
      "sell or abandon what is past a market ceiling"),
     ("--reliability", "--no-reliability", "model_reliability",
@@ -85,8 +94,9 @@ def build_parser():
     p.add_argument("--preset", choices=sorted(PRESETS), default="quick",
                    help="starting point for rows, ore and search (default: quick)")
     p.add_argument("--stages", default="4", help="accepted for run_pipeline.py's sake; 4 only")
-    p.add_argument("--destination", choices=sorted(calc.DELIVERY_ARCHITECTURES),
-                   help="where the material is sold; must be what the prices are for")
+    p.add_argument("--destination", choices=sorted(calc.DESTINATIONS),
+                   help="where the material is sold; must be what the prices are for "
+                        "(solar_system: every hub at once)")
     p.add_argument("--inputs", help="folder of tables to read (default: --output)")
     p.add_argument("--output", required=True, help="folder for the result")
     for flag, field, read, text in VALUES:

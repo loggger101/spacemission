@@ -28,6 +28,8 @@ mod csv_out;
 mod dv;
 mod records;
 mod evaluator;
+mod flat;
+mod repeats;
 mod frame;
 mod prefilter;
 mod helpers;
@@ -40,6 +42,7 @@ use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyTuple};
 
 /// The masses the Python solver returns.  `None` from `solve` means "fall
 /// back to Python"; it is never a modelling answer.
+#[derive(Clone, Copy)]
 pub(crate) enum Outcome {
     /// `_infeasible(r_out, r_ret)`: ints for the masses, as in Python.
     Infeasible { r_out: f64, r_ret: f64 },
@@ -156,6 +159,25 @@ pub(crate) fn py_exp(x: f64) -> Option<f64> {
     }
 }
 
+thread_local! {
+    static HAD: [std::cell::Cell<(f64, f64)>; 4] = const { [const { std::cell::Cell::new((f64::NAN, f64::NAN)) }; 4] };
+}
+
+/// `py_exp(x)`, remembering the last answer of each `place` that asks.
+/// A mission's burns are the same at every load, so nearly every one is the last.
+#[inline(always)]
+pub(crate) fn py_exp_at(place: usize, x: f64) -> Option<f64> {
+    HAD.with(|had| {
+        let (was, e) = had[place].get();
+        if was == x {
+            return Some(e);
+        }
+        let e = py_exp(x)?;
+        had[place].set((x, e));
+        Some(e)
+    })
+}
+
 /// Division as Python does it, except that a zero divisor (Python raises
 /// ZeroDivisionError) returns `None` so the caller falls back to Python and
 /// lets it raise.
@@ -198,11 +220,11 @@ pub(crate) fn solve(
 
     // r_out = math.exp(dv_out_m_s / (isp_s * G0_M_S2)), then r_ret likewise;
     // either OverflowError -> _infeasible() with zeros.
-    let r_out = match py_exp(py_div(dv_out_m_s, isp_s * g0)?) {
+    let r_out = match py_exp_at(0, py_div(dv_out_m_s, isp_s * g0)?) {
         Some(v) => v,
         None => return Some(refuse),
     };
-    let r_ret = match py_exp(py_div(dv_ret_m_s, isp_s * g0)?) {
+    let r_ret = match py_exp_at(1, py_div(dv_ret_m_s, isp_s * g0)?) {
         Some(v) => v,
         None => return Some(refuse),
     };
@@ -553,6 +575,10 @@ fn planted_defect() -> bool {
         || cfg!(feature = "planted_prefilter_defect")
         || cfg!(feature = "planted_bound_defect")
         || cfg!(feature = "planted_loop_skip")
+        || cfg!(feature = "planted_start_defect")
+        || cfg!(feature = "planted_reach_defect")
+        || cfg!(feature = "planted_range_defect")
+        || cfg!(feature = "planted_hold_defect")
         || cfg!(feature = "planted_records_defect")
         || cfg!(feature = "planted_prep_defect")
         || cfg!(feature = "planted_link_defect")
@@ -574,14 +600,15 @@ fn planted_defect() -> bool {
 
 /// The keywords `mission_cost_prologue` reads (M2; the replay's adapter,
 /// `verify_prologue.prologue_inputs`, builds exactly these).
-const PRO_F: [&str; 25] = [
+const PRO_F: [&str; 32] = [
     "m_launch", "m_outbound_prop", "m_return_prop", "refinery_kg", "isru_plant_kg",
     "m_dry_return", "m_tank_return", "m_tank_outbound", "m_tps", "usd_per_kg_to_leo",
     "list_price_usd", "cost_per_kg_prop", "mission_duration_yr", "processing_power_w",
     "stay_yr", "ep_power_w", "plant_rated_per_w", "ep_rated_per_w",
     "isru_processing_usd_per_kg", "mining_hardware_kg", "nre_recurring_overlap_fraction",
     "contingency_fraction", "learning_curve_rate", "m_at_asteroid_strict",
-    "m_tank_outbound_strict",
+    "m_tank_outbound_strict", "m_payload", "k_ret", "r_ret", "p_ship_back",
+    "ship_life_yr", "ship_turnaround_yr", "ship_refit_fraction",
 ];
 const PRO_B: [&str; 13] = [
     "isru_return", "power_is_rtg", "needs_lander", "returns_to_earth", "charge_insurance",
@@ -592,7 +619,7 @@ const PRO_B: [&str; 13] = [
 
 /// `_mission_cost_prologue` in Rust, for the replay only (M2 of
 /// RATIO_SEARCH.md; nothing in a run calls it yet).  Keywords are the values
-/// the Python reads after its own conversions; returns its 43-slot tuple, or
+/// the Python reads after its own conversions; returns its 44-slot tuple, or
 /// None for a hand-back (`cost.rs` lists them).  A keyword of the wrong exact
 /// type is a hand-back too, never a conversion.
 #[pyfunction]
@@ -604,7 +631,8 @@ fn mission_cost_prologue<'py>(py: Python<'py>, kwargs: Option<&Bound<'py, PyDict
     for (k, _) in kw.iter() {
         let name = k.downcast_exact::<pyo3::types::PyString>()?.to_cow()?.into_owned();
         let known = PRO_F.contains(&name.as_str()) || PRO_B.contains(&name.as_str())
-            || ["ops", "tanker_flights", "cadence_yr", "rig_trips", "nre_amortization_missions"].contains(&name.as_str());
+            || ["ops", "landing", "tanker_flights", "cadence_yr", "rig_trips", "nre_amortization_missions",
+                "launches", "freight"].contains(&name.as_str());
         if !known {
             return Err(PyTypeError::new_err(format!("mission_cost_prologue: unknown input {name:?}")));
         }
@@ -654,7 +682,17 @@ pub(crate) fn cost_in<'py>(kw: &Bound<'py, PyDict>) -> PyResult<Option<cost::In>
     let (Some(r0), Some(r1)) = (ix(&rt.get_item(0)?), ix(&rt.get_item(1)?)) else { return none() };
     let r2v = rt.get_item(2)?;
     let r2 = if r2v.is_none() { None } else { match ix(&r2v) { Some(v) => Some(v), None => return none() } };
+    let lv = get("landing")?;
+    let landing = if lv.is_none() { None } else {
+        let Ok(t) = lv.downcast_exact::<PyTuple>() else { return none() };
+        if t.len() != 3 { return none(); }
+        match (fx(&t.get_item(0)?), fx(&t.get_item(1)?), fx(&t.get_item(2)?)) {
+            (Some(a), Some(b), Some(c)) => Some((a, b, c)),
+            _ => return none(),
+        }
+    };
     let Some(tanker_flights) = ix(&get("tanker_flights")?) else { return none() };
+    let Some(launches) = ix(&get("launches")?) else { return none() };
     let Some(nre_n) = ix(&get("nre_amortization_missions")?) else { return none() };
     let model_learning_curve = b!("model_learning_curve");
     // the learning-curve rate is a passthrough slot only when the curve is on
@@ -676,7 +714,10 @@ pub(crate) fn cost_in<'py>(kw: &Bound<'py, PyDict>) -> PyResult<Option<cost::In>
         power_is_rtg: b!("power_is_rtg"), cadence_yr: fo!("cadence_yr"),
         rig_trips: (r0, r1, r2),
         plant_rated_per_w: f!("plant_rated_per_w"), ep_rated_per_w: f!("ep_rated_per_w"),
-        needs_lander: b!("needs_lander"), returns_to_earth: b!("returns_to_earth"),
+        needs_lander: b!("needs_lander"), landing, m_payload: f!("m_payload"), returns_to_earth: b!("returns_to_earth"),
+        launches, freight: fo!("freight"), k_ret: f!("k_ret"), r_ret: f!("r_ret"),
+        p_ship_back: f!("p_ship_back"), ship_life_yr: f!("ship_life_yr"),
+        ship_turnaround_yr: f!("ship_turnaround_yr"), ship_refit_fraction: f!("ship_refit_fraction"),
         charge_insurance: b!("charge_insurance"),
         charge_tanker_flights: b!("charge_tanker_flights"),
         escape_direct_launch: b!("escape_direct_launch"),
@@ -706,8 +747,18 @@ fn prologue_tuple<'py>(py: Python<'py>, o: &cost::Out) -> PyResult<Bound<'py, Py
         Some((a, b2, c)) => PyTuple::new(py, [a, b2, c])?.into_any(),
         None => py.None().into_bound(py),
     };
-    let mut items: Vec<Bound<'py, PyAny>> = Vec::with_capacity(43);
-    for i in 0..43 {
+    let reuse = match o.reuse {
+        Some(r) => PyTuple::new(py, [
+            r.slots_away.into_pyobject(py)?.into_any(), r.trips.into_pyobject(py)?.into_any(),
+            r.refit.into_pyobject(py)?.into_any(), r.flight_usd.into_pyobject(py)?.into_any(),
+            r.fuel_usd.into_pyobject(py)?.into_any(), r.back.into_pyobject(py)?.into_any(),
+            PyBool::new(py, r.rigs_too).to_owned().into_any(), r.rig_usd.into_pyobject(py)?.into_any(),
+            r.rig_fuel_usd.into_pyobject(py)?.into_any(),
+        ])?.into_any(),
+        None => py.None().into_bound(py),
+    };
+    let mut items: Vec<Bound<'py, PyAny>> = Vec::with_capacity(44);
+    for i in 0..44 {
         items.push(match i {
             2 => o.tanker_flights.into_pyobject(py)?.into_any(),
             5 => PyBool::new(py, o.return_prop_is_ongoing).to_owned().into_any(),
@@ -716,6 +767,7 @@ fn prologue_tuple<'py>(py: Python<'py>, o: &cost::Out) -> PyResult<Bound<'py, Py
             40 => o.nre_amortization_missions.into_pyobject(py)?.into_any(),
             41 => PyBool::new(py, o.model_rig_calendar_cadence).to_owned().into_any(),
             42 => rep.clone(),
+            43 => reuse.clone(),
             _ => fl(i)?,
         });
     }
@@ -840,8 +892,15 @@ pub(crate) fn read_combo<'py>(combo: &Bound<'py, PyDict>) -> PyResult<Option<eva
     let fx = |v: &Bound<'py, PyAny>| v.downcast_exact::<PyFloat>().ok().map(|f| f.value());
     macro_rules! f { ($d:expr, $n:expr) => { match fx(&item($d, $n)?) { Some(v) => v, None => return Ok(None) } } }
     macro_rules! fo { ($d:expr, $n:expr) => { { let v = item($d, $n)?; if v.is_none() { None } else { match fx(&v) { Some(x) => Some(x), None => return Ok(None) } } } } }
+    let ix = |n: &str| -> PyResult<Option<i64>> {
+        Ok(item(combo, n)?.downcast_exact::<PyInt>().ok().and_then(|n| n.extract::<i64>().ok())
+            .filter(|n| n.abs() < (1i64 << 53)))
+    };
+    let (Some(launches), Some(hold_most), Some(hold_over)) = (ix("launches")?, ix("hold_most")?, ix("hold_over")?)
+        else { return Ok(None) };
     Ok(Some(evaluator::Combo {
-        leo_cap: f!(combo, "leo_cap"), dv_penalty: f!(combo, "dv_penalty"),
+        leo_cap: f!(combo, "leo_cap"), launches, dv_penalty: f!(combo, "dv_penalty"),
+        hold_piece_m3: f!(combo, "hold_piece_m3"), hold_most, hold_over,
         thruster_eff_row: fo!(combo, "thruster_eff_row"),
         thruster_kg_per_n_row: fo!(combo, "thruster_kg_per_n_row"),
         tank_frac: f!(combo, "tank_frac"), isp_s_val: f!(combo, "isp_s_val"),
@@ -851,12 +910,20 @@ pub(crate) fn read_combo<'py>(combo: &Bound<'py, PyDict>) -> PyResult<Option<eva
     }))
 }
 
+/// The whole hold, m3: `_hold`'s piece times its pieces for this candidate.
+/// Read once `m3b_core` has read the same dicts, so NaN is never the answer.
+fn hold_m3<'py>(run: &Bound<'py, PyDict>, combo: &Bound<'py, PyDict>, cand: &Bound<'py, PyDict>) -> PyResult<f64> {
+    let uses_tps = match run.get_item("uses_tps")? { Some(v) => v.is_truthy()?, None => return Ok(f64::NAN) };
+    let (Some(c), Some(x)) = (read_combo(combo)?, read_cand(cand)?) else { return Ok(f64::NAN) };
+    let (piece_m3, most) = c.hold(x.aero.unwrap_or(uses_tps));
+    Ok(piece_m3 * most as f64)
+}
+
 #[pyfunction]
 fn m3a_loop_inputs<'py>(
     py: Python<'py>, run: Bound<'py, PyDict>, body: Bound<'py, PyDict>,
     combo: Bound<'py, PyDict>, cand: Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    use pyo3::exceptions::PyTypeError;
     let back = |why: &str| -> PyResult<Bound<'py, PyAny>> {
         Ok(PyTuple::new(py, ["handback".into_pyobject(py)?.into_any(),
                               why.into_pyobject(py)?.into_any()])?.into_any())
@@ -867,12 +934,12 @@ fn m3a_loop_inputs<'py>(
         evaluator::Exit::HandBack(why) => back(why),
         evaluator::Exit::Loop(li) => {
             let d = PyDict::new(py);
-            for (k, v) in li.f {
+            for (k, v) in li.f().into_iter().filter(|p| p.0 != "dv_ret_m_s") {
                 #[cfg(feature = "planted_sec_m3a")]
                 let v = if k == "dv_ret_stored" { f64::from_bits(v.to_bits() ^ 1) } else { v };
                 d.set_item(k, v)?;
             }
-            for (k, v) in li.b {
+            for (k, v) in li.b() {
                 d.set_item(k, v)?;
             }
             Ok(PyTuple::new(py, ["loop".into_pyobject(py)?.into_any(), d.into_any()])?.into_any())
@@ -923,12 +990,13 @@ fn m3b_core<'py>(
         if n.abs() < (1i64 << 53) { Some(n as f64) } else { None }
     };
     let bx = |v: &Bound<'py, PyAny>| v.downcast_exact::<PyBool>().ok().map(|b| b.is_true());
-    let mut f = li.f.clone();
+    let mut f = li.f();
+    f.retain(|p| p.0 != "dv_ret_m_s");
     for n in ["ep_target_thrust_yr", "rtg_max_power_w", "mining_hardware_kg", "return_vehicle_dry_kg",
               "station_keeping_floor_yr", "mine_rate_kg_per_day", "ice_frac"] {
         match num(&item(n)?) { Some(v) => f.push((n, v)), None => return Ok(Err(Pre::HandBack("not_exact"))) }
     }
-    let mut b = li.b.clone();
+    let mut b = li.b();
     for n in ["carry_ep_home", "model_isru_feed_budget", "size_ep_on_flown_load",
               "model_raw_excavation_power", "model_water_liberation", "model_volatile_containment",
               "refit_rtg_ceiling", "has_refinery", "has_phases"] {
@@ -1004,6 +1072,15 @@ fn m3b_after_loop<'py>(
     Ok(PyTuple::new(py, [kind.into_pyobject(py)?.into_any(), state.into_any(), args, next])?.into_any())
 }
 
+/// `is_electric and config.size_ep_on_flown_load`, for the replays below; None
+/// when either is not an exact bool.
+fn flown_stage(li: &evaluator::LoopIn, extra: &Bound<'_, PyDict>) -> PyResult<Option<bool>> {
+    let on = extra.get_item(crate::pykey(extra.py(), "size_ep_on_flown_load"))?
+        .and_then(|v| v.downcast_exact::<PyBool>().ok().map(|b| b.is_true()));
+    let electric = Some(li.is_electric);
+    Ok(on.zip(electric).map(|(a, b)| a && b))
+}
+
 /// M3c1 of RATIO_SEARCH.md, for the replay only: M3a, M3b, then the settle-up
 /// from the volume cap to the beneficiation mass balance (`evaluator::settle1`).
 /// `s1` holds what it reads besides the loop: the body's `density_gcm3`
@@ -1020,7 +1097,7 @@ fn m3c1_settle<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     use pyo3::exceptions::PyTypeError;
     let s = |v: &str| -> PyResult<Bound<'py, PyAny>> { Ok(v.into_pyobject(py)?.into_any()) };
-    let (ran, a, _li) = match m3b_core(py, &run, &body, &combo, &cand, &extra)? {
+    let (ran, a, li) = match m3b_core(py, &run, &body, &combo, &cand, &extra)? {
         Ok(v) => v,
         Err(p) => return pre_tuple(py, p),
     };
@@ -1046,12 +1123,12 @@ fn m3c1_settle<'py>(
             evaluator::Next1::Try(r, then, _) => PyTuple::new(py, [s("try")?, rec(py, &r)?, render(py, *then)?])?.into_any(),
             evaluator::Next1::Continue(done) => {
                 let d = PyDict::new(py);
-                for (k, v) in done.f {
+                for (k, v) in done.f() {
                     #[cfg(feature = "planted_sec_m3c1")]
                     let v = if k == "feed_kg" { f64::from_bits(v.to_bits() ^ 1) } else { v };
                     d.set_item(k, v)?;
                 }
-                for (k, v) in done.b { d.set_item(k, v)?; }
+                for (k, v) in done.b() { d.set_item(k, v)?; }
                 PyTuple::new(py, [s("settled")?, d.into_any()])?.into_any()
             }
         })
@@ -1067,9 +1144,10 @@ fn m3c1_settle<'py>(
             let isru = bx(&get("isru")?).unwrap_or(false);
             let beneficiate = bx(&get("beneficiate")?).unwrap_or(false);
             let target_ratio = match fx(&get("target_ratio")?) { Some(v) => v, None => return back("not_exact") };
+            let Some(flown_stage) = flown_stage(&li, &extra)? else { return back("not_exact") };
             let x = evaluator::Settle1 {
-                density_gcm3, fairing_m3, throughput_cap_kg: a.throughput_cap_kg,
-                mineable_kg: a.mineable_kg, isru, beneficiate, target_ratio, models_boiloff,
+                density_gcm3, fairing_m3, usable_return_m3: hold_m3(&run, &combo, &cand)?, throughput_cap_kg: a.throughput_cap_kg,
+                mineable_kg: a.mineable_kg, isru, beneficiate, target_ratio, models_boiloff, flown_stage,
                 payload_cap: a.payload_cap, repair_depth: a.repair_depth,
                 damped_steps: a.damped_steps, resize_load: a.resize_load,
                 model_isru_feed_budget: feed_budget, reclose_volume_capped_hold: reclose,
@@ -1129,8 +1207,9 @@ fn m3c2a_settle<'py>(
         if n.abs() < (1i64 << 53) { Some(n as f64) } else { None }
     };
     let bx = |v: &Bound<'py, PyAny>| v.downcast_exact::<PyBool>().ok().map(|b| b.is_true());
-    let lf = |n: &str| li.f.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v);
-    let lb = |n: &str| li.b.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v);
+    let (li_f, li_b) = (li.f(), li.b());
+    let lf = |n: &str| li_f.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v);
+    let lb = |n: &str| li_b.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v);
     // M3c1, as m3c1_settle runs it
     let dens = get(&s1, "density_gcm3")?;
     let density_gcm3 = if dens.is_none() { None } else { match fx(&dens) { Some(v) => Some(v), None => return back("not_exact") } };
@@ -1139,9 +1218,11 @@ fn m3c2a_settle<'py>(
         bx(&get(&s1, "reclose_volume_capped_hold")?)) else { return back("not_exact") };
     let (Some(isru), Some(beneficiate), Some(models_boiloff), Some(target_ratio)) =
         (lb("isru"), lb("beneficiate"), lb("models_boiloff"), lf("target_ratio")) else { return back("m3a") };
+    let Some(flown_stage) = flown_stage(&li, &extra)? else { return back("not_exact") };
     let x1 = evaluator::Settle1 {
-        density_gcm3, fairing_m3, throughput_cap_kg: a.throughput_cap_kg, mineable_kg: a.mineable_kg,
-        isru, beneficiate, target_ratio, models_boiloff, payload_cap: a.payload_cap,
+        density_gcm3, fairing_m3, usable_return_m3: hold_m3(&run, &combo, &cand)?,
+        throughput_cap_kg: a.throughput_cap_kg, mineable_kg: a.mineable_kg,
+        isru, beneficiate, target_ratio, models_boiloff, flown_stage, payload_cap: a.payload_cap,
         repair_depth: a.repair_depth, damped_steps: a.damped_steps, resize_load: a.resize_load,
         model_isru_feed_budget: feed_budget, reclose_volume_capped_hold: reclose,
         isru_feed_kg: ran.isru_feed_kg, trial_payload: ran.trial_payload,
@@ -1159,7 +1240,8 @@ fn m3c2a_settle<'py>(
         evaluator::Next1::Continue(d) => d,
         _ => return Ok(PyTuple::new(py, [s("not_m3c2")?])?.into_any()),
     };
-    let df = |n: &str| done.f.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v).unwrap_or(f64::NAN);
+    let done = done.f();
+    let df = |n: &str| done.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v).unwrap_or(f64::NAN);
     let m_payload = df("m_payload");
     let feed_kg = df("feed_kg");
     // the knapsack step, as the loop takes it
@@ -1171,7 +1253,7 @@ fn m3c2a_settle<'py>(
     let Some(containment_per_kg) = lf("containment_per_kg") else { return back("m3a") };
     let need = water_lib || (contain && containment_per_kg > 0.0);
     let native = sizing::native_from(&ex("cargo")?);
-    let Some((refine_wh, hold_water, cargo_water)) = sizing::hold_and_water(
+    let Some((hold, cargo_water)) = sizing::hold_and_water(
         native.as_ref(), &ex("hold_refining")?, &ex("cargo_water")?, has_refinery, has_phases,
         beneficiate, need, ice_frac, m_payload, feed_kg)? else { return back("knapsack") };
     let (k_ret, k_out) = ran.k_ret_out();
@@ -1180,8 +1262,8 @@ fn m3c2a_settle<'py>(
         lf("tps_frac"), lf("tank_frac"), lf("structure_frac"), lf("isru_feed_per_kg_prop"),
         lf("isru_water_per_kg_prop"), lb("separate_ep")) else { return back("m3a") };
     let x2 = evaluator::Settle2a {
-        m_payload, feed_kg, r_ret: df("r_ret"), k_ret, k_out, refine_wh, hold_water,
-        cargo_water_kg: cargo_water, model_volatile_containment: contain, containment_per_kg,
+        m_payload, feed_kg, r_ret: df("r_ret"), k_ret, k_out, refine_wh: hold.wh, hold_water: hold.water,
+        refine_work_kg: hold.work_kg, cold_kg: hold.cold_kg, cargo_water_kg: cargo_water, model_volatile_containment: contain, containment_per_kg,
         structure_frac, return_vehicle_dry_kg: rvd, ep_system_kg: ran.ep_system_kg,
         ep_ret_share: ran.ep_ret_share(), separate_ep, carry_ep_home, tps_frac, tank_frac,
         isru, isru_feed_per_kg_prop: fpp, isru_water_per_kg_prop: wpp,
@@ -1202,6 +1284,7 @@ fn m3c2a_settle<'py>(
             PyTuple::new(py, [s("recurse")?, r.into_any(), s(tag)?])?.into_any()
         }
         evaluator::Next2::Continue(vals, _hw) if through_plant => {
+            let vals = vals.f();
             let v2 = |n: &str| vals.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v).unwrap_or(f64::NAN);
             let (Some(dig_wh), Some(benef_wh), Some(water_wh), Some(refinery_rate), Some(isru_plant_rate),
                  Some(iproc), Some(plant_w), Some(isp), Some(dv_out), Some(leo_cap)) = (
@@ -1223,6 +1306,7 @@ fn m3c2a_settle<'py>(
             let x3 = evaluator::Settle2b {
                 m_payload, feed_kg, fairing_m3, r_ret: df("r_ret"), r_out: df("r_out"),
                 cargo_water_kg: v2("cargo_water_kg"), refine_wh: v2("refine_wh"),
+                refine_work_kg: v2("refine_work_kg"),
                 structure_frac_eff: v2("structure_frac_eff"), m_dry_return: v2("m_dry_return"),
                 carried_ep_kg: v2("carried_ep_kg"), m_tps: v2("m_tps"), k_ret: v2("k_ret_c"),
                 k_out: v2("k_out_c"), m_return_prop: v2("m_return_prop"),
@@ -1233,7 +1317,7 @@ fn m3c2a_settle<'py>(
                 isp_s_val: isp, dv_out_m_s: dv_out, dv_ret_eff: ran.dv_ret_eff(),
                 tps_frac, tank_frac, leo_cap, is_electric, beneficiate, isru,
                 ep_system_kg: ran.ep_system_kg, ep_thrust_n: ran.ep_thrust_n_yr().0,
-                ep_thrust_yr: ran.ep_thrust_n_yr().1, mining_hardware_kg: mhk,
+                ep_thrust_yr: ran.ep_thrust_n_yr().1, ep_ret_share: ran.ep_ret_share(), mining_hardware_kg: mhk,
                 mine_rate_kg_per_day: mine_rate, station_keeping_floor_yr: floor,
                 model_raw_excavation_power: raw_ex, model_water_liberation: water_lib,
                 rtg_max_power_w: rtg_max, refit_rtg_ceiling: refit_rtg,
@@ -1253,6 +1337,7 @@ fn m3c2a_settle<'py>(
                     PyTuple::new(py, [s("recurse")?, r.into_any(), s(tag)?])?.into_any()
                 }
                 evaluator::Next2::Continue(vals3, _) if through_shape => {
+                    let vals3 = vals3.f();
                     let v3 = |n: &str| vals3.iter().find(|(k, _)| crate::same(k, n)).map(|(_, v)| *v).unwrap_or(f64::NAN);
                     let g = |n: &str| get(&s1, n);
                     let (Some(bulk_value), Some(max_dur), Some(synodic), Some(life_yr), Some(max_trips),
@@ -1281,7 +1366,7 @@ fn m3c2a_settle<'py>(
                     };
                     let (Some(dv_out2), Some(is_el)) = (lf("dv_out_m_s"), lb("is_electric")) else { return back("m3a") };
                     let mut x4 = evaluator::Shape {
-                        m_payload, feed_kg, beneficiate, has_phases, mix,
+                        m_payload, beneficiate, has_phases, mix,
                         bulk_value_per_kg: bulk_value, bulk_density_kg_per_l: df("bulk_density_kg_per_L"),
                         usable_return_m3: df("usable_return_m3"), return_volume_m3: df("return_volume_m3"),
                         model_cargo_volume: cargo_vol, phase_density: &dens,
@@ -1307,17 +1392,17 @@ fn m3c2a_settle<'py>(
                         }
                         evaluator::Next3::Continue(sh) => {
                             let d = PyDict::new(py);
-                            for (k, v) in &sh.f {
+                            for (k, v) in &sh.n.f() {
                                 #[cfg(feature = "planted_sec_m3d")]
                                 let v = &(if *k == "mission_duration_yr" { f64::from_bits(v.to_bits() ^ 1) } else { *v });
                                 d.set_item(*k, *v)?;
                             }
-                            for (k, v) in &sh.b { d.set_item(*k, *v)?; }
+                            for (k, v) in &sh.n.b() { d.set_item(*k, *v)?; }
                             let mixd = PyDict::new(py);
                             for (k, v) in &sh.payload_mix { mixd.set_item(k, *v)?; }
                             d.set_item("payload_mix", mixd)?;
-                            d.set_item("dominant_phase", sh.dominant_phase.clone())?;
-                            d.set_item("market_mode", sh.market_mode.clone())?;
+                            d.set_item("dominant_phase", sh.dominant_phase)?;
+                            d.set_item("market_mode", sh.market_mode)?;
                             let terms = pyo3::types::PyList::empty(py);
                             for (a1, b1, c1, k1) in &sh.sale_terms {
                                 terms.append(PyTuple::new(py, [a1.into_pyobject(py)?.into_any(), b1.into_pyobject(py)?.into_any(),
@@ -1344,7 +1429,7 @@ fn m3c2a_settle<'py>(
                 }
                 evaluator::Next2::Continue(vals3, _) => {
                     let d = PyDict::new(py);
-                    for (k, v) in vals3 {
+                    for (k, v) in vals3.f() {
                         #[cfg(feature = "planted_sec_m3c2b")]
                         let v = if k == "m_launch" { f64::from_bits(v.to_bits() ^ 1) } else { v };
                         d.set_item(k, v)?;
@@ -1355,7 +1440,7 @@ fn m3c2a_settle<'py>(
         }
         evaluator::Next2::Continue(vals, hw) => {
             let d = PyDict::new(py);
-            for (k, v) in vals {
+            for (k, v) in vals.f() {
                 #[cfg(feature = "planted_sec_m3c2a")]
                 let v = if k == "m_tps" { f64::from_bits(v.to_bits() ^ 1) } else { v };
                 d.set_item(k, v)?;
@@ -1419,6 +1504,8 @@ fn m3e_programme<'py>(py: Python<'py>, pro_kw: Bound<'py, PyDict>, d: Bound<'py,
     let Some(out) = cost::prologue(&cin) else { return back("prologue") };
     let pro = ladder::Pro::from_out(&out);
     let bk = get("body_kg")?;
+    let sale_terms: Vec<(f64, f64, f64, String)> = get("sale_terms")?.extract()?;
+    let payload_mix: Vec<(String, f64)> = get("payload_mix")?.extract()?;
     let x = ladder::ProgIn {
         dials: helpers::ProgrammeDials {
             nre_amortization_missions: i!("nre_amortization_missions"),
@@ -1434,7 +1521,8 @@ fn m3e_programme<'py>(py: Python<'py>, pro_kw: Bound<'py, PyDict>, d: Bound<'py,
         feed_kg: f!("feed_kg"), isru_feed_kg: f!("isru_feed_kg"), resize_load: b!("resize_load"),
         capacity_applies: b!("capacity_applies"), saturation_applies: b!("saturation_applies"),
         gross_base: f!("gross_base"), m_payload: f!("m_payload"),
-        sale_terms: get("sale_terms")?.extract()?, payload_mix: get("payload_mix")?.extract()?,
+        sale_terms: sale_terms.iter().map(|t| (t.0, t.1, t.2, t.3.as_str())).collect(),
+        payload_mix: payload_mix.iter().map(|(n, kg)| (n.as_str(), *kg)).collect(),
         phases: std::sync::Arc::new(get("phases")?.extract()?), beneficiate: b!("beneficiate"),
         price_engineered_hold: b!("price_engineered_hold"),
         prune_dominated_rungs: b!("prune_dominated_rungs"), on_profit: b!("on_profit"),
@@ -1445,13 +1533,14 @@ fn m3e_programme<'py>(py: Python<'py>, pro_kw: Bound<'py, PyDict>, d: Bound<'py,
         model_reliability_growth: b!("model_reliability_growth"),
         model_market_wave_clock: b!("model_market_wave_clock"),
         surplus_frac: f!("surplus_frac"), bound_rel: f!("bound_rel"),
+        launch_slots: i!("launch_slots"),
     };
     Ok(match ladder::key_native(&x, &pro, None) {
         ladder::KeyNext::Refuse => PyTuple::new(py, [s("refuse")?])?.into_any(),
         ladder::KeyNext::HandBack(why) => back(why)?,
         // M3e's replay stops at the resize; M3f recurses on it
         ladder::KeyNext::Resize(_) => back("body_resize")?,
-        ladder::KeyNext::Key(total, gross, n, fl, w, priced) => {
+        ladder::KeyNext::Key(total, gross, n, fl, w, rows, priced) => {
             let k = PyDict::new(py);
             k.set_item("profit_usd", gross - total)?;
             k.set_item("gross_value_usd", gross)?;
@@ -1459,6 +1548,7 @@ fn m3e_programme<'py>(py: Python<'py>, pro_kw: Bound<'py, PyDict>, d: Bound<'py,
             k.set_item("best_n", n)?;
             k.set_item("best_f", fl)?;
             k.set_item("best_w", w)?;
+            k.set_item("best_g", rows)?;
             k.set_item("priced_count", priced)?;
             k.set_item("plant_rated_per_w", plant_rated)?;
             k.set_item("ep_rated_per_w", ep_rated)?;
@@ -1516,6 +1606,8 @@ fn helper_rung_gross_ceiling(
     gross_base: f64, m_payload: f64, sale_terms: Vec<(f64, f64, f64, String)>,
     payload_mix: Vec<(String, f64)>, phases: Vec<(String, f64)>, reshape: bool, bound_rel: f64,
 ) -> Option<f64> {
+    let sale_terms: Vec<_> = sale_terms.iter().map(|t| (t.0, t.1, t.2, t.3.as_str())).collect();
+    let payload_mix: Vec<_> = payload_mix.iter().map(|(n, kg)| (n.as_str(), *kg)).collect();
     helpers::rung_gross_ceiling(gross_base, m_payload, &sale_terms, &payload_mix, &phases, reshape, bound_rel)
 }
 
@@ -1531,6 +1623,7 @@ fn built_from() -> Option<&'static str> {
 fn es_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add("SOURCE", env!("ES_CORE_SOURCE"))?; // build.rs: which Rust this is
+    m.add("AUDIT_REACH", cfg!(feature = "audit_reach"))?; // checks/reach_destinations.py
     m.add_function(wrap_pyfunction!(built_from, m)?)?;
     m.add_class::<Solver>()?;
     m.add_class::<sizing::SizingLoop>()?;
@@ -1551,6 +1644,8 @@ fn es_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<frame::M3fHandle>()?;
     m.add_class::<prefilter::Prefilter>()?;
     m.add_class::<combo_loop::LoopGrid>()?;
+    m.add_class::<combo_loop::Left>()?;
+    m.add_class::<frame::loads::Won>()?;
     m.add_class::<dv::DvOptions>()?;
     // the kinds of `m3f_key`'s check 8 events; calc refuses a build without them
     m.add("M3F_EVENTS", ("solve", "ladder"))?;

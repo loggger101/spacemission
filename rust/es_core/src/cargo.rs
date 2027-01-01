@@ -157,12 +157,12 @@ pub fn optimal_payload_mix<'a, C: Caps>(
         ordered
     };
     // `tier_taken`, a dict keyed by name; small, so a linear map.
-    let mut tier_taken: Vec<(&'a str, f64)> = Vec::new();
+    let mut tier_taken: Vec<(&'a str, f64)> = Vec::with_capacity(if tiered_mode { ordered.len() } else { 0 });
 
     let mut remaining = payload_kg;
     let mut total = 0.0f64;
     let mut surplus_kg = 0.0f64;
-    let mut mix: Vec<(&'a str, f64)> = Vec::new();
+    let mut mix: Vec<(&'a str, f64)> = Vec::with_capacity(if want_phase.is_some() { 0 } else { ordered.len() });
     for p in walk {
         if remaining <= 0.0 {
             break;
@@ -173,7 +173,7 @@ pub fn optimal_payload_mix<'a, C: Caps>(
             full_tier = true;
             had = 0.0;
         } else {
-            let h = tier_taken.iter().find(|(n, _)| *n == p.name).map(|(_, v)| *v).unwrap_or(-1.0);
+            let h = tier_taken.iter().find(|(n, _)| crate::same(n, p.name)).map(|(_, v)| *v).unwrap_or(-1.0);
             full_tier = h < 0.0;
             if full_tier {
                 had = 0.0;
@@ -196,7 +196,7 @@ pub fn optimal_payload_mix<'a, C: Caps>(
         }
         if tiered_mode {
             let v = had + take;
-            match tier_taken.iter_mut().find(|(n, _)| *n == p.name) {
+            match tier_taken.iter_mut().find(|(n, _)| crate::same(n, p.name)) {
                 Some(e) => e.1 = v,
                 None => tier_taken.push((p.name, v)),
             }
@@ -213,12 +213,12 @@ pub fn optimal_payload_mix<'a, C: Caps>(
             continue;
         }
         if full_tier {
-            match mix.iter_mut().find(|(n, _)| *n == p.name) {
+            match mix.iter_mut().find(|(n, _)| crate::same(n, p.name)) {
                 Some(e) => e.1 = take,
                 None => mix.push((p.name, take)),
             }
         } else {
-            match mix.iter_mut().find(|(n, _)| *n == p.name) {
+            match mix.iter_mut().find(|(n, _)| crate::same(n, p.name)) {
                 Some(e) => e.1 += take,
                 None => mix.push((p.name, 0.0 + take)),
             }
@@ -258,24 +258,61 @@ pub fn optimal_payload_mix<'a, C: Caps>(
     }))
 }
 
-/// `_hold_refining`: `(refining Wh, Some(water kg) or None)`.
-/// `refinery` is `None` or `(per_phase lookup, raw Wh/kg)`; `per_phase(name)`
-/// is `per_phase.get(name, 0.0)`.  `phases_empty` is `not phases`.
+/// `cargo.Rock`: rock taken apart (es_core 1.1.0), field for field.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rock {
+    pub fracs: Vec<(String, f64)>,
+    pub made: f64,
+    pub wh_per_kg: f64,
+    pub load: f64,
+    pub raw_work: f64,
+    pub raw_cold: f64,
+}
+
+/// `cargo._COLD`.
+pub(crate) const COLD: &str = "oxygen";
+
+/// What `_hold_refining` answers: the refining Wh, the water in the hold or None
+/// where the knapsack was not asked, the plant's work in kg, and what rides in the
+/// sealed hold beside the water.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hold {
+    pub wh: f64,
+    pub water: Option<f64>,
+    pub work_kg: f64,
+    pub cold_kg: f64,
+}
+
+impl Hold {
+    pub fn is_nan(&self) -> bool {
+        self.wh.is_nan() || self.water.is_some_and(|w| w.is_nan())
+            || self.work_kg.is_nan() || self.cold_kg.is_nan()
+    }
+}
+
+/// `_hold_refining`.  `refinery` is `None` or `(per_phase lookup, raw Wh/kg, the
+/// rock taken apart)`; `per_phase(name)` is `per_phase.get(name, 0.0)`.
 /// `None` where the Python raises (see `MixOut::Raises`).
 pub fn hold_refining<'a>(
-    refinery: Option<(&dyn Fn(&str) -> f64, f64)>,
+    refinery: Option<(&dyn Fn(&str) -> f64, f64, Option<&Rock>)>,
     ordered: &[Phase<'a>],
     payload_kg: f64,
     feed_kg: f64,
     beneficiate: bool,
     recovery: f64,
-) -> Option<(f64, Option<f64>)> {
-    let Some((per_phase, raw_wh_per_kg)) = refinery else { return Some((0.0, None)) };
+) -> Option<Hold> {
+    let none = Hold { wh: 0.0, water: None, work_kg: payload_kg, cold_kg: 0.0 };
+    let Some((per_phase, raw_wh_per_kg, rock)) = refinery else { return Some(none) };
     if payload_kg <= 0.0 {
-        return Some((0.0, None));
+        return Some(none);
     }
     if !beneficiate || ordered.is_empty() {
-        return Some((payload_kg * raw_wh_per_kg, None));
+        let wh = payload_kg * raw_wh_per_kg;
+        return Some(match rock {
+            None => Hold { wh, ..none },
+            Some(r) => Hold { wh, water: None, work_kg: payload_kg * r.raw_work,
+                              cold_kg: payload_kg * r.raw_cold },
+        });
     }
     let out = optimal_payload_mix::<CapsVec>(payload_kg, feed_kg, ordered, recovery, None, None, 0.0);
     let mix: Vec<(&str, f64)> = match out {
@@ -288,7 +325,24 @@ pub fn hold_refining<'a>(
         wh += kg * per_phase(name);
     }
     let water = mix.iter().find(|(n, _)| *n == "water").map(|(_, v)| *v).unwrap_or(0.0);
-    Some((wh, Some(water)))
+    let Some(rock) = rock else {
+        return Some(Hold { wh, water: Some(water), work_kg: payload_kg, cold_kg: 0.0 });
+    };
+    // the rock melted is what the scarcest thing loaded from it needs
+    let (mut body, mut out, mut cold) = (0.0f64, 0.0f64, 0.0f64);
+    for (name, kg) in &mix {
+        let Some((_, frac)) = rock.fracs.iter().find(|(n, _)| n == name) else { continue };
+        out += kg;
+        if kg / frac > body {
+            body = kg / frac;
+        }
+        if *name == COLD {
+            cold = *kg;
+        }
+    }
+    let made = body * rock.made;
+    Some(Hold { wh: wh + made * rock.wh_per_kg, water: Some(water),
+                work_kg: payload_kg - out + made * rock.load, cold_kg: cold })
 }
 
 /// One `sale_terms` entry: `(kg, price, annual market kg, market key)`.
@@ -300,6 +354,17 @@ pub struct SaleTerm<'a> {
     pub key: &'a str,
 }
 
+/// `_surplus_ceilings`; None where a power is not one `py_pow` answers.
+pub(crate) fn surplus_ceilings(start: f64, end: f64, elasticity: f64) -> Option<f64> {
+    let e = 1.0 - 1.0 / elasticity;
+    if e == 0.0 {
+        return crate::cost::py_log(end / start);
+    }
+    // one to any power is one
+    let from = if start == 1.0 { 1.0 } else { crate::cost::py_pow(start, e)? };
+    Some((crate::cost::py_pow(end, e)? - from) / e)
+}
+
 /// `_capped_sale_value`: `(value_usd, unsold_kg, surplus_kg)`.  Caller
 /// guarantees no NaN price (the grant order is a sort on it).
 pub fn capped_sale_value(terms: &[SaleTerm<'_>], window_yr: f64, surplus_price_frac: f64) -> (f64, f64, f64) {
@@ -308,6 +373,10 @@ pub fn capped_sale_value(terms: &[SaleTerm<'_>], window_yr: f64, surplus_price_f
     order.sort_by(|&a, &b| (-terms[a].price).partial_cmp(&(-terms[b].price)).unwrap());
     let mut remaining: Vec<(&str, f64)> = Vec::new();
     let mut grants = vec![0.0f64; terms.len()];
+    // the curve (calc 1.52.0): a negative fraction is minus the elasticity
+    let curve = surplus_price_frac < 0.0;
+    let mut past: Vec<(&str, f64)> = Vec::new();
+    let mut fetched: Vec<Option<f64>> = if curve { vec![None; terms.len()] } else { Vec::new() };
     for &i in &order {
         let t = terms[i];
         let allowance = match remaining.iter().find(|(k, _)| *k == t.key) {
@@ -320,6 +389,19 @@ pub fn capped_sale_value(terms: &[SaleTerm<'_>], window_yr: f64, surplus_price_f
             Some(e) => e.1 = left,
             None => remaining.push((t.key, left)),
         }
+        if curve && t.kg > allowance {
+            let ceiling = t.mkt * window_yr;
+            if ceiling > 0.0 {
+                let start = past.iter().find(|(k, _)| *k == t.key).map_or(1.0, |(_, v)| *v);
+                let end = start + (t.kg - allowance) / ceiling;
+                // NaN where the Python would raise: the caller asks it
+                fetched[i] = Some(ceiling * surplus_ceilings(start, end, -surplus_price_frac).unwrap_or(f64::NAN));
+                match past.iter_mut().find(|(k, _)| *k == t.key) {
+                    Some(e) => e.1 = end,
+                    None => past.push((t.key, end)),
+                }
+            }
+        }
     }
     let (mut value, mut unsold, mut surplus) = (0.0f64, 0.0f64, 0.0f64);
     for (i, t) in terms.iter().enumerate() {
@@ -329,6 +411,9 @@ pub fn capped_sale_value(terms: &[SaleTerm<'_>], window_yr: f64, surplus_price_f
             value += granted * t.price;
             if sells {
                 value += over * t.price * surplus_price_frac;
+                surplus += over;
+            } else if let Some(Some(f)) = fetched.get(i) {
+                value += f * t.price;
                 surplus += over;
             } else {
                 unsold += over;

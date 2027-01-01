@@ -94,6 +94,11 @@ def test_every_recorded_call_gives_the_same_bits(fn):
         args = _DECODER.dec(c["args"])
         kwargs = _DECODER.dec(c["kwargs"])
         result = getattr(cargo, fn)(*args, **kwargs)
+        if fn == "_hold_refining":
+            # two answers more since calc 1.52.0, and of rock nobody takes apart
+            # they are the hold itself and nothing
+            assert result[2:] == (args[2], 0.0)
+            result = result[:2]
         got = [enc.enc(result), enc.enc(list(args)), enc.enc(dict(kwargs))]
         want = [c["result"], c["args_after"], c["kwargs_after"]]
         got, want = _expand(got, enc.blobs), _expand(want, BODY["blobs"])
@@ -134,5 +139,6 @@ def test_the_boundary_is_what_the_model_calls():
     calls = {module: [n for n in names if callable(getattr(cargo, n))]
              for module, names in imported.items()}
     assert sorted(m for m, names in calls.items() if names) == sorted(cargo_golden.CALLERS)
-    assert sorted(set(sum(calls.values(), []))) == sorted(BODY["boundary"]) == sorted(
-        cargo_golden.BOUNDARY)
+    assert sorted(BODY["boundary"]) == sorted(cargo_golden.BOUNDARY)
+    assert sorted(set(sum(calls.values(), []))) == sorted(
+        cargo_golden.BOUNDARY + cargo_golden.NOT_RECORDED)

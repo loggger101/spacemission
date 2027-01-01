@@ -209,14 +209,18 @@ def counts(root):
     usable = [row for row in flown(fuels)
               if row.get("restartable", True) and not row.get("propellantless", False)]
     claims = [
-        ("MODEL.md", r"Of the (\d+) rows only the \d+ operational ones are in", len(fuels)),
-        ("MODEL.md", r"Of the \d+ rows only the (\d+) operational ones are in",
+        ("MODEL.md", r"Of the (\d+) rows \d+ are operational, and only \d+ of those can",
+         len(fuels)),
+        ("MODEL.md", r"Of the \d+ rows (\d+) are operational, and only \d+ of those can",
          len(flown(fuels))),
-        ("MODEL.md", r"default search, and only (\d+) of those", len(usable)),
-        ("MODEL.md", r"Of the (\d+) rows the default search flies all", len(rockets)),
-        ("MODEL.md", r"the default search flies all (\d+)\s+operational ones",
+        ("MODEL.md", r"are operational, and only (\d+) of those can", len(usable)),
+        ("MODEL.md", r"Of the (\d+) rows \d+ are operational, and the default", len(rockets)),
+        ("MODEL.md", r"Of the \d+ rows (\d+) are operational, and the default",
          len(flown(rockets))),
-        ("MODEL.md", r"though only (\d+) of them are open to any buyer",
+        ("MODEL.md", r"flies the (\d+) of them that somebody outside a government",
+         sum(row.get("availability") not in ("government_only", "sold_out")
+             for row in flown(rockets))),
+        ("MODEL.md", r"keeps only the (\d+) that any buyer can book",
          sum(row.get("availability") == "open" for row in flown(rockets))),
         (CALC, r"(\w+) propellants' worth of answers", len(usable)),
     ]

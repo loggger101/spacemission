@@ -55,7 +55,31 @@ class CalcConfig:
     # it.  For scale, NASA's RASSOR 2.0 lunar excavator is 66 kg and digs at
     # least 2.7 t of regolith a day (Mueller et al., NTRS 20210011366), a
     # surface robot with no anchoring or mission systems (GR rc-370).
+    # With `search_rig_size` on it is the size tried first.
     mining_hardware_kg:        float = 2_000
+    # Give each asteroid the rig that makes its best mission, instead of the one
+    # above for all of them.  A rig costs and digs in proportion to its mass, so
+    # this is also the search over how many rigs a ship carries: two are one of
+    # twice the size.  Every size is a search of its own, so a run takes several
+    # times as long.  No asteroid gets worse.  Off flies the one size above.
+    search_rig_size:           bool  = True
+    # The smallest rig that search may pick.  A rig carries its communications and
+    # its structure as well as the digger, and those do not shrink much, so this
+    # is a judgement and it matters: ordinary asteroids want small rigs.
+    rig_size_min_kg:           float = 500.0
+    # The largest.  A ship with a hold in several pieces wants more of a rig: 16 tonnes
+    # was too little for 56% of the leading missions to `cislunar`, and 32 is for 3%.
+    # Nothing checks a rig's own volume against the rocket's fairing.
+    rig_size_max_kg:           float = 32_000.0
+    # Rounds that close in on the best size after the doublings and halvings.
+    # Each halves the spacing, so two leave the sizes a fifth apart.
+    rig_size_narrowing_rounds: int   = 2
+    # Try loads smaller than the most the mission could carry home, together with
+    # how hard to concentrate them.  It works from the best mission found, so it
+    # is quick, and no asteroid gets worse.  Off flies the most it can carry.
+    search_load:               bool  = True
+    # How many times that search halves its steps; four end under 1%.
+    load_search_rounds:        int   = 4
 
     # A FLOOR, not the whole return dry mass: `return_structure_frac_of_payload`
     # adds 15% of the haul on top of it.  Flat 500 kg gave 250:1
@@ -254,6 +278,36 @@ class CalcConfig:
     # phases: an older one is refused.  Inert with `model_mineral_phases` off.
     model_detailed_phases:     bool  = True
 
+    # Read what each asteroid is made of in FULL (calc 1.52.0): Stage 1's
+    # `comp_makeup` (AsteroidCatalog 0.22.0), every mineral of its class down to
+    # the magnesium and iron ends of its olivine, pyroxene and clay, adding to
+    # the whole body.  The detailed phases leave up to 40% of a class in an
+    # unnamed rest priced as rock; here it has names, and every mineral has its
+    # elements.  Each is sold as the commodity it is a kind of: "olivine (Mg)" is
+    # olivine.  False reads `comp_phases_detailed`, which is calc 1.51.0 exactly;
+    # so does a catalog without the column, or a price table older than data
+    # contract 1.26.0.  Inert with `model_mineral_phases` off.
+    model_full_makeup:         bool  = True
+
+    # TRY TAKING THE ROCK APART (calc 1.52.0).  Most of an asteroid is rock.
+    # Melted, with a current through it, rock gives up its oxygen and leaves its
+    # metals: about four tenths of it is oxygen, and the rest mostly silicon,
+    # magnesium, iron and aluminium.  The mission carries the plant (7.2 kg of
+    # product a year for each kilogram of it, against the refinery's 100) and the
+    # power (56 kWh a kilogram), both paid for all the rock melted, whatever is
+    # loaded.  The oxygen rides in the cold hold, as water does.  After the best
+    # mission selling rock as rock is known, half and all of the rock are tried
+    # taken apart, from that mission's rig and burn time, and kept only where they
+    # beat it and carry something out of the rock.
+    # Off, because it is a third more work and has never won: in 328 tries at four
+    # places not one asteroid was better for it at the published plant, and one was
+    # at a plant twice as good.  Water and native metal sell into the same markets
+    # as rock's oxygen and metal, and only need digging.  Turn it on with a lighter
+    # plant in the price table, `rock_plant_kg_per_yr_per_kg`: a nearly free one
+    # makes it the best choice for every dry asteroid at a cislunar depot.  Needs
+    # `model_refinery` and `model_full_makeup`.
+    refine_rock:               bool  = False
+
     # FLY THE REFINERY (v1.25.0) instead of taking it out of the price.  Stage 2
     # prices a commodity sold in space as "terrestrial + utility x launch cost
     # avoided - the cost of refining it on site", and that last term is a
@@ -358,7 +412,20 @@ class CalcConfig:
     # 975 days (2.7 yr) in its representative case, from C3 = +2 km2/s2, with
     # trip times swept over 600-1,200 days (Sjauw, McGuire & Freeh 2016, NTRS
     # 20160010261).
+    # With `search_burn_time` on it is the time tried first.
     ep_target_thrust_yr:       float = 3.0
+    # Give each asteroid the burn time that makes its best mission, instead of the
+    # one above for all of them: a longer burn needs a smaller engine and panels,
+    # and costs years.  No asteroid gets worse.  Off burns the one time above.
+    search_burn_time:          bool  = True
+    # The shortest burn that search may pick.
+    burn_time_min_yr:          float = 1.5
+    # The longest, and it decides a lot: waiting is nearly free here unless
+    # `apply_wacc_compounding` is on, so many missions go to this limit.  5.87 years
+    # is the most any spacecraft has done: NASA's Dawn, by its last ion engine
+    # firing in June 2018 (JPL, "Dawn's Engines Complete Firing, Science
+    # Continues").  Dawn shared it among three engines; no spare is charged here.
+    burn_time_max_yr:          float = 5.87
     # Reject any mission whose total duration exceeds this.  A 40-year
     # round trip is not a mission, it is a bequest.  25 years is a model
     # eligibility cap, not a physical limit; no source sets it (NASA's
@@ -451,8 +518,9 @@ class CalcConfig:
     # 2024/077).  Nothing here measures PGM demand, so 0.5 is a judgement, and
     # on the generous side.  Raising it makes the market absorb more before
     # the price moves.
-    # Read ONLY when `market_model` is "elasticity"; the other three modes hold
-    # price flat and bound quantity instead.
+    # Read when `market_model` is "elasticity", where the whole load takes the
+    # lower price, and by `surplus_price_curve`, where only the cargo past a
+    # ceiling does; everything else holds price flat and bounds quantity instead.
     demand_elasticity:         float = 0.5
 
     # ─── SURPLUS OVER THE CEILING SELLS, AT A DISCOUNT  (v1.22.0) ────────────
@@ -492,6 +560,15 @@ class CalcConfig:
     # A SCENARIO DIAL: no price-response or market-clearing evidence for any
     # commodity or destination backs 0.5 (GR rc-465); 0.0 and 1.0 bound it.
     surplus_price_fraction:    float = 0.5
+    # Let the price keep falling the further past the ceiling the cargo goes,
+    # instead of the flat fraction above.  Each extra kilogram sells at the price
+    # that clears it, on a demand curve of `demand_elasticity`; what sold within
+    # the ceiling keeps the full price.  At 0.5 the second ceiling's worth of
+    # cargo fetches half and everything past it together the other half, so
+    # flooding a market stops paying.  A scenario dial like the fraction: nothing
+    # measures the elasticity of a market that does not exist yet.  Needs
+    # `sell_surplus_at_discount`.  Off is the flat fraction, as calc 1.51.0.
+    surplus_price_curve:       bool  = True
 
     # ─── MODELLING COMPLETENESS, PART 2  (v1.8.0) ────────────────────────────
     # RIG SERVICE LIFE AND TERMINAL VALUE.  The rig was amortised across
@@ -576,6 +653,27 @@ class CalcConfig:
     # mission wanting more than this goes back to solar and pays the mass.
     rtg_max_power_w:           float = 5_000.0
 
+    # HARDWARE IN DEVELOPMENT (calc 1.52.0).  Lets missions use what is being built
+    # but has not flown: a nuclear reactor for the engine and the plant, and the
+    # engines Stage 3 lists as in development, except nuclear-thermal and solar-
+    # thermal ones, whose own mass and price no table has.  Off flies only what
+    # has flown.
+    allow_development_hardware: bool = True
+    # The part of a reactor's mass that does not grow with its power.  This and the
+    # next are the line through two NASA designs, shield, radiator and converters
+    # included: 1,162 kg for 8 kW (a Kuiper Belt orbiter; Gibson et al. 2017, NTRS
+    # 20170002010, section 6) and 4,928 kg for 40 kW with its 20% margin (a Moon
+    # base's; Mason, Poston & Qualls 2008, NASA/TM-2008-215166, Table II).
+    reactor_fixed_kg:          float = 220.0
+    # And the part that does, a kilowatt.  At 100 kW the two make 12 t; NASA asks
+    # for under 15 t (its 2025 fission surface power directive).
+    reactor_kg_per_kw:         float = 118.0
+    # What a reactor costs a watt.  A SCENARIO: the 2007 NASA and DOE study of that
+    # 40 kW Moon reactor is quoted at $423M for each unit after the first, in 2007
+    # dollars, about $680M now; the report itself was not read.  Its development,
+    # $1.4 billion to the first flight, is not charged.
+    reactor_usd_per_w:         float = 17_000.0
+
     # ─── MODELLING COMPLETENESS, PART 4  (v1.14.0) ───────────────────────────
     # ECLIPSE / NIGHT-SIDE POWER.  `processing_power_w()` computes a CONTINUOUS
     # average draw and the plant was sized straight off it, which assumes the
@@ -636,7 +734,7 @@ class CalcConfig:
     # v1.39.0; versions.md reports what each does to a run).  Since calc
     # 1.45.0 every one of them is ON by default except three:
     # `model_rated_array_cost` (moves the headline, a release of its own),
-    # `size_ep_on_flown_load` (needs its own pre-filter bound first) and
+    # `size_ep_on_flown_load` (on since calc 1.52.0) and
     # `carry_ep_home` (one shared stage).  Since calc 1.47.0 rc-246's other
     # fix, `separate_ep_units`, is on by default and supersedes it.
     # Setting the others False reproduces calc 1.44.0 bit for bit.
@@ -661,7 +759,9 @@ class CalcConfig:
     model_rig_calendar_cadence: bool = True
     # Off, a cryogenic hold clipped to the fairing after sizing keeps the boil-off
     # of the longer dig that loop assumed.  On, the mission is solved again with
-    # the clipped hold as its ceiling, so fuel and clock describe one mission.
+    # the clipped hold as its ceiling, so fuel and clock describe one mission.  An
+    # electric stage sized on the flown fuel (`size_ep_on_flown_load`) is solved
+    # again too, or it would be sized for the hold before the clip.
     reclose_volume_capped_hold: bool = True
     # Three more (v1.37.0).
     #
@@ -715,13 +815,16 @@ class CalcConfig:
     # finds all its fuel still in the tank after the cruise home.  On, the fuel
     # for it is carried through the cruise at the propellant's own loss rate.
     model_return_coast_boiloff: bool = True
-    # Four more (v1.39.0); the first two stay off by default.
+    # Four more (v1.39.0); the first is on since calc 1.52.0, the second stays off.
     #
-    # Off, the electric stage is sized on a provisional cascade, which has no
-    # return fuel under ISRU and full-vehicle loads otherwise, and is reported
-    # as burning for `ep_target_thrust_yr` whatever it carries.  On, it is sized
-    # on the fuel the mission flies and its burn time is read from that fuel.
-    size_ep_on_flown_load:     bool  = False
+    # On, the electric stage is sized on the fuel the mission flies, its own ride
+    # included, its burn time is read from that fuel, and a mission whose stage
+    # would burn more than 1% past its time is refused.  Off, it is sized on a
+    # provisional cascade and reported as burning for `ep_target_thrust_yr`
+    # whatever it carries: with fuel made at the asteroid that cascade has no
+    # return fuel, so the stage is several times too small, and otherwise it is a
+    # full vehicle's.
+    size_ep_on_flown_load:     bool  = True
     # Off, the electric stage is one-way hardware, though the same stage is
     # sized for the return burn.  On, it flies home and is in the return mass.
     # `separate_ep_units` supersedes it when both are on.
@@ -740,7 +843,9 @@ class CalcConfig:
     # Off, the sizing loop picks one stage or two afresh on every pass, by the
     # launch mass of that pass's loads, and can hold to one that never closes
     # while the other flies.  On, each is also solved to the end on its own and
-    # the best of the three missions flies.
+    # the best of the three missions flies.  Where the stage is sized on the load
+    # it flies (`size_ep_on_flown_load`), each has a search of its own for the
+    # concentration ratio, and the better of the two flies.
     search_ep_layout:          bool  = True
     # A mission that settles over a ceiling (launch mass, feed, volume, plant)
     # is solved again at the payload that meets it, and that solve can settle a
@@ -917,7 +1022,39 @@ class CalcConfig:
     #                     $60k/kg.  Aerocapture available.
     #
     # See DELIVERY_ARCHITECTURES for what each one actually changes.
+    #
+    #   "solar_system"  - every one of them but Earth's surface, in one run (calc
+    #                     1.52.0).  Each asteroid is tried at each hub and its row
+    #                     is its best, with what it came to at the others; then
+    #                     programmes are flown to all the hubs at once, in markets
+    #                     they share (`economy.py`).  Reads Stage 2's
+    #                     `solar_system` table, which has every hub's prices.
     delivery_destination:      str   = "earth_surface"
+    # How many programmes the solar system flies, one after another, each the best
+    # of what the ones before it left.  Read at `solar_system` only.  The best ratio
+    # comes after a few; the rest show what each hub does as its market fills.
+    economy_programmes:        int   = 40
+    # How many asteroids each hub is offered: its best.  Read at `solar_system` only.
+    economy_offers:            int   = 30
+    # Where every hub's own finished result is, {} for the hub's name.  A solar system
+    # run takes each asteroid's row from them in place of flying it to all seven again:
+    # the same bytes, hours sooner.  They must be this model's, on the same catalog and
+    # settings; some are flown again to check, which can miss a setting that moves only a
+    # few missions.  "" flies everything.
+    # Read at `solar_system` only.
+    hub_results:               str   = ""
+    # How much a hub grows a year while asteroids bring it all it wants: 0.05 is 5%.
+    # One that gets half of it grows at half the rate, one that gets nothing stays as
+    # it is, and a hub twice the size wants twice of everything.  It is averaged over
+    # `programme_launch_years`, because all programmes fly in the same years, and what
+    # one programme makes a hub grow by is there for the next one.  0 is a hub that
+    # never grows.  An assumption, not a measurement: a hub pays the same whoever
+    # brings a good, so no price makes it grow.  It lies between the US space economy
+    # of 2012 to 2023, 1.3% a year after inflation (BEA, Survey of Current Business,
+    # March 2025, table 1), and a forecast from $630 billion in 2023 to $1.8 trillion
+    # in 2035, about 9% (World Economic Forum and McKinsey, 2024).  Read at
+    # `solar_system` only.
+    hub_growth_per_yr:         float = 0.05
 
     # ─── WHAT THE PER-ASTEROID SEARCH OPTIMISES  (v1.10.0) ───────────────────
     # Every search in this module, concentration ratio, vehicle, propellant,
@@ -1191,13 +1328,75 @@ class CalcConfig:
     # 10,000 g launchers live, and max_payload_accel_g is what keeps them out
     # once they are admitted.
     operational_vehicles_only: bool = True
+    # Land on the Moon or Mars with a rocket engine, which needs its own fuel
+    # carried from Earth all the way round (MMH / NTO off Stage 3's table).  An ion
+    # engine pushes with a few newtons and cannot hold up tonnes of cargo.  Off
+    # lands on the engine of the cruise, whatever it is, as calc 1.51.0.
+    land_on_rockets:           bool  = True
+    # How much of what enters the air of Mars is cargo on the ground.  0.30 is what
+    # NASA's two big rovers managed, and what the price of goods sent from Earth is
+    # worked out with (spacecost's MARS_LANDED_MASS_FRACTION), so both land alike.
+    # 0 lands the cargo on its heat shield and 800 m/s of rocket fuel instead, which
+    # is about twice as good as anything flown.  Read with `land_on_rockets`.
+    mars_landed_fraction:      float = 0.30
+    # What a kilogram of the rest costs, the shell, parachute and descent stage that
+    # are thrown away: spacecost's own mix of the three (ENTRY_SYSTEM_USD_PER_KG).
+    mars_entry_system_usd_per_kg: float = 49_976.0
+
+    # ─── FUEL DEPOTS  (calc 1.52.0) ──────────────────────────────────────────
+    # A depot in low orbit.  A ship is put together and filled there by up to this
+    # many launches, so it can leave heavier than one rocket lifts.  The search
+    # fills it with 1, 2, 4 and so on, and a mission pays for the launches it needs:
+    # each after the first costs a handover and a launch licence.  1 is one launch a
+    # ship, as calc 1.51.0.  The limit is a SCENARIO: nobody has done it at this
+    # size, and NASA's plan for people on Mars puts 7 to 12 heavy launches together
+    # (SP-2009-566).  Only rockets no other one beats are used for this, one that
+    # lifts as much, has the room and costs no more a kilogram.
+    max_launches_per_ship:     int   = 8
+    # A ship filled by several launches has a hold in as many pieces, one from each,
+    # joined in orbit as the space station's modules were.  Off, the hold comes up in
+    # one piece whatever the ship weighs.  Only a ship that stays in orbit: one that
+    # lands, or brakes in the air, needs its hold whole behind one shield.
+    hold_in_pieces:            bool  = True
+    # How much of a rocket's fairing a piece of the hold may take, beside the ship.
+    # A JUDGEMENT with no source, the model's since calc 1.0.
+    hold_fairing_share:        float = 0.25
+    # A depot where the cargo is delivered.  The ship is refitted and refuelled
+    # there and flies again, instead of a new one being built for every trip.  Its
+    # fuel, tanks, engine and arrays are bought new and pay what goods from Earth pay
+    # to get there.  Orbits only: a lander does not fly again, and nor does a ship
+    # that brakes in the air.  Off builds a ship for every trip, as calc 1.51.0.
+    reuse_ships:               bool  = True
+    # How many years of flying a ship is good for.  The oldest parts of the Space
+    # Station were built for 15 years and have been shown good for 30 (NASA OIG
+    # IG-24-020), and they were looked after by people.
+    ship_life_yr:              float = 30.0
+    # What getting a ship ready again costs, as a share of a new one.  A SCENARIO:
+    # SpaceX says under a tenth for a Falcon 9 booster, and nobody has refitted a
+    # cargo ship in orbit.
+    ship_refit_fraction:       float = 0.10
+    # How long it takes.  A SCENARIO.
+    ship_turnaround_yr:        float = 0.5
+    # RIGS ONE AFTER ANOTHER.  How many years a programme may go on sending ships.  A
+    # rig wears out after 5 loads or 15 years, and until calc 1.52.0 the programme
+    # ended with it: a bigger one flew more rigs at the same time, into the same
+    # year's market.  This lets the next rig take over.  30 years is what the Space
+    # Shuttle flew.  0 ends a programme with its first rigs, as calc 1.51.0.
+    programme_launch_years:    float = 30.0
+
+    # Who has to be able to book the rocket.  "any" flies every one that flies,
+    # including NASA's SLS and rockets whose last flights are sold.  "on_sale"
+    # drops those two kinds.  "open" also drops the ones a buyer needs the right
+    # nationality for, which is most of China's and Russia's.
+    vehicle_access:            str   = "on_sale"
     # v1.11.0.  Module 3 v1.9.0 grew the propellant table from 7 rows to 40,
     # and 17 of the additions are development or concept hardware: nuclear
     # thermal, VASIMR, fusion, an Orion pulse drive.  Left ungated, a search
     # that maximises profit flies every asteroid on the Orion drive.  This
     # mirrors `operational_vehicles_only` exactly: True keeps the search to
-    # propellants that have actually moved a spacecraft.  Retired rows
-    # (mercury ion) are excluded either way.
+    # propellants that have actually moved a spacecraft, and those that
+    # `allow_development_hardware` adds.  Retired rows (mercury ion) are excluded
+    # either way.
     operational_propellants_only: bool = True
 
     # ─── DISPLAY ─────────────────────────────────────────────────────────────
@@ -1353,4 +1552,4 @@ class CalcConfig:
     #                                       measured to say so
     #     versions.md > Module changelogs   this module's own stamp-by-stamp
     #                                       record: Stage 4 changelog
-    pipeline_version: str = "1.51.0"
+    pipeline_version: str = "1.52.0"

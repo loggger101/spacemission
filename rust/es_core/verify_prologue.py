@@ -49,7 +49,7 @@ def prologue_inputs(mass_cascade, vehicle, propellant, ops_df, config,
                     mission_duration_yr, processing_power_w=0.0, stay_yr=0.0,
                     isru_return=None, ep_power_w=0.0, power_source="solar",
                     cadence_yr=None, rig_trips=None, plant_rated_per_w=1.0,
-                    ep_rated_per_w=1.0):
+                    ep_rated_per_w=1.0, p_ship_back=1.0):
     """The keywords `es_core.mission_cost_prologue` reads: each value is what
     Python's `_mission_cost_prologue` reads, after the conversion it applies
     (`float()`, `.get(..., default)`, truthiness), or the raw value where it
@@ -85,6 +85,16 @@ def prologue_inputs(mass_cascade, vehicle, propellant, ops_df, config,
         plant_rated_per_w=float(plant_rated_per_w),
         ep_rated_per_w=float(ep_rated_per_w),
         needs_lander=bool(arch.get("needs_lander")),
+        landing=(None if getattr(config, "_landing", None) is None
+                 else tuple(map(float, config._landing[:3]))),
+        m_payload=float(mc.get("max_payload_kg", 0.0)),
+        launches=int(mc.get("launches", 1)),
+        k_ret=float(mc.get("k_ret", 0.0)), r_ret=float(mc.get("r_ret", 0.0)),
+        p_ship_back=float(p_ship_back),
+        freight=getattr(config, "_freight", None),
+        ship_life_yr=float(config.ship_life_yr),
+        ship_turnaround_yr=float(config.ship_turnaround_yr),
+        ship_refit_fraction=float(config.ship_refit_fraction),
         returns_to_earth=bool(arch["returns_to_earth"]),
         charge_insurance=bool(config.charge_insurance),
         charge_tanker_flights=bool(config.charge_tanker_flights),
@@ -199,10 +209,27 @@ FLOAT_KEYS = ("m_launch", "m_outbound_prop", "m_return_prop", "refinery_kg",
               "mission_duration_yr", "processing_power_w", "stay_yr", "ep_power_w",
               "plant_rated_per_w", "ep_rated_per_w", "isru_processing_usd_per_kg",
               "mining_hardware_kg", "nre_recurring_overlap_fraction",
-              "contingency_fraction", "learning_curve_rate", "m_at_asteroid_strict")
+              "contingency_fraction", "learning_curve_rate", "m_at_asteroid_strict",
+              "k_ret", "r_ret", "p_ship_back", "freight", "ship_life_yr",
+              "ship_turnaround_yr", "ship_refit_fraction")
 FLAG_KEYS = ("isru_return", "power_is_rtg", "charge_insurance", "charge_tanker_flights",
              "escape_direct_launch", "apply_wacc_compounding", "model_repeat_manifest",
              "model_learning_curve")
+
+
+def past_counting(kw):
+    """Whether a reflown ship's trips or launches out are no count of 64 bits, which
+    Python has and Rust hands back: a life or a turnaround nobody could set."""
+    if kw["freight"] is None or not kw["model_repeat_manifest"]:
+        return False
+    away = kw["mission_duration_yr"] + kw["ship_turnaround_yr"]
+    cadence = kw["stay_yr"] if kw["cadence_yr"] is None else max(0.0, kw["cadence_yr"])
+    try:
+        return not (abs(kw["ship_life_yr"] / away) < 2.0 ** 53
+                    and math.isfinite(kw["ship_turnaround_yr"])
+                    and abs(away / cadence) < 2.0 ** 53)
+    except ZeroDivisionError:
+        return True
 
 
 def oracle(kw, base_config):
@@ -212,7 +239,9 @@ def oracle(kw, base_config):
     mc = {"m_launch": kw["m_launch"], "m_outbound_prop": kw["m_outbound_prop"],
           "m_return_prop": kw["m_return_prop"], "refinery_kg": kw["refinery_kg"],
           "isru_plant_kg": kw["isru_plant_kg"], "m_dry_return": kw["m_dry_return"],
-          "m_tank_return": kw["m_tank_return"], "m_tps": kw["m_tps"]}
+          "m_tank_return": kw["m_tank_return"], "m_tps": kw["m_tps"],
+          "max_payload_kg": kw["m_payload"], "launches": kw["launches"],
+          "k_ret": kw["k_ret"], "r_ret": kw["r_ret"]}
     if kw["m_tank_outbound_strict"] is not None:
         mc["m_tank_outbound"] = kw["m_tank_outbound_strict"]
     if kw["m_at_asteroid_strict"] is not None:
@@ -232,8 +261,13 @@ def oracle(kw, base_config):
               "nre_recurring_overlap_fraction", "contingency_fraction",
               "apply_wacc_compounding", "model_repeat_manifest", "model_learning_curve",
               "learning_curve_rate", "model_programme_calendar",
-              "nre_amortization_missions", "model_rig_calendar_cadence"):
+              "nre_amortization_missions", "model_rig_calendar_cadence",
+              "ship_life_yr", "ship_turnaround_yr", "ship_refit_fraction"):
         setattr(cfg, k, kw[k])
+    cfg._freight = kw["freight"]
+    # the three figures the prologue reads; what else a stage holds is for its burn
+    cfg._landing = (None if kw["landing"] is None else calc.Landing(
+        *kw["landing"], 0.0, None, ""))
     cfg.delivery_destination = dest
     saved = calc._ops_cost_constants
     calc._ops_cost_constants = lambda _df: kw["ops"]
@@ -245,7 +279,8 @@ def oracle(kw, base_config):
                            power_source="rtg" if kw["power_is_rtg"] else "solar",
                            cadence_yr=kw["cadence_yr"], rig_trips=kw["rig_trips"],
                            plant_rated_per_w=kw["plant_rated_per_w"],
-                           ep_rated_per_w=kw["ep_rated_per_w"]))
+                           ep_rated_per_w=kw["ep_rated_per_w"],
+                           p_ship_back=kw["p_ship_back"]))
     except Exception as e:     # noqa: BLE001  (Python's raise is the answer)
         return ("raised", type(e).__name__)
     finally:
@@ -259,7 +294,8 @@ def fuzz(argv):
     rnd = random.Random(20261209)
     base = calc.CONFIG
     n = dict(cases=0, match=0, mismatch=0, answered_where_raised=0,
-             back_raised=0, back_nan=0, back_pow_inf=0, back_unexplained=0, skipped=0)
+             back_raised=0, back_nan=0, back_pow_inf=0, back_count=0,
+             back_unexplained=0, skipped=0)
     shown = []
     for _ in range(count):
         kw = dict(rnd.choice(recs)[0])
@@ -270,6 +306,8 @@ def fuzz(argv):
             elif r < 0.9:
                 f = rnd.choice(FLAG_KEYS)
                 kw[f] = not kw[f]
+            elif r < 0.92:
+                kw["launches"] = rnd.choice((1, 2, 5, 8))
             elif r < 0.95:
                 kw["m_tank_outbound_strict"] = None
                 kw["m_tank_outbound"] = 0.0
@@ -296,9 +334,10 @@ def fuzz(argv):
             pow_inf = (kw["apply_wacc_compounding"]
                        and not (isinstance(kw["mission_duration_yr"], float)
                                 and math.isfinite(kw["mission_duration_yr"])))
-            n["back_nan" if has_nan(py) else "back_pow_inf" if pow_inf
-              else "back_unexplained"] += 1
-            if not has_nan(py) and not pow_inf and len(shown) < 3:
+            why = ("back_nan" if has_nan(py) else "back_pow_inf" if pow_inf
+                   else "back_count" if past_counting(kw) else "back_unexplained")
+            n[why] += 1
+            if why == "back_unexplained" and len(shown) < 3:
                 shown.append(["handed back, unexplained: " + ", ".join(
                     "%s=%r" % (k, kw[k]) for k in FLOAT_KEYS)])
             continue
@@ -313,7 +352,8 @@ def fuzz(argv):
           "%(match)d identical, %(mismatch)d differing, %(answered_where_raised)d "
           "answered where Python raised; handed back %(back_raised)d where Python "
           "raised, %(back_nan)d where it answered a NaN, %(back_pow_inf)d on `**` "
-          "with an infinite exponent, %(back_unexplained)d unexplained" % n)
+          "with an infinite exponent, %(back_count)d on a count of trips past 64 bits, "
+          "%(back_unexplained)d unexplained" % n)
     for d in shown:
         print("   ", "; ".join(d))
     ok = (n["cases"] > 0 and n["mismatch"] == 0 and n["answered_where_raised"] == 0

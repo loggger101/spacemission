@@ -31,8 +31,9 @@
 //! with no crossing.  Inputs it cannot read exactly leave the callbacks in
 //! charge; both are correct.
 
-use crate::{exact_small_int, py_div, py_exp, py_max, py_min, solve, to_dict, Outcome};
-use crate::cargo;
+use crate::{exact_small_int, py_div, py_max, py_min, solve, to_dict, Outcome};
+use crate::cargo::{self, Hold};
+use crate::repeats;
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyList, PyString, PyTuple};
@@ -47,9 +48,10 @@ pub const KIND_REFIT_PLANT: u8 = 4;
 /// v1.28.0 constants, asserted equal to calc's at construction.
 const DAMP_MIN_STEP: f64 = 1.0 / 1024.0;
 const DAMP_EXTRA_PASSES: u32 = 36;
+const DAMP_MOST_PASSES: u32 = 156;
 
 // Float inputs, by the name calc.py passes them under (`name=name`).
-const F_NAMES: [&str; 49] = [
+pub(crate) const F_NAMES: [&str; 49] = [
     "leo_cap", "isp_s_val", "dv_out_m_s", "dv_ret_stored", "dv_ret_eff",
     "tps_frac", "tank_frac", "structure_frac", "structure_frac_eff",
     "mineable_kg", "throughput_cap_kg", "window_wait_yr", "stay_est_yr",
@@ -77,7 +79,7 @@ const F_INT_OK: [&str; 19] = [
     "water_wh", "plant_w_per_kg", "rtg_max_power_w", "mining_hardware_kg",
     "return_vehicle_dry_kg",
 ];
-const B_NAMES: [&str; 19] = [
+pub(crate) const B_NAMES: [&str; 19] = [
     "models_boiloff", "is_electric", "isru", "beneficiate", "power_is_rtg",
     "damp", "relax", "carry_ep_home", "model_isru_feed_budget",
     "size_ep_on_flown_load", "model_raw_excavation_power",
@@ -184,12 +186,49 @@ fn slot(name: &str) -> Option<Slot> {
     })
 }
 
+/// `refinery` as calc holds it: `(per_phase, raw Wh/kg)`, and with rock taken
+/// apart `cargo.Rock` as a third.
+pub(crate) type Refinery = (Vec<(String, f64)>, f64, Option<cargo::Rock>);
+
+pub(crate) fn read_refinery(r: &Bound<'_, PyAny>) -> Option<Refinery> {
+    let num = |v: &Bound<'_, PyAny>| v.downcast_exact::<PyFloat>().ok().map(|x| x.value());
+    let pairs = |v: &Bound<'_, PyAny>| -> Option<Vec<(String, f64)>> {
+        let d = v.downcast_exact::<PyDict>().ok()?;
+        let mut m = Vec::with_capacity(d.len());
+        for (k, val) in d.iter() {
+            m.push((k.downcast_exact::<PyString>().ok()?.to_str().ok()?.to_owned(), num(&val)?));
+        }
+        Some(m)
+    };
+    let t = r.downcast_exact::<PyTuple>().ok()?;
+    let rock = match t.len() {
+        2 => None,
+        3 => {
+            // a NamedTuple, so not exactly a tuple
+            let k = t.get_item(2).ok()?;
+            let k = k.downcast::<PyTuple>().ok()?;
+            if k.len() != 6 {
+                return None;
+            }
+            let at = |i: usize| num(&k.get_item(i).ok()?);
+            let fracs = pairs(&k.get_item(0).ok()?)?;
+            if fracs.iter().any(|(_, f)| !(*f > 0.0)) {
+                return None;
+            }
+            Some(cargo::Rock { fracs, made: at(1)?, wh_per_kg: at(2)?, load: at(3)?,
+                               raw_work: at(4)?, raw_cold: at(5)? })
+        }
+        _ => return None,
+    };
+    Some((pairs(&t.get_item(0).ok()?)?, num(&t.get_item(1).ok()?)?, rock))
+}
+
 /// The knapsack's inputs, read once per `run`: `(refinery, phases, recovery)`
 /// exactly as calc's two callbacks close over them.
 #[derive(Debug)]
 pub(crate) struct Native {
     phases: Vec<(String, f64, f64)>,
-    refinery: Option<(Vec<(String, f64)>, f64)>,
+    refinery: Option<Refinery>,
     recovery: f64,
     /// `cargo::by_price`'s permutation of `phases`, sorted once (M7): the
     /// same stable sort on the same prices, so the same order
@@ -198,6 +237,19 @@ pub(crate) struct Native {
     rates: Vec<f64>,
     /// `rates` in `order`'s order: `rates_o[j]` is `rates[order[j]]` (M10)
     rates_o: Vec<f64>,
+}
+
+impl Native {
+    /// What refining a phase takes, by name, and a kilogram of raw rock, in Wh/kg.
+    pub(crate) fn refining(&self) -> Option<(impl Fn(&str) -> f64 + Copy + '_, f64)> {
+        let (per, raw, _) = self.refinery.as_ref()?;
+        Some((move |name: &str| per.iter().find(|(k, _)| k == name).map_or(0.0, |(_, v)| *v), *raw))
+    }
+
+    /// The rock taken apart, where it is.
+    pub(crate) fn rock(&self) -> Option<&cargo::Rock> {
+        self.refinery.as_ref()?.2.as_ref()
+    }
 }
 
 fn read_native(v: &Bound<'_, PyAny>) -> Option<Native> {
@@ -212,18 +264,7 @@ fn read_native(v: &Bound<'_, PyAny>) -> Option<Native> {
     let refinery = if r.is_none() {
         None
     } else {
-        let rt = r.downcast_exact::<PyTuple>().ok()?;
-        if rt.len() != 2 {
-            return None;
-        }
-        let d = rt.get_item(0).ok()?;
-        let d = d.downcast_exact::<PyDict>().ok()?;
-        let mut m = Vec::with_capacity(d.len());
-        for (k, val) in d.iter() {
-            let k = k.downcast_exact::<PyString>().ok()?.to_str().ok()?.to_owned();
-            m.push((k, val.downcast_exact::<PyFloat>().ok()?.value()));
-        }
-        Some((m, rt.get_item(1).ok()?.downcast_exact::<PyFloat>().ok()?.value()))
+        Some(read_refinery(&r)?)
     };
     let p = t.get_item(1).ok()?;
     let mut phases = Vec::new();
@@ -251,7 +292,7 @@ fn read_native(v: &Bound<'_, PyAny>) -> Option<Native> {
     // M7: the rate `hold`'s scan would find for each phase: the first key
     // equal to its name, else 0.0
     let rates: Vec<f64> = phases.iter().map(|(name, _, _)| match &refinery {
-        Some((m, _)) => m.iter().find(|(k, _)| k == name).map(|(_, v)| *v).unwrap_or(0.0),
+        Some((m, _, _)) => m.iter().find(|(k, _)| k == name).map(|(_, v)| *v).unwrap_or(0.0),
         None => 0.0,
     }).collect();
     let rates_o = order.iter().map(|&i| rates[i]).collect();
@@ -274,10 +315,10 @@ impl<'a> NativeView<'a> {
         NativeView { n, ordered }
     }
     /// `_hold_refining(refinery, phases, p, f, beneficiate, recovery)`.
-    fn hold(&self, p: f64, f: f64, beneficiate: bool) -> Step<(f64, Option<f64>)> {
+    fn hold(&self, p: f64, f: f64, beneficiate: bool) -> Step<Hold> {
         let r = match &self.n.refinery {
             None => cargo::hold_refining(None, &self.ordered, p, f, beneficiate, self.n.recovery),
-            Some((m, raw)) => {
+            Some((m, raw, rock)) => {
                 // M7: a phase's name is the handle's own string, so its address
                 // finds its rate; any other name scans as before
                 // M10: the knapsack asks for its mix's phases in the order it
@@ -303,10 +344,10 @@ impl<'a> NativeView<'a> {
                     }
                     m.iter().find(|(k, _)| k == name).map(|(_, v)| *v).unwrap_or(0.0)
                 };
-                cargo::hold_refining(Some((&per, *raw)), &self.ordered, p, f, beneficiate, self.n.recovery)
+                cargo::hold_refining(Some((&per, *raw, rock.as_ref())), &self.ordered, p, f, beneficiate, self.n.recovery)
             }
         };
-        Ok(r.filter(|(wh, w)| !wh.is_nan() && !w.is_some_and(|v| v.is_nan())))
+        Ok(r.filter(|h| !h.is_nan()))
     }
     /// `float(optimal_payload_mix(p, f, phases, recovery, want_phase="water"))`.
     fn water(&self, p: f64, f: f64) -> Step<f64> {
@@ -359,9 +400,30 @@ const fn konst_eq(a: &str, b: &str) -> bool {
     true
 }
 
-fn b_idx(name: &str) -> usize {
-    B_NAMES.iter().position(|n| *n == name).unwrap()
+/// A name's place in a table; no such name does not compile where it is asked of a constant.
+pub(crate) const fn place(names: &[&str], name: &str) -> usize {
+    let mut i = 0;
+    while !konst_eq(names[i], name) {
+        i += 1;
+    }
+    i
 }
+
+/// `fill`: a struct's fields into the slots of the loop's inputs that have their names.
+macro_rules! fills {
+    ($name:ident { $($f:ident),* $(,)? } { $($b:ident),* $(,)? }) => {
+        impl $name {
+            pub(crate) fn fill(&self, x: &mut crate::sizing::In) {
+                $(x.f[const { crate::sizing::place(&crate::sizing::F_NAMES, stringify!($f)) }] = self.$f;)*
+                $(x.b[const { crate::sizing::place(&crate::sizing::B_NAMES, stringify!($b)) }] = self.$b;)*
+            }
+            /// how many slots it fills
+            #[cfg(test)]
+            pub(crate) const SLOTS: (usize, usize) = ([$(stringify!($f)),*].len(), [$(stringify!($b)),*].len());
+        }
+    };
+}
+pub(crate) use fills;
 
 /// Python's `min(a, b, c)`: left to right, first minimal wins.
 #[inline(always)]
@@ -445,8 +507,8 @@ impl Cascade {
 }
 
 pub(crate) struct In {
-    f: [f64; F_NAMES.len()],
-    b: [bool; B_NAMES.len()],
+    pub(crate) f: [f64; F_NAMES.len()],
+    pub(crate) b: [bool; B_NAMES.len()],
     payload_cap: Option<f64>,
 }
 
@@ -581,15 +643,16 @@ fn py_sqrt(x: f64) -> Option<f64> {
 
 /// `_ep_units_kg` (calc 1.47.0, `separate_ep_units`, rc-246): two units, one
 /// per leg, or the one shared stage flown home, whichever costs less launch
-/// mass; `hold_one` and `hold_two` (calc 1.50.0) hold the choice for the whole
-/// solve.  `m_out`, `m_ret` are the loads it reads off its cascade argument
+/// mass; `layout` is (one held, two held), calc 1.50.0's choice for a whole
+/// solve or `_stage_on_flown_load`'s for one pass.  `m_out`, `m_ret` are the loads it reads off its cascade argument
 /// (`dict(cascade, **flown)` on the flown-load path), `k_ret`, `r_ret` that
-/// cascade's.  Returns (ep_system_kg, ep_power_w, ep_thrust_n, ep_thrust_yr,
+/// cascade's; `bare` is `m_ret` less the fuel the return unit takes for itself
+/// (calc 1.52.0).  Returns (ep_system_kg, ep_power_w, ep_thrust_n, ep_thrust_yr,
 /// return_share).
 #[allow(clippy::too_many_arguments)]
 fn ep_units(
     g0: f64, m_out: f64, m_ret: f64, k_ret: f64, r_ret: f64,
-    tps: f64, tank: f64, isru: bool, x: &In,
+    tps: f64, tank: f64, isru: bool, layout: (bool, bool), bare: Option<f64>, x: &In,
 ) -> Option<(f64, f64, f64, f64, f64)> {
     let total_t = x.f[idx!("ep_target_thrust_yr")];
     if m_out <= 0.0 || m_ret <= 0.0 || total_t <= 0.0 {
@@ -597,18 +660,31 @@ fn ep_units(
         // `1.0 if m_out <= 0.0 < m_ret else 0.0`
         return Some((kg, w, n, yr, if m_out <= 0.0 && 0.0 < m_ret { 1.0 } else { 0.0 }));
     }
+    let (hold_one, hold_two) = layout;
+    if hold_one {
+        // Python works both out: with every load and time positive nothing in two
+        // units can raise that one does not
+        let (kg, w, n, yr) = ep_stage(g0, m_out, m_ret, x)?;
+        return Some((kg, w, n, yr, 1.0));
+    }
     let w_ret = 1.0 + tps
         + ((tank + (if isru { 0.0 } else { 1.0 })) * k_ret * (1.0 + tps) * (r_ret - 1.0));
     let a_out = py_sqrt(m_out)?;
-    let a_ret = py_sqrt(w_ret * m_ret)?;
+    let a_ret = match bare {
+        Some(b) if b > 0.0 => m_ret * py_sqrt(py_div(w_ret, b)?)?,
+        _ => py_sqrt(w_ret * m_ret)?,
+    };
     let t_out = py_div(total_t * a_out, a_out + a_ret)?;
     let t_ret = total_t - t_out;
     let (out_kg, out_w, out_n) = ep_leg(g0, m_out, t_out, x)?;
     let (ret_kg, ret_w, ret_n) = ep_leg(g0, m_ret, t_ret, x)?;
     let total_kg = out_kg + ret_kg;
     let (shared_kg, shared_w, shared_n, shared_yr) = ep_stage(g0, m_out, m_ret, x)?;
-    let (hold_one, hold_two) = (x.b[b_idx("hold_one")], x.b[b_idx("hold_two")]);
-    if hold_one || (!hold_two && w_ret * shared_kg <= out_kg + w_ret * ret_kg) {
+    let lighter = !hold_two && w_ret * shared_kg <= out_kg + w_ret * ret_kg;
+    if !hold_two {
+        repeats::saw(if lighter { repeats::ONE_STAGE } else { repeats::TWO_STAGES });
+    }
+    if lighter {
         return Some((shared_kg, shared_w, shared_n, shared_yr, 1.0));
     }
     let share = if total_kg > 0.0 { py_div(ret_kg, total_kg)? } else { 0.0 };
@@ -631,6 +707,73 @@ fn flown_prop(
     (out_load * k_out * (c.r_out() - 1.0), return_prop)
 }
 
+type Stage = (f64, f64, f64, f64, f64);
+
+/// `_stage_on_flown_load` (calc 1.52.0): the stage that flies this payload and
+/// itself.  `Some(None)` where no stage can push itself; `None` hands the loop
+/// back to Python.  `STAGE_RTOL` and `STAGE_SOLVES` are its two constants.
+const STAGE_RTOL: f64 = 1e-6;
+const STAGE_SOLVES: u32 = 30;
+
+/// `calc._unit_ride_kg`: the return fuel a unit of `unit_kg` takes for itself.
+#[inline]
+fn unit_ride_kg(c: &Cascade, tps: f64, unit_kg: f64) -> f64 {
+    c.k_ret() * (1.0 + tps) * (c.r_ret() - 1.0) * unit_kg
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_on_flown_load(
+    payload_kg: f64, others_kg: f64, vehicle_dry_kg: f64, structure_frac: f64,
+    tps: f64, tank: f64, c: &Cascade, isru: bool,
+    stage: &dyn Fn(f64, f64, f64) -> Option<Stage>,
+) -> Option<Option<Stage>> {
+    let back = c.k_ret() * (1.0 + tps) * (c.r_ret() - 1.0);
+    let push = c.k_out() * (c.r_out() - 1.0);
+    let drag = 1.0 + tps + (tank + (if isru { 0.0 } else { 1.0 })) * back;
+    let (mut left, mut home) = (0.0f64, 0.0f64);
+    let (mut bare_out, mut bare_ret) = (0.0f64, 0.0f64);
+    for tries in 0..STAGE_SOLVES {
+        let (m_out, m_ret) = flown_prop(
+            payload_kg, others_kg + left, vehicle_dry_kg + home, structure_frac,
+            tps, tank, c, isru);
+        if tries == 0 {
+            (bare_out, bare_ret) = (m_out, m_ret);
+        }
+        let got = stage(m_out, m_ret, bare_ret)?;
+        let (kg, share) = (got.0, got.4);
+        if (kg - (left + home)).abs() <= STAGE_RTOL * kg
+            && (kg * share - home).abs() <= STAGE_RTOL * kg {
+            return Some(Some(got));
+        }
+        if !(0.0 < share && share < 1.0) {
+            let per_fuel = py_div(kg, m_out + m_ret)?;
+            // `if share`: any share but 0.0 flies home
+            let burns = if share != 0.0 { push * drag + back } else { push };
+            if !(per_fuel * burns < 1.0) {
+                return Some(None);
+            }
+            let both = per_fuel * (bare_out + bare_ret) / (1.0 - per_fuel * burns);
+            (left, home) = if share != 0.0 { (0.0, both) } else { (both, 0.0) };
+            continue;
+        }
+        let per_ret = py_div(kg * share, m_ret)?;
+        let per_out = py_div(kg * (1.0 - share), m_out)?;
+        let whole = py_div(per_out * per_ret, per_out + per_ret)?;
+        let spare = 1.0 - whole * push - whole * back;
+        if !(spare > 0.0) {
+            return Some(None);
+        }
+        let q = whole * bare_ret;
+        let v = py_sqrt(py_div(
+            whole * q * (bare_out + push * drag * q / spare),
+            drag * (whole * push / spare + 1.0),
+        )?)?;
+        home = (v + q) / spare;
+        left = py_div(whole * home * (bare_out + push * drag * home), v)?;
+    }
+    Some(None)
+}
+
 fn blend(base: &[f64; 7], target: &[f64; 7], step: f64) -> [f64; 7] {
     let mut out = [0.0; 7];
     for i in 0..7 {
@@ -648,23 +791,24 @@ fn call_cargo_water(cb: &Bound<'_, PyAny>, p: f64, f: f64) -> Step<f64> {
     Ok(r.downcast_exact::<PyFloat>().ok().map(|v| v.value()))
 }
 
-fn call_hold_refining(cb: &Bound<'_, PyAny>, p: f64, f: f64) -> Step<(f64, Option<f64>)> {
+fn call_hold_refining(cb: &Bound<'_, PyAny>, p: f64, f: f64) -> Step<Hold> {
     let r = cb.call1((p, f))?;
     let Ok(t) = r.downcast_exact::<PyTuple>() else { return Ok(None) };
-    if t.len() != 2 {
+    if t.len() != 4 {
         return Ok(None);
     }
-    let Ok(wh) = t.get_item(0)?.downcast_exact::<PyFloat>().map(|v| v.value()) else {
+    let num = |i: usize| -> Step<f64> {
+        Ok(t.get_item(i)?.downcast_exact::<PyFloat>().ok().map(|v| v.value()))
+    };
+    let (Some(wh), Some(work_kg), Some(cold_kg)) = (num(0)?, num(2)?, num(3)?) else {
         return Ok(None);
     };
-    let w = t.get_item(1)?;
-    if w.is_none() {
-        return Ok(Some((wh, None)));
-    }
-    match w.downcast_exact::<PyFloat>() {
-        Ok(v) => Ok(Some((wh, Some(v.value())))),
-        Err(_) => Ok(None),
-    }
+    let water = if t.get_item(1)?.is_none() {
+        None
+    } else {
+        match num(1)? { Some(v) => Some(v), None => return Ok(None) }
+    };
+    Ok(Some(Hold { wh, water, work_kg, cold_kg }))
 }
 
 /// The loop, statement for statement.  Comments name the Python line it is.
@@ -674,7 +818,7 @@ fn run_loop(
     native: Option<&NativeView<'_>>,
 ) -> PyResult<Exit> {
     let f = |n: usize| x.f[n];
-    let bv = |n: &str| x.b[b_idx(n)];
+    macro_rules! bv { ($n:literal) => { x.b[const { place(&B_NAMES, $n) }] } }
     let isp = f(idx!("isp_s_val"));
     let tps = f(idx!("tps_frac"));
     let tank = f(idx!("tank_frac"));
@@ -685,9 +829,10 @@ fn run_loop(
     let target_ratio = f(idx!("target_ratio"));
     let floor_yr = f(idx!("station_keeping_floor_yr"));
     let mine_rate = f(idx!("mine_rate_kg_per_day"));
-    let (isru, beneficiate, is_electric) = (bv("isru"), bv("beneficiate"), bv("is_electric"));
-    let (damp, relax) = (bv("damp"), bv("relax"));
-    let separate_ep = bv("separate_ep");
+    let (isru, beneficiate, is_electric) = (bv!("isru"), bv!("beneficiate"), bv!("is_electric"));
+    let (damp, relax) = (bv!("damp"), bv!("relax"));
+    let separate_ep = bv!("separate_ep");
+    let held = (bv!("hold_one"), bv!("hold_two"));
     let isru_plant_rate = f(idx!("isru_plant_rate"));
     let containment_per_kg = f(idx!("containment_per_kg"));
 
@@ -698,10 +843,10 @@ fn run_loop(
     let mut pass_limit: u32 = 12;
     while passes < pass_limit {
         passes += 1;
-        if bv("models_boiloff") {
+        if bv!("models_boiloff") {
             let hold_yr = f(idx!("outbound_yr")) + st.stay_est_yr;
-            let bf = tryf!(py_exp(f(idx!("boiloff_pct")) / 100.0 * hold_yr * 365.25));
-            let r_ret_raw = tryf!(py_exp(tryf!(py_div(f(idx!("dv_ret_stored")), isp * g0))));
+            let bf = tryf!(crate::py_exp_at(2, f(idx!("boiloff_pct")) / 100.0 * hold_yr * 365.25));
+            let r_ret_raw = tryf!(crate::py_exp_at(3, tryf!(py_div(f(idx!("dv_ret_stored")), isp * g0))));
             let r_ret_eff = 1.0 + (r_ret_raw - 1.0) * bf;
             st.boiloff_factor = bf;
             st.dv_ret_eff = isp * g0 * tryf!(py_log(r_ret_eff));
@@ -716,7 +861,7 @@ fn run_loop(
             + st.ep_system_kg + st.refinery_kg + plant_kg;
         st.carried_ep_kg = if separate_ep {
             st.ep_system_kg * st.ep_ret_share
-        } else if bv("carry_ep_home") {
+        } else if bv!("carry_ep_home") {
             st.ep_system_kg
         } else {
             0.0
@@ -755,7 +900,10 @@ fn run_loop(
         let mut new_ep_share = st.ep_ret_share;
         if is_electric && separate_ep {
             let (mo, mr) = c.props();
-            let r = tryf!(ep_units(g0, mo, mr, c.k_ret(), c.r_ret(), tps, tank, isru, x));
+            let bare = bv!("size_ep_on_flown_load")
+                .then(|| mr - unit_ride_kg(c, tps, st.carried_ep_kg));
+            let r = tryf!(ep_units(g0, mo, mr, c.k_ret(), c.r_ret(), tps, tank, isru,
+                                   held, bare, x));
             new_ep_kg = r.0;
             (st.ep_power_watts, st.ep_thrust_n, st.ep_thrust_yr) = (r.1, r.2, r.3);
             new_ep_share = r.4;
@@ -785,12 +933,13 @@ fn run_loop(
             new_isru_prop = (trial_payload + st.return_dry_kg
                              + st.structure_frac_eff * trial_payload)
                 * (1.0 + tps) * (r_ret - 1.0);
-            if bv("model_isru_feed_budget") {
+            if bv!("model_isru_feed_budget") {
                 new_isru_prop *= c.k_ret();
             }
             new_isru_feed = new_isru_prop * f(idx!("isru_feed_per_kg_prop"));
             if new_isru_feed >= thr_cap || new_isru_feed >= mineable {
-                if bv("model_isru_feed_budget") {
+                if bv!("model_isru_feed_budget") {
+                    repeats::saw(repeats::RATIO);
                     return Ok(Exit::RefitFeed(
                         trial_payload, new_isru_feed,
                         if beneficiate { target_ratio } else { 1.0 }));
@@ -799,28 +948,46 @@ fn run_loop(
             }
         }
 
-        if is_electric && bv("size_ep_on_flown_load") {
+        let lifts_less = trial_payload < c.max_payload();
+        if is_electric && bv!("size_ep_on_flown_load") && (isru || lifts_less) {
+            // `_stage(fuel, layout)`: the flown loads, the cascade's k_ret, r_ret
+            let stage = |mo: f64, mr: f64, bare: f64, layout: (bool, bool)| -> Option<Stage> {
+                if separate_ep {
+                    ep_units(g0, mo, mr, c.k_ret(), c.r_ret(), tps, tank, isru, layout, Some(bare), x)
+                } else {
+                    let r = ep_stage(g0, mo, mr, x)?;
+                    Some((r.0, r.1, r.2, r.3, if bv!("carry_ep_home") { 1.0 } else { 0.0 }))
+                }
+            };
             let (mo, mr) = flown_prop(
                 trial_payload, st.hardware_est_kg - st.carried_ep_kg, st.return_dry_kg,
                 st.structure_frac_eff, tps, tank, c, isru);
+            let mut sized =
+                tryf!(stage(mo, mr, mr - unit_ride_kg(c, tps, st.carried_ep_kg), held));
+            if lifts_less {
+                let layout = if sized.4 == 1.0 { (true, false) } else { (false, true) };
+                sized = match tryf!(stage_on_flown_load(
+                    trial_payload, st.hardware_est_kg - st.ep_system_kg,
+                    f(idx!("return_vehicle_dry_kg")), st.structure_frac_eff, tps, tank,
+                    c, isru, &|mo, mr, b| stage(mo, mr, b, layout),
+                )) {
+                    Some(v) => v,
+                    None => return Ok(Exit::Refuse),
+                };
+            }
+            new_ep_kg = sized.0;
+            (st.ep_power_watts, st.ep_thrust_n, st.ep_thrust_yr) = (sized.1, sized.2, sized.3);
             if separate_ep {
-                // `_ep_units_kg(dict(cascade, **flown), ...)`: the flown
-                // loads, the cascade's k_ret and r_ret
-                let r = tryf!(ep_units(g0, mo, mr, c.k_ret(), c.r_ret(), tps, tank, isru, x));
-                new_ep_kg = r.0;
-                (st.ep_power_watts, st.ep_thrust_n, st.ep_thrust_yr) = (r.1, r.2, r.3);
-                new_ep_share = r.4;
-            } else {
-                let r = tryf!(ep_stage(g0, mo, mr, x));
-                new_ep_kg = r.0;
-                (st.ep_power_watts, st.ep_thrust_n, st.ep_thrust_yr) = (r.1, r.2, r.3);
+                new_ep_share = sized.4;
             }
         }
 
         let trial_feed = if beneficiate {
-            py_min3(trial_payload * target_ratio,
-                    py_max(0.0, thr_cap - new_isru_feed),
-                    py_max(0.0, mineable - new_isru_feed))
+            let (dug, there) = (py_max(0.0, thr_cap - new_isru_feed), py_max(0.0, mineable - new_isru_feed));
+            if !(trial_payload * target_ratio >= py_min(dug, there)) {
+                repeats::saw(repeats::RATIO);
+            }
+            py_min3(trial_payload * target_ratio, dug, there)
         } else {
             trial_payload
         };
@@ -834,7 +1001,7 @@ fn run_loop(
         let trial_dur = py_max(md, floor_yr);
 
         let mut ppw = 0.0;
-        if beneficiate || isru || bv("model_raw_excavation_power") {
+        if beneficiate || isru || bv!("model_raw_excavation_power") {
             // processing_power_w
             let feed = trial_feed + new_isru_feed;
             let conc = if beneficiate { trial_payload } else { 0.0 };
@@ -846,9 +1013,9 @@ fn run_loop(
                 tryf!(py_div(e, trial_dur * 365.25 * 24.0))
             };
         }
-        let need_cargo_water = bv("model_water_liberation")
-            || (bv("model_volatile_containment") && containment_per_kg > 0.0);
-        let (trial_refine_wh, hold_water) = if bv("has_refinery") {
+        let need_cargo_water = bv!("model_water_liberation")
+            || (bv!("model_volatile_containment") && containment_per_kg > 0.0);
+        let hold = if bv!("has_refinery") {
             match native {
                 Some(nv) => {
                     st.knap_native += 1;
@@ -860,8 +1027,10 @@ fn run_loop(
                 }
             }
         } else {
-            (0.0, None)   // `_hold_refining(None, ...)` is (0.0, None)
+            // `_hold_refining(None, ...)`
+            Hold { wh: 0.0, water: None, work_kg: trial_payload, cold_kg: 0.0 }
         };
+        let (trial_refine_wh, hold_water) = (hold.wh, hold.water);
         st.hold_water = Some(hold_water);
         let trial_cargo_water = if need_cargo_water {
             match hold_water {
@@ -871,7 +1040,7 @@ fn run_loop(
                     if trial_payload <= 0.0 {
                         0.0
                     } else if beneficiate {
-                        if !bv("has_phases") {
+                        if !bv!("has_phases") {
                             0.0
                         } else {
                             match native {
@@ -894,11 +1063,11 @@ fn run_loop(
             0.0
         };
         let mut new_containment_frac = 0.0;
-        if bv("model_volatile_containment") && trial_payload > 0.0 {
+        if bv!("model_volatile_containment") && trial_payload > 0.0 {
             new_containment_frac = containment_per_kg
-                * py_min(1.0, tryf!(py_div(trial_cargo_water, trial_payload)));
+                * py_min(1.0, tryf!(py_div(trial_cargo_water + hold.cold_kg, trial_payload)));
         }
-        if trial_dur > 0.0 && bv("model_water_liberation") {
+        if trial_dur > 0.0 && bv!("model_water_liberation") {
             let mut trial_water = if isru {
                 new_isru_prop * f(idx!("isru_water_per_kg_prop"))
             } else {
@@ -913,7 +1082,7 @@ fn run_loop(
         let mut new_refinery_kg = 0.0;
         if trial_refine_wh > 0.0 && trial_dur > 0.0 {
             ppw += tryf!(py_div(trial_refine_wh, trial_dur * 365.25 * 24.0));
-            new_refinery_kg = tryf!(refinery_plant_kg(trial_payload, trial_dur,
+            new_refinery_kg = tryf!(refinery_plant_kg(hold.work_kg, trial_dur,
                                                       f(idx!("refinery_rate"))));
         }
         let iproc = f(idx!("isru_process_wh_per_kg"));
@@ -924,8 +1093,8 @@ fn run_loop(
 
         let new_power_kg;
         if ppw > 0.0 {
-            if bv("power_is_rtg") && ppw > f(idx!("rtg_max_power_w")) {
-                if bv("refit_rtg_ceiling") {
+            if bv!("power_is_rtg") && ppw > f(idx!("rtg_max_power_w")) {
+                if bv!("refit_rtg_ceiling") {
                     return Ok(Exit::RefitPlant(trial_payload, ppw, trial_dur));
                 }
                 return Ok(Exit::Refuse);
@@ -972,6 +1141,11 @@ fn run_loop(
         if relax && st.damped_here == 0 {
             step = 0.5;
             st.damped_here += 1;
+            pass_limit += DAMP_EXTRA_PASSES;
+        }
+        if is_electric && bv!("size_ep_on_flown_load") && st.damped_here > 0 && step < 0.5
+            && passes == pass_limit && pass_limit < DAMP_MOST_PASSES {
+            step *= 2.0;
             pass_limit += DAMP_EXTRA_PASSES;
         }
     }
@@ -1058,12 +1232,14 @@ fn read_inputs<'py>(kw: &Bound<'py, PyDict>) -> PyResult<Option<Inputs<'py>>> {
 #[pymethods]
 impl SizingLoop {
     #[new]
-    fn new(g0: f64, unset: Py<PyAny>, damp_min_step: f64, damp_extra_passes: u32) -> PyResult<Self> {
+    fn new(g0: f64, unset: Py<PyAny>, damp_min_step: f64, damp_extra_passes: u32,
+           damp_most_passes: u32) -> PyResult<Self> {
         if damp_min_step.to_bits() != DAMP_MIN_STEP.to_bits()
             || damp_extra_passes != DAMP_EXTRA_PASSES
+            || damp_most_passes != DAMP_MOST_PASSES
         {
             return Err(PyTypeError::new_err(
-                "SizingLoop: calc's _DAMP_MIN_STEP / _DAMP_EXTRA_PASSES differ from es_core's"));
+                "SizingLoop: calc's _DAMP_ constants differ from es_core's"));
         }
         Ok(SizingLoop { g0, unset, fast: AtomicU64::new(0), slow: AtomicU64::new(0),
                         knap_native: AtomicU64::new(0), knap_callback: AtomicU64::new(0) })
@@ -1199,6 +1375,19 @@ mod slot_tests {
 
     /// The generated match and the tables it was generated from agree on
     /// every name, both ways.
+    /// `LoopIn` and `Pass` between them have every input once.
+    #[test]
+    fn every_input_is_filled_once() {
+        use crate::evaluator::{LoopIn, Pass};
+        let (li, pass) = (LoopIn::SLOTS, Pass::SLOTS);
+        assert_eq!((li.0 + pass.0, li.1 + pass.1), (F_NAMES.len(), B_NAMES.len()));
+        let zero = unsafe { std::mem::zeroed::<LoopIn>() };
+        let rest = unsafe { std::mem::zeroed::<Pass>() };
+        let f: std::collections::HashSet<_> = zero.f().into_iter().chain(rest.f()).map(|p| p.0).collect();
+        let b: std::collections::HashSet<_> = zero.b().into_iter().chain(rest.b()).map(|p| p.0).collect();
+        assert!(F_NAMES.iter().all(|n| f.contains(n)) && B_NAMES.iter().all(|n| b.contains(n)));
+    }
+
     #[test]
     fn slot_matches_tables() {
         for (i, n) in F_NAMES.iter().enumerate() {
@@ -1242,57 +1431,12 @@ pub(crate) fn in_from_names(f: &[(&str, f64)], b: &[(&str, bool)], cap: Option<f
     if seen_f.iter().all(|s| *s) && seen_b.iter().all(|s| *s) { Some(x) } else { None }
 }
 
-/// `in_from_names` over the frame's two lists of each kind (`to_loop`'s and
-/// the passthrough), through a slot map computed once: the names come from
-/// fixed lists, and matching each against `slot`'s table on every frame was
-/// a tenth of a native search.  Each name is still checked against the map,
-/// and any difference takes `in_from_names` itself.
-pub(crate) fn in_from_parts(
-    fs: [&[(&'static str, f64)]; 2], bs: [&[(&'static str, bool)]; 2], cap: Option<f64>,
-) -> Option<In> {
-    type Map = Option<(Vec<(&'static str, usize)>, Vec<(&'static str, usize)>)>;
-    static IN_MAP: std::sync::OnceLock<Map> = std::sync::OnceLock::new();
-    let map = IN_MAP.get_or_init(|| {
-        let mut fm = Vec::new();
-        let mut seen_f = [false; F_NAMES.len()];
-        for (k, _) in fs[0].iter().chain(fs[1]) {
-            match slot(k)? {
-                Slot::F(i, _) => { fm.push((*k, i)); seen_f[i] = true; }
-                _ => return None,
-            }
-        }
-        let mut bm = Vec::new();
-        let mut seen_b = [false; B_NAMES.len()];
-        for (k, _) in bs[0].iter().chain(bs[1]) {
-            match slot(k)? {
-                Slot::B(i) => { bm.push((*k, i)); seen_b[i] = true; }
-                _ => return None,
-            }
-        }
-        if seen_f.iter().all(|s| *s) && seen_b.iter().all(|s| *s) { Some((fm, bm)) } else { None }
-    });
-    if let Some((fm, bm)) = map {
-        if fm.len() == fs[0].len() + fs[1].len() && bm.len() == bs[0].len() + bs[1].len() {
-            let mut x = In { f: [0.0; F_NAMES.len()], b: [false; B_NAMES.len()], payload_cap: cap };
-            let mut ok = true;
-            for ((k, v), (mk, i)) in fs[0].iter().chain(fs[1]).zip(fm) {
-                if !crate::same(k, mk) { ok = false; break; }
-                x.f[*i] = *v;
-            }
-            if ok {
-                for ((k, v), (mk, i)) in bs[0].iter().chain(bs[1]).zip(bm) {
-                    if !crate::same(k, mk) { ok = false; break; }
-                    x.b[*i] = *v;
-                }
-            }
-            if ok {
-                return Some(x);
-            }
-        }
-    }
-    let f: Vec<(&str, f64)> = fs.concat();
-    let b: Vec<(&str, bool)> = bs.concat();
-    in_from_names(&f, &b, cap)
+/// Every slot of the loop's inputs, from `to_loop`'s fields and the config's own.
+pub(crate) fn in_from_parts(li: &crate::evaluator::LoopIn, pass: &crate::evaluator::Pass, cap: Option<f64>) -> In {
+    let mut x = In { f: [0.0; F_NAMES.len()], b: [false; B_NAMES.len()], payload_cap: cap };
+    li.fill(&mut x);
+    pass.fill(&mut x);
+    x
 }
 
 pub(crate) fn native_from(v: &Bound<'_, PyAny>) -> Option<Native> {
@@ -1422,24 +1566,24 @@ impl Ran {
 /// M3c2a: the containment settle's knapsack step at the payload flown --
 /// `_hold_refining`, then `_cargo_water_kg` when the water is needed and the
 /// hold did not answer it -- taken exactly as the loop takes it on each pass.
-/// `(refine_wh, hold_water, cargo_water_kg)`; None hands back.
+/// `(the hold's refining, cargo_water_kg)`; None hands back.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn hold_and_water(
     native: Option<&Native>, hold_cb: &Bound<'_, PyAny>, water_cb: &Bound<'_, PyAny>,
     has_refinery: bool, has_phases: bool, beneficiate: bool, need_cargo_water: bool,
     ice_frac: f64, p: f64, f: f64,
-) -> PyResult<Option<(f64, Option<f64>, f64)>> {
+) -> PyResult<Option<(Hold, f64)>> {
     let view = native.map(NativeView::new);
-    let (refine_wh, hold_water) = if has_refinery {
+    let hold = if has_refinery {
         match view.as_ref() {
             Some(nv) => match nv.hold(p, f, beneficiate)? { Some(v) => v, None => return Ok(None) },
             None => match call_hold_refining(hold_cb, p, f)? { Some(v) => v, None => return Ok(None) },
         }
     } else {
-        (0.0, None)
+        Hold { wh: 0.0, water: None, work_kg: p, cold_kg: 0.0 }
     };
     let cargo_water = if need_cargo_water {
-        match hold_water {
+        match hold.water {
             Some(w) => w,
             None => {
                 if p <= 0.0 {
@@ -1462,7 +1606,7 @@ pub(crate) fn hold_and_water(
     } else {
         0.0
     };
-    Ok(Some((refine_wh, hold_water, cargo_water)))
+    Ok(Some((hold, cargo_water)))
 }
 
 impl Ran {
@@ -1489,7 +1633,28 @@ impl Ran {
 /// load (zero value, no mix, no dominant phase); `None` hands back (the
 /// Python raises, or a NaN in the answer).
 #[allow(clippy::type_complexity)]
-pub(crate) fn full_mix(native: &Native, p: f64, f: f64) -> Option<Option<(f64, f64, Vec<(String, f64)>, String, f64)>> {
+/// `full_mix`'s value alone; None where it has to say more, or nothing.
+pub(crate) fn mix_value(native: &Native, p: f64, f: f64) -> Option<f64> {
+    if cfg!(feature = "planted_knapsack_defect") || !(p > 0.0 && p.is_finite()) {
+        return None;
+    }
+    let (mut left, mut total) = (p, 0.0f64);
+    for &i in &native.order {
+        if left <= 0.0 {
+            break;
+        }
+        let (_, frac, price) = &native.phases[i];
+        let take = crate::py_min(f * frac * native.recovery, left);
+        if take <= 0.0 {
+            continue;
+        }
+        total += take * price;
+        left -= take;
+    }
+    if p - left > 0.0 && total.is_finite() { Some(total) } else { None }
+}
+
+pub(crate) fn full_mix(native: &Native, p: f64, f: f64) -> Option<Option<(f64, f64, Vec<(&str, f64)>, &str, f64)>> {
     let nv = NativeView::new(native);
     match cargo::optimal_payload_mix::<cargo::CapsVec>(p, f, &nv.ordered, native.recovery, None, None, 0.0) {
         cargo::MixOut::Full(None) => Some(None),
@@ -1499,9 +1664,7 @@ pub(crate) fn full_mix(native: &Native, p: f64, f: f64) -> Option<Option<(f64, f
             {
                 return None;
             }
-            Some(Some((m.value_usd, m.usd_per_kg,
-                       m.mix_kg.iter().map(|(n, v)| (n.to_string(), *v)).collect(),
-                       m.dominant_phase.to_string(), m.dominant_frac)))
+            Some(Some((m.value_usd, m.usd_per_kg, m.mix_kg, m.dominant_phase, m.dominant_frac)))
         }
         _ => None,
     }

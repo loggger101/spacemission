@@ -9,7 +9,8 @@ once instead of rebuilt from memory each time:
     2. prune on/off    the pre-filter agrees with the unpruned search
     3. serial/parallel a worker sees what its parent sees
     4. mass ledger     hardware_total_kg == rig + plant + ep, exactly
-    5. never-worse     beneficiated <= raw, and searched <= N = 1
+    5. never-worse     beneficiated <= raw, searched <= N = 1, and a searched
+                       rig <= the one size
     6. stage 2 tables  economicspace's own, in the verify.py there
     7. market ceilings a capacity ceiling may only ever cost you, never pay
     8. bounds          the combo bound holds on every solve and rung, and the
@@ -287,6 +288,17 @@ RESET_FIELDS = (
     "search_ep_layout", "finish_settle_repairs",   # v1.50.0
     # v1.51.0: the two finer searches are A/B'd against the search before them
     "concentration_narrowing_rounds", "refine_every_fleet_size",
+    # v1.52.0: the searched rig is A/B'd against the one size.  Checks 1, 2, 3 and
+    # 8 run with the search on, so check 8 audits the bounds at every size it tries
+    "search_rig_size", "rig_size_min_kg", "rig_size_max_kg",
+    "rig_size_narrowing_rounds", "mining_hardware_kg",
+    "search_load", "load_search_rounds", "surplus_price_curve", "vehicle_access",
+    "search_burn_time", "burn_time_min_yr", "burn_time_max_yr", "ep_target_thrust_yr",
+    "allow_development_hardware", "land_on_rockets", "mars_landed_fraction",
+    "max_launches_per_ship", "hold_in_pieces", "hold_fairing_share",
+    "reuse_ships", "ship_life_yr", "ship_refit_fraction",
+    "ship_turnaround_yr", "programme_launch_years",
+    "model_full_makeup", "refine_rock",
 )
 
 
@@ -447,8 +459,11 @@ def shared_line(df, old, sha16: str):
 # THE FIVE CHECKS
 # -----------------------------------------------------------------------------
 def check_mass_ledger(m, frames: Dict[str, Any]) -> bool:
-    """hardware_total_kg == mining_hardware_kg + power_system_kg + ep_system_kg
+    """hardware_total_kg == mining_rig_kg + power_system_kg + ep_system_kg
     + refinery_kg + isru_plant_kg.
+
+    calc v1.52.0 searches the rig's size and writes the one flown; a frame with
+    no `mining_rig_kg` flew the config's.
 
     calc v1.32.0 adds the ISRU plant, on the rig beside the refinery; a frame
     older than that has no `isru_plant_kg` column and contributes nothing.
@@ -459,11 +474,9 @@ def check_mass_ledger(m, frames: Dict[str, Any]) -> bool:
     and not reported -- is exactly the defect this check exists to catch, and
     it fails the identity either way.
 
-    The rig is a CONFIG CONSTANT, not an output column.  The identity as
-    CLAUDE.md states it raises KeyError if run verbatim against the CSV, which
-    is what happened on v1.17.5's first attempt.
+    Until then the rig was a CONFIG CONSTANT and not a column, and the identity
+    run verbatim against the CSV raised KeyError on v1.17.5's first attempt.
     """
-    rig = m.CONFIG.mining_hardware_kg
     ok = True
     for name, df in frames.items():
         if df.empty:
@@ -473,6 +486,8 @@ def check_mass_ledger(m, frames: Dict[str, Any]) -> bool:
             print(f"  {name:13s} NO ROWS -- the cell produced nothing  FAIL")
             ok = False
             continue
+        rig = (df["mining_rig_kg"] if "mining_rig_kg" in df.columns
+               else m.CONFIG.mining_hardware_kg)
         refinery = (df["refinery_kg"] if "refinery_kg" in df.columns
                     else 0.0)
         # calc v1.32.0: the ISRU plant flies with the rig the same way.
@@ -503,10 +518,22 @@ def _ratio(df):
 # do not share a cap (beneficiated is the slower, so it runs at 150), which is why
 # this check runs its own.  400 is the cap the committed figures use.
 NEVER_WORSE_CAP = 400
+# One size of rig, one burn time and full loads.  calc 1.52.0 searches all three, and
+# flies the same candidates again for every size: 17 times the work, and it is not
+# what these checks ask about.  Check 8 flies the other sizes at all eight
+# destinations from `checks/bound_destinations.py`.
+ONE_SIZE = dict(search_rig_size=False, search_burn_time=False, search_load=False)
+EVERY_SIZE = dict.fromkeys(ONE_SIZE, True)
 
 
 def check_never_worse(m) -> bool:
-    """Both invariants: beneficiated <= raw, and searched <= N = 1.
+    """The invariants: beneficiated <= raw, searched <= N = 1, searched sizes <=
+    the one size, and a hold in pieces <= a hold in one.
+
+    The first two are promises AT ONE SIZE, so their cells fly one: a size that
+    only one side's rounds happened to price can put that side ahead (calc
+    v1.52.0).  The others have no such exception, because the one size, and the
+    hold in one piece, are priced first, and they may lose no body either.
 
     "median improvement" is median(1 - searched/unsearched) -- the fractional
     REDUCTION in the ratio.  median(1/r - 1) is a different number for the same
@@ -514,13 +541,19 @@ def check_never_worse(m) -> bool:
     figures use.
     """
     cap = dict(eval_row_cap=NEVER_WORSE_CAP)
-    side = {name: run_cell(m, name, **cap)
+    side = {name: run_cell(m, name, **ONE_SIZE, **cap)
             for name in ("raw", "benef", "raw+search", "benef+search")}
+    for name in ("raw+search", "benef+search"):
+        side[name + "+sizes"] = run_cell(m, name, **EVERY_SIZE, **cap)
+    side["one piece+sizes"] = run_cell(m, name, hold_in_pieces=False, **EVERY_SIZE, **cap)
 
     ok = True
-    pairs = (("benef",        "raw",   "benef <= raw"),
-             ("raw+search",   "raw",   "search <= N=1"),
-             ("benef+search", "benef", "search <= N=1 (benef)"))
+    pairs = (("benef",            "raw",          "benef <= raw"),
+             ("raw+search",       "raw",          "search <= N=1"),
+             ("benef+search",     "benef",        "search <= N=1 (benef)"),
+             ("raw+search+sizes",   "raw+search",   "sizes <= one"),
+             ("benef+search+sizes", "benef+search", "sizes <= one (benef)"),
+             ("benef+search+sizes", "one piece+sizes", "pieces <= one piece"))
     for lo, hi, label in pairs:
         a, b = side[hi], side[lo]
         if a.empty or b.empty:
@@ -535,6 +568,10 @@ def check_never_worse(m) -> bool:
                   f"designation  FAIL")
             ok = False
             continue
+        if lo.endswith("+sizes") and len(j) != len(a):
+            print(f"  {label:22s} {len(a) - len(j)} bodies the one size flies "
+                  f"are LOST  FAIL")
+            ok = False
         r = j["r_lo"] / j["r_hi"]
         worse = int((r > 1 + 1e-12).sum())
         ok &= worse == 0
@@ -576,8 +613,11 @@ def check_market_cap(m) -> bool:
     ok = True
 
     for name in ("raw+search", "benef+search"):
-        capped = run_cell(m, name, market_model="capacity_cap", **cap)
-        free   = run_cell(m, name, market_model="unbounded", **cap)
+        # at one size, as check 5's first two pairs and for their reason
+        capped = run_cell(m, name, market_model="capacity_cap",
+                          **ONE_SIZE, **cap)
+        free   = run_cell(m, name, market_model="unbounded",
+                          **ONE_SIZE, **cap)
         if capped.empty or free.empty:
             print(f"  {name:14s} SKIPPED -- a cell came back empty  FAIL")
             ok = False
@@ -755,7 +795,18 @@ def check_bound(m, names: List[str], report: Optional[Dict[str, Dict[str, int]]]
     every solve's rungs are also held to the floor at the payload it flew.
     The cheapest rung since the last solve is the next solve's: a nested solve
     finishes before its parent's ladder, or flies less than its parent.
+
+    calc v1.52.0: it flies every rocket, those nobody can book included.  Only
+    SLS costs come near the floor of an EMPTY ship in a cell without the
+    programme search, and `vehicle_access` leaves SLS out by default: the
+    cheapest rung was then 2.26 times that floor and the planted one caught
+    none.  Every combo of a default run is still among those checked.  And with
+    ships of several launches, not even SLS did at cislunar.  A cell without the
+    search bills the whole development to one programme size, and the floor leaves
+    it out, so there a rung is held to the floor by what is left of it without
+    (`developed`): a stricter test of the same floor, and one the plant can fail.
     """
+    override.setdefault("vehicle_access", "any")
     calc = sys.modules["spacemission.calc"]
     # The Rust ladder (ECONOMICSPACE_RUST=1, prototype) prices a rung's tail
     # itself unless a market ceiling binds, past the `_mission_cost_tail`
@@ -786,7 +837,17 @@ def check_bound(m, names: List[str], report: Optional[Dict[str, Dict[str, int]]]
                  rust_rungs=0, rust_planted=0, key_solves=0, rust_sales=0,
                  rust_solves=0, flown=0, flown_held=0, planted_flown=0)
     state = {"cur": None, "best": None, "ceil": None, "floor": None,
-             "low": math.inf}
+             "low": math.inf, "apart": 0.0}
+
+    def developed(ops_df, config) -> float:
+        """What every rung pays to develop the ship, where all rungs are one size."""
+        if config.optimise_programme_scale or config.apply_wacc_compounding:
+            return 0.0
+        costs = calc._ops_cost_constants(ops_df)
+        overlap = min(max(config.nre_recurring_overlap_fraction, 0.0), 1.0)
+        return ((1.0 + config.contingency_fraction)
+                * (costs[-3] * (1.0 - overlap) + costs[-2])
+                / max(1, int(config.nre_amortization_missions)))
 
     def evaluate_combo(asteroid_row, vehicle, propellant, bulk_value_per_kg,
                        dv_out_m_s, dv_ret_m_s, ops_df, config, **kw):
@@ -805,6 +866,7 @@ def check_bound(m, names: List[str], report: Optional[Dict[str, Dict[str, int]]]
         state["cur"] = bound
         state["floor"] = floors[0] if floors else None
         state["low"] = math.inf
+        state["apart"] = developed(ops_df, config)
         try:
             res = orig_ec(asteroid_row, vehicle, propellant, bulk_value_per_kg,
                           dv_out_m_s, dv_ret_m_s, ops_df, config, **kw)
@@ -825,8 +887,9 @@ def check_bound(m, names: List[str], report: Optional[Dict[str, Dict[str, int]]]
             return False
         stats["rungs"] += 1
         state["low"] = min(state["low"], total)
-        stats["cost"] += total < cur[3]
-        hit = total < cur[3] * _PLANTED_FLOOR
+        held = total - state["apart"]
+        stats["cost"] += held < cur[3]
+        hit = held < cur[3] * _PLANTED_FLOOR
         stats["planted"] += hit
         return hit
 
@@ -1318,7 +1381,7 @@ def cmd_check(args) -> int:
     print("\n7. MARKET CEILINGS")
     ok &= check_market_cap(m)
     print("\n8. BOUNDS (combo calc v1.41.0, rung calc v1.42.0)")
-    ok &= check_bound(m, args.cells)
+    ok &= check_bound(m, args.cells, **ONE_SIZE)
     print("\n9. COLUMNS")
     ok &= check_columns(m)
 
@@ -1362,7 +1425,7 @@ def cmd_invariants(args) -> int:
     print("\n7. MARKET CEILINGS (calc v1.21.0)")
     ok &= check_market_cap(m)
     print("\n8. BOUNDS (combo calc v1.41.0, rung calc v1.42.0)")
-    ok &= check_bound(m, args.cells)
+    ok &= check_bound(m, args.cells, **ONE_SIZE)
     print("\n9. COLUMNS")
     ok &= check_columns(m)
     print("\n" + ("OK" if ok else "*** FAILURES ABOVE ***"))

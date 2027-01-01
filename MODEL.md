@@ -53,6 +53,10 @@ both what the cargo sells for (Stage 2) and what the mission costs to fly
 MASTER_CONFIG.delivery_destination = "cislunar"   # writes Stage 2 and Stage 4
 ```
 
+There are eight places to sell, and a ninth choice, `solar_system`, which is every one of
+them but Earth's surface in one run; see
+[The solar system as one economy](#the-solar-system-as-one-economy).
+
 Setting only one is the classic error; it prices the cargo at a depot while
 still paying to land it in Utah. Stage 4's `destination_check()` refuses to
 let that pass quietly and leaves the warning in the result's manifest, and
@@ -151,6 +155,48 @@ order of USGS's 2024 figures and are approximate. These are samples; see
 [versions.md](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#master-v1380--catalog-v170--mineral_value-v1110--calc-v1240)
 for the full record.
 
+### All of it, by mineral and by element
+
+**On by default since calc v1.52.0** (`model_full_makeup`), with AsteroidCatalog 0.22.0
+and spacevalue 0.12.0. The detailed phases name what might be sold and leave the rest,
+up to 40% of a type, as rock with no name. `comp_makeup` names all of it: 9 to 29
+minerals a type, adding up to the whole asteroid, down to the magnesium and the iron ends
+of its olivine, pyroxene and clay. Every mineral has its elements, so the whole asteroid
+does too:
+
+| type | its minerals, percent by mass | its elements |
+|---|---|---|
+| C, dark and wet | clay 55, water 15, magnetite 11, iron sulfides 9, carbonates 3, carbon 3, organics 1, the rest 3 | oxygen 44, iron 19, silicon 13, magnesium 12, carbon 4, sulfur 3, hydrogen 2 |
+| S, stony | olivine 47, pyroxene 30, plagioclase 10, metal 6, troilite 5, the rest 1 | oxygen 38, iron 20, silicon 19, magnesium 15, sulfur 2, calcium 2, nickel 1 |
+| M, metallic | metal 49, enstatite 34, plagioclase 9, olivine 4, the rest 4 | iron 46, oxygen 23, silicon 13, magnesium 10, nickel 5 |
+
+- **Each mineral is sold as the kind it is.** Stage 2's `sold_as` says which: nobody buys
+  magnesium olivine apart from olivine. So the switch mostly gives names to what had none,
+  and moves the price of what was called rock and is not: a C type has more iron sulfide
+  and magnetite than the older list said, and an S type less carbon.
+- **The result says what is in the asteroid and what of it comes home.** `comp_class` is
+  the asteroid's type, `payload_mix` what the ship loads, and `makeup` in the manifest
+  beside the result lists each type's minerals and what each is made of.
+- **It is the type's makeup, not the asteroid's.** The shares come from the meteorites
+  each type is matched to. Nearly every type is itself read off a spectrum or a
+  brightness, and nobody has been there to check.
+
+### Taking the rock apart
+
+`refine_rock`, **off by default**. Most of an asteroid is rock, and rock is four tenths
+oxygen by mass; the rest is mostly silicon, magnesium, iron and aluminium. With the switch
+on, the mission may carry a plant that melts rock and runs a current through it: each kind
+of rock gives the products Stage 2 lists for it (`rock_products_json`), and the plant and
+its power are paid for all the rock melted, whatever is loaded. Half and all of the rock are
+tried after the best mission that sells rock as rock, and kept only where they beat it.
+
+**It has not paid.** In 328 tries at four destinations no asteroid was better for it at the
+published plant, which makes 7.2 kg a year for each kilogram of itself. One, at two of the
+destinations, was with a plant twice as good. Oxygen from rock sells into the market water
+sells into, and metal from rock into the one native metal does, and both of those only need
+digging. A nearly free plant would make it the best choice for every dry asteroid sold at
+`cislunar`, by a median 28%. So the way to rock is a lighter plant, not a dearer market.
+
 ### What a kilogram is worth
 
 The prices are [spacevalue](https://github.com/loggger101/spacevalue)'s, and
@@ -231,21 +277,28 @@ rockets among them, is in
 `check_docs.py` holds every count below to the tables. What this model does
 with them:
 
-- **Propellants.** Of the 41 rows only the 23 operational ones are in the
-  default search, and only 21 of those can fly this mission. Solid APCP cannot
+- **Propellants.** Of the 41 rows 23 are operational, and only 21 of those can
+  fly this mission. Solid APCP cannot
   be relit for a return burn years later. The solar sail is propellantless, and
   the rocket equation would report that it moves any payload for free.
+- **Engines in development are in the default search** (`allow_development_hardware`,
+  since calc v1.52.0), where the table has their mass and price: VASIMR, lithium
+  MPD, cryogenic argon and ALICE. Nuclear and solar thermal are left out, because
+  their row has no reactor or mirror in it. None of the four has flown the best
+  mission of any destination.
 - **`operational_propellants_only = False` admits the rest, and then one
   concept takes everything**: nuclear pulse flew all 300 bodies of a cislunar
   sample on 2026-12-25. That is why the gate exists.
 - **The most common propellant is not the best one's.** In a 2,000-row sample of
   the default cislunar cell on the same day, xenon flew 50% of the bodies and
   the water ion thruster 46%. Iodine flew 3%, and 11 of the best 20.
-- **Launch vehicles.** Of the 76 rows the default search flies all 48
-  operational ones, though only 20 of them are open to any buyer: the table
-  says who can book each (`availability`), and this model does not read it. It
-  leaves out anything over `max_payload_accel_g`, because it cannot send the
-  fragile half of a mission on another launcher, and anything that does not
+- **Launch vehicles.** Of the 76 rows 48 are operational, and the default search
+  flies the 42 of them that somebody outside a government can book
+  (`vehicle_access`, `"on_sale"` since calc v1.52.0). NASA's SLS and rockets whose
+  last flights are sold are out. `"open"` keeps only the 20 that any buyer can book,
+  whatever their nationality, and `"any"` is the search before. Anything over
+  `max_payload_accel_g` is left out, because the model cannot send the
+  fragile half of a mission on another launcher, and so is anything that does not
   start from Earth.
 - **Storage systems.** This model does not load the table. A tank's mass comes
   with its propellant's row, tanker flights with the vehicle's, and the
@@ -285,6 +338,172 @@ there is nothing better to add. On an M-type at 50% metal / 45% silicate with
 | 2.2× | $7,567/kg | 100% metal, saturated |
 | 5.0× | $7,567/kg | no further gain |
 
+### The size of the rig is searched
+
+**On by default since calc v1.52.0** (`search_rig_size`). A rig digs a tenth of
+its own mass a day for at most three years, so its size caps the load, and no
+published mass budget says what it should be. One size for every asteroid was a
+scenario that decided a lot. Now each asteroid gets the size that makes its best
+mission, and `mining_rig_kg` is the one it flew.
+
+The search starts at `mining_hardware_kg`, then tries its doublings and halvings
+between `rig_size_min_kg` and `rig_size_max_kg`, then closes in on the best for
+`rig_size_narrowing_rounds` rounds. Each size is a whole search of its own, over
+every rocket, fuel, route, ratio and fleet, started with the best mission so far in
+hand. So no asteroid is worse than with the one size, because that size is one of
+those tried; and it does not walk uphill and stop, because some asteroids have two
+good sizes with a bad one between.
+
+It is also the answer to how many rigs a ship should carry: a rig's price and its
+digging are both in proportion to its mass, so two rigs are one of twice the size.
+Three things it does not see:
+
+- **500 kg is a judgement.** A rig's communications and structure do not shrink
+  with its digger, and no source here says where that stops paying.
+- **Developing a rig costs the same at any size.** A 16-tonne one surely costs more.
+- **The rig's own volume is not held to the fairing**, only the cargo and the fuel are.
+
+### Landing is done by a rocket
+
+**On by default since calc v1.52.0** (`land_on_rockets`). The way home used to be one
+burn on one engine, the landing included. Every leading mission to the Moon and Mars
+cruises on an ion engine, so an engine that pushes with a few newtons was setting down
+30 to 90 tonnes. On the Moon that weighs 50,000 to 150,000 newtons. The two surfaces
+were the best places to sell, and part of why was this.
+
+Now the cruise engine stops in low lunar orbit, or at the top of the air of Mars, and a
+landing stage takes over. It rides from Earth to the asteroid and back, so it costs
+launch mass and fuel both ways, in proportion to what it sets down.
+
+- **On the Moon** it is fuel for the 2,050 m/s descent, in the MMH and NTO that the
+  Moon landers with people aboard flew on: 1.1 kg for each kilogram of cargo.
+- **On Mars** only `mars_landed_fraction` (0.30) of what enters the air is cargo on
+  the ground. That is what NASA's two big rovers did, and it is what Stage 2's price of
+  a kilogram on Mars rests on: goods from Earth are dear there because seven tenths of
+  what arrives is thrown away. Cargo from an asteroid sold at that price while losing a
+  fraction of it. What is thrown away costs `mars_entry_system_usd_per_kg`, as it does
+  for goods from Earth. `mars_landed_fraction = 0` lands on the heat shield and 800 m/s
+  of rocket fuel instead, about twice as good as anything that has flown.
+
+`landing_stage_kg` is the stage's mass, inside `m_dry_return_kg`. Three things it does
+not see: its fuel is not held to the fairing's volume, the sealed hold for water and a
+reactor's fixed mass land without fuel of their own, and no lander comes up from a base
+to fetch the cargo, which might be cheaper on the Moon. A ship that cruises on a rocket
+engine could land on that one and need no stage. It is given one all the same, because on
+2026-12-27, at 749 asteroids, none came within 27% of the best ship with an ion engine.
+
+### Fuel depots, and ships that fly again
+
+**On by default since calc v1.52.0.** One rocket used to lift one ship, which made one
+trip, and the programme ended when its rig wore out. Three switches change that.
+
+**Several launches fill one ship** (`max_launches_per_ship`). A ship is put together and
+filled in low orbit by up to eight launches, so it leaves heavier than any rocket lifts.
+The search tries 1, 2, 4 and 8, on the rockets no other one beats: those with as much
+lift, as much room and no higher a price a kilogram. A mission pays for the launches it
+needs. Each after the first costs a handover and a licence, 3.2 million dollars together,
+and with `model_reliability` on each has to arrive. `launches_per_ship` is how many it
+flew. Eight is a scenario: nobody has done it at this size, and NASA's plan for people on
+Mars puts 7 to 12 heavy launches together (SP-2009-566).
+
+**The hold comes up in pieces too** (`hold_in_pieces`). Filling the ship from several
+launches left one limit where it was: the hold was a quarter of one fairing, however many
+launches the ship took. So a ship that stays in orbit now has its hold in as many pieces
+as it has launches, one from each, joined there as the space station's modules were. The
+search tries 1, 2, 4 and 8 pieces and then loads as much as pays. `hold_pieces` is how
+many the cargo fills. A launch is counted for each of them, however light the ship is, and
+with `model_reliability` on each has to arrive.
+
+- Only in orbit, and only without air braking. A ship that lands, or brakes in the air,
+  needs its hold whole behind one shield, so it keeps one piece.
+- `hold_fairing_share` (0.25) is the share of a fairing one piece may take. It is a
+  judgement with no source, and was a number typed in the code since calc 1.0. It no longer
+  matters: at 0.15 to 0.50 the best cases to `cislunar` and `mars_orbit` are the same, because
+  a ship short of room takes another piece.
+- A hold of fabric that unfolds in space, as the Keck Institute's asteroid study has one
+  (2012, p. 27 and p. 35), was tried on top at 300 and 1,000 m3 a launch and is not in the
+  model: at 100 leading asteroids each to `cislunar` and `leo` the median did not move and
+  the best moved by half a percent, one way or the other. Pieces are room enough.
+
+What it does not see: a joint weighs and costs nothing beyond the handover each launch
+pays, and the hold's own mass is the share of the cargo it always was
+(`return_structure_frac_of_payload`), whether it is one piece or eight. That share matters:
+at 0.25 instead of 0.15 the best case to `cislunar` is 3.08x, dearer than the 2.83x of a
+light hold in one piece. And a
+launch is paid by the kilogram, so one that only brings up a piece of hold is cheaper than
+the rocket it takes: 44 of 2,984 missions fly any. With every rocket paid whole the best
+cases would move by about 1% at most, and one of the best ten to `cislunar` by a tenth.
+
+**The ship flies again** (`reuse_ships`). At a depot in orbit it hands over its cargo, is
+refitted and refuelled, and leaves for the next load. What it saves is the ship, the
+largest line of a leading mission; what it costs is the freight:
+
+- its fuel, tanks, engine and arrays are new, and each kilogram pays what goods from Earth
+  pay to get to that depot. That price is read back out of Stage 2's own table, so the
+  ship and what it competes with pay the same;
+- a refit is `ship_refit_fraction` (0.10) of a new ship and takes `ship_turnaround_yr`
+  (half a year), both scenarios;
+- it needs no fuel to climb out of low orbit, because it is already past it, so it burns
+  no more going out than coming back;
+- it makes as many trips as fit in `ship_life_yr` (30), and one is taken only where it is
+  cheaper than a new ship. `ships_built` and `reflown_share` say how it went.
+
+It is for orbits only. A lander stays where it lands, and a ship that brakes in the air
+is not flown again.
+
+**Rigs follow one another** (`programme_launch_years`). A rig is good for five loads, and
+a bigger programme used to mean more rigs at the same time, selling into the same year.
+Now the next rig can take over when one is worn out, for up to 30 years of launches, so
+the development is spread over more loads and no more is sold a year. `rigs_in_a_row` is
+how many. The first and largest payments wait longest for their money back, which costs
+nothing here unless `apply_wacc_compounding` is on. **So a long programme is flattered by
+default**, and 30 years is a limit somebody chose, not an optimum.
+
+What it does not see: the depot itself is a handover fee and not a station somebody has
+to build, no boil-off is charged while a ship is being filled, and nothing wears out
+sooner for having been flown.
+
+### So are the burn time, the power supply and the load
+
+**The burn time** (`search_burn_time`, on since calc v1.52.0). An electric stage that
+may burn for twice as long needs half the engine and half the panels. One time for
+every asteroid, 3 years, was a judgement that decided a lot. Now each asteroid gets
+its own, between `burn_time_min_yr` and `burn_time_max_yr`, and `ep_burn_limit_yr` is
+the one its stage is sized for.
+
+The upper limit is **5.87 years, the most any spacecraft has burned**: Dawn's total
+when its ion engines fired for the last time. Most missions go to it, because waiting
+is nearly free here: no cost of capital is charged. With `apply_wacc_compounding` on
+the best missions want 3 to 4 years. Two things it does not see: Dawn shared its hours
+among three engines, and no spare is charged here; and nothing gets likelier to break
+with the years.
+
+**The power supply** (`allow_development_hardware`). A reactor can run the rig's plant
+and the engine in place of panels. Its mass is the line through two NASA designs,
+`reactor_fixed_kg` and `reactor_kg_per_kw` a kilowatt, and it neither cares how far the
+Sun is nor needs a battery for the night. The fixed part flies with the return
+vehicle. It costs `reactor_usd_per_w`, a scenario some twenty times what panels cost,
+and its development is not charged. So it is tried only where it is lighter than
+panels, and it is no best mission at any destination: it opens far and dark asteroids
+that nothing else could reach, and those are dear ones. `power_source` says `fission`
+where one flies.
+
+**How the three are searched together.** The 2,000 kg rig at 3 years on panels goes
+first. Then every doubling and halving of the rig at the longest burn, since that is
+where most missions end; then steps from the best, one rig size or one burn time
+either way, for as long as one helps, and again with the rig's step halved. The same
+follows for a reactor. Each try is a whole search of its own, so no asteroid is worse
+than with the first. Held against every rig at every time, on 714 asteroids at the
+eight destinations, the search missed the best by more than 1% once, by 1.1%.
+
+**The load** (`search_load`, on since calc v1.52.0). A mission used to carry all its
+rocket, its rig or its hold allowed. The search now also tries smaller loads from
+the best mission, with how hard to concentrate them, and steps on from the best over
+`load_search_rounds` rounds. A smaller load digs for less time, and it sells more of
+itself at the full price. It is a small gain: under 1% nearly everywhere, and up to
+4% on the surface of Mars. `load_limit_kg` and `load_limit_ratio` say what it settled
+on, and are blank where the full load stood.
+
 ### How hard to concentrate is an economic decision
 
 Grade saturates; costs do not. Every extra kilogram of feed still costs dig
@@ -314,7 +533,8 @@ the checks in `verify.py`: join the raw and beneficiated catalogs on
 row. On the full catalog it holds at every destination in both full
 campaigns (2026-09, and 2026-11/12 at calc 1.48.0) **with zero exceptions**, and the worst case is exactly 1.000000, which is beneficiation
 declining and falling back on the baseline. **That is the signature to expect:
-never worse, and equal wherever it declines.** A maximum above 1.0 means the
+never worse, and equal wherever it declines.** (The promise is at one rig: since
+calc v1.52.0 each side can end on another size.) A maximum above 1.0 means the
 search is optimising something other than what gets reported.
 
 Costs charged, all of which the search trades against:
@@ -409,6 +629,113 @@ The historical curves against a *forced* programme size, and the two
 corrections that reshaped them, are in
 [The programme-scale curves](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#the-programme-scale-curves).
 
+## The solar system as one economy
+
+A row of a result is priced as if its programme were the only one there is. That is right
+for ranking asteroids, and wrong once two of them fly: both would sell to the whole of the
+same market, and both would pay to develop the same ship.
+
+**`solar_system` is a destination that flies them together.** It is chosen like any other
+and reads Stage 2's `solar_system` table, which holds every hub's prices. A run of it does
+two things:
+
+1. **Every asteroid is tried at every hub.** Its row is its best one, named in
+   `delivery_destination` and the same to the bit as that hub's own run gives it, with what
+   it came to at each of the seven beside it (`ratio_at_leo` and so on). One run of it can
+   be laid beside the seven by themselves.
+2. **Then programmes fly to all the hubs at once**, `economy_programmes` of them, each hub
+   offering its `economy_offers` best asteroids. They are written to
+   `economy_programmes.csv`, `economy_hubs.csv` and `economy_goods.csv`, and the manifest
+   says how many programmes made the best ratio.
+
+The first takes as long as the seven runs do, and minutes where they are finished already:
+give `hub_results` their files and each row is read from its best hub's. The second takes a
+few minutes whatever the catalog, since every pick prices many asteroids again: under four
+for 40 programmes with twelve processes, on a computer busy with other runs. It comes out
+the same however many processes there are. It can also be flown by itself, from results that
+are there already:
+
+```
+python -m spacemission.economy --inputs TABLES --prices "PRICES/{}.csv" --results "OUT/{}.csv" --output ECONOMY
+```
+
+- **Every destination is a hub that buys.** It wants so many kilograms a year of each kind
+  of good (`annual_market_kg`), and pays what the good would cost from Earth or from a
+  base of its own, whichever is less. Earth is one more, for what is flown home.
+- **What one programme sells, the next one cannot.** It takes its kilograms a year out of
+  the hub's market for good. Its asteroid is smaller by the rock it dug, and may supply
+  other hubs with what is left.
+- **A hub that is supplied grows** (`hub_growth_per_yr`, 5%). One that gets everything it
+  wants from asteroids, by mass, grows by that much a year; one that gets a share of it, by
+  that share of the rate; one that gets nothing stays as it is. It then wants more of every
+  good alike, on average over the `programme_launch_years` all programmes fly in: at 5% and
+  30 years a hub that gets everything wants 2.21 times what it did. What one programme makes
+  it grow by is there for the next one. `hub_size` in the tables is how many times. 0 turns
+  it off.
+- **The ship and the mining software are developed once.** `ratio`, a programme's own,
+  leaves that out, and `economy_ratio`, everything flown so far, has it: so the first
+  programme by itself reads higher in the second.
+- **The best offer in the whole solar system flies next**, over every asteroid and hub at
+  once, and is worked out again in what the others left. A smaller market may want a
+  smaller load, another fleet or another asteroid.
+
+It writes three tables: the programmes in the order they fly, with what the economy has
+cost and earned so far; what each hub wanted, what it is worth there, how much of it
+asteroids bring and who brings the rest; and every good that was carried.
+
+**Hubs that grow, and hubs that do not**, each offered its 30 best asteroids, on
+spacevalue 0.12.0's prices:
+
+| programmes | hubs that grow | sold a year | hubs that do not | sold a year |
+|---|---|---|---|---|
+| 1 | 2.569x | $0.45 bn | **2.569x** | $0.45 bn |
+| 2 | **2.544x** | $0.62 bn | 2.573x | $0.85 bn |
+| 4 | 2.626x | $1.28 bn | 2.692x | $1.16 bn |
+| 8 | 2.813x | $1.89 bn | 3.421x | $1.80 bn |
+| 18 | 3.413x | $2.75 bn | 5.998x | $2.85 bn |
+| 34 | 3.966x | $3.45 bn | 9.879x | $3.15 bn |
+| 80 | 6.638x | $5.51 bn | nothing left to sell after 35 | |
+
+- **Growth does not make anything pay.** The best is two programmes, both to `cislunar`,
+  1% better than one by itself: the second sells into what the first made it grow by.
+- **It makes room.** At about 3.4 times what it earns the economy that grows is 18 programmes
+  and 2.75 billion dollars a year, the other 8 and 1.80.
+- **The hubs near the top grow and the dear ones wait.** `cislunar` and `mars_orbit` more
+  than double. `leo` gets nothing until the 35th programme, the ninth where nothing grows,
+  because there is always something better to do first: every hub has had one at 4.237x, or
+  at 3.995x where nothing grows.
+- **Asteroids can bring everything the hubs want** where they do not grow, at ten times what
+  it is worth: 3.15 billion dollars a year, mostly water and native metal. Where they grow,
+  80 programmes bring 1,315 of the 1,611 tonnes a year they come to want.
+- **The rate is an assumption, and no price in the model stands behind it.** A hub pays the
+  same whoever brings a good, so asteroids do not make it cheaper to live there. 5% lies
+  between the space economy of the United States from 2012 to 2023, 1.3% a year after
+  inflation ([BEA](https://apps.bea.gov/scb/issues/2025/03-march/0325-space-economy.htm),
+  table 1), and a [forecast](https://www.arabnews.pk/node/2489981) of the world's from $630
+  billion in 2023 to $1.8 trillion in 2035, which is 9% a year.
+
+  | growth a year | the best | 8 programmes | 16 programmes |
+  |---|---|---|---|
+  | 0 | 2.569x with 1 | 3.421x, $1.80 bn | 5.687x, $2.79 bn |
+  | 1.3% | 2.569x with 1 | 3.168x, $1.69 bn | 3.805x, $2.14 bn |
+  | 3% | 2.565x with 2 | 2.951x, $1.74 bn | 3.613x, $2.46 bn |
+  | **5%** | 2.544x with 2 | 2.813x, $1.89 bn | 3.340x, $2.66 bn |
+  | 9% | 2.519x with 2 | 2.662x, $2.38 bn | 2.936x, $3.43 bn |
+
+- With a hold in one piece and hubs that do not grow the best was two programmes, 2.774x, and
+  thirteen reached every hub at 4.093x.
+- **Trade between hubs does not pay.** Of 1,656 pairs of a good and a route, 97 gain
+  anything, nearly all of them metal or oxygen out of `gto`, which hardly wants either: the
+  asteroid's ship could have gone to the better hub itself. Water from `leo` to `cislunar`
+  exactly breaks even, because both prices are the freight between them.
+
+What it does not see: all programmes fly at the same time, which is the strict reading,
+since some could follow others. A ship calls at one hub. A hub's demand is a limit a year
+that somebody judged, and `useful` in the table is the judgement behind its price. What a
+programme makes its hub grow by is not counted when it is picked, and a hub that grew does
+not pay less or make more for itself. The offers are the best asteroids alone, so one that only
+does well in what is left may be missing.
+
 ## What the model charges for
 
 Each model below was a correction when it landed, and its flag exists to
@@ -436,8 +763,34 @@ never carried. A thruster's power fixes its thrust, so burning `m_prop` takes
 `m_prop·(Isp·g0)² / (2·η·P)`: **high specific impulse buys propellant mass at a
 quadratic cost in time-or-power.** The EP stage is sized to finish inside
 `ep_target_thrust_yr` (3.0), and the array plus thruster/PPU mass that demands
-goes into the same rocket equation as everything else. A typical electric
-winner hauls ~4,900 kg of power system against a 2,000 kg mining rig.
+goes into the same rocket equation as everything else.
+
+The fuel it has to burn is the fuel the mission flies (`size_ep_on_flown_load`,
+**default since calc v1.52.0**). Before that the stage was sized once a pass on a
+provisional load, which under ISRU has no return fuel in it at all: the row still
+said 3 years, and the engine it bought would have needed several times that to
+burn what was made at the asteroid. `False` gives that model back.
+
+The stage also pushes itself. A load that fills the rocket is sized with the stage
+aboard; a lighter one, held down by the rock, the rig, the hold or the market, is
+solved for the stage that burns its own fuel in `ep_target_thrust_yr`, its own
+mass included. A stage that cannot push itself at any size is no mission. With a
+stage for each leg (`separate_ep_units`) they burn one after the other, and the
+row's `ep_thrust_yr` is the sum of the two. The time is divided so that the two
+weigh least at launch, counting the fuel the return stage burns to bring itself
+home: with both legs' fuel taken as given, a light load a long way from home paid
+for an engine that mostly moved itself. A load the hold clips is solved again at
+the hold's limit, so its stage is not sized for the load before the clip.
+
+A stage that size makes the sizing loop back off further, and a loop that had backed
+off never sped up again: one still closing in when its passes ran out was refused, a
+mission that flies. With the switch on, such a loop doubles its step and gets as many
+passes again, up to 156 in all.
+
+What a mission flies is held to it at the end: one whose stage would burn more than 1%
+past `ep_target_thrust_yr` on the fuel it settled with is refused. That was a loop that
+ran out of passes on a stage sized for another stack, by up to twice the time. It is
+also what tells the search how small a stage can be before it solves a mission.
 
 ✅  Validated against **Dawn**, the only mission to have flown this regime: at
 its 2.2-3.0 AU operating distance the formula gives 5.0-9.3 years of thrusting
@@ -557,6 +910,15 @@ at every fleet size. So `max_fleet_ships` is a numerical bound, and the
 fleet-bound hit rate and a cap-sensitivity check decide whether a reported
 optimum is interior. A wall is the `surplus_price_fraction = 0` end of the same
 model, and `1.0` removes the ceiling altogether.
+
+**`surplus_price_curve` closes that hole, on by default since calc v1.52.0.** With it
+the flat fraction is not read, and each kilogram past the ceiling sells for less than the one before, down a demand
+curve of elasticity `demand_elasticity` that passes through the full price at
+the ceiling. Only the cargo past the ceiling is cheaper; the load up to it keeps
+its price. At the default elasticity of 0.5 no quantity ever earns more than
+twice what the ceiling does, where the flat fraction pays for any quantity.
+Just past the ceiling the curve pays MORE than half price, so a single mission
+can come out better with it. `False` is the flat fraction above.
 
 **In a concentrated load the discount changes what the ship carries, not just
 what it is paid.** Each phase now appears in the knapsack twice, at full price
@@ -755,7 +1117,7 @@ see [What the rock is made of](#what-the-rock-is-made-of).
 the cost cascade are written in different places, and nothing checks that every
 kilogram in one has a price in the other. The one-line assertion that catches
 the whole family is
-`hardware_total_kg == mining_hardware_kg + power_system_kg + ep_system_kg`, and
+`hardware_total_kg == mining_rig_kg + power_system_kg + ep_system_kg`, and
 one release introduced three fresh instances while fixing three older ones.
 
 **The electric propulsion stage.** The EP array and thruster were sized, pushed
@@ -1165,11 +1527,10 @@ Stated plainly so results aren't over-read:
   not declined, because the rule would have to guess its spin. F13 and F18 in
   [starred-repos' `FOURTH-PASS.md`](https://github.com/loggger101/starred-repos/blob/main/FOURTH-PASS.md)
   are the measurements.
-- **Three method questions are still flags, off by default.** A default run
+- **Two method questions are still flags, off by default.** A default run
   buys solar arrays at delivered rather than rated watts
   (`model_rated_array_cost`, the largest, near 1.7x on the cost per kg of a
-  sampled run), sizes the electric stage on a provisional load
-  (`size_ep_on_flown_load`), and leaves that stage behind for free on the way
+  sampled run), and leaves a single electric stage behind for free on the way
   home (`carry_ep_home`, which most sampled rows do not survive). Since calc
   1.47.0 the default flies two electric units instead, an outbound one left at
   the body and a smaller return one that flies home (`separate_ep_units`,
@@ -1179,7 +1540,9 @@ Stated plainly so results aren't over-read:
   Whether one shared unit or two flies is searched per candidate since calc
   1.50.0 (`search_ep_layout`): the sizing loop is run to the end with the
   choice made afresh on every pass, with one unit throughout and with two, and
-  the best of the three missions flies. Releases
+  the best of the three missions flies. Since calc 1.52.0 one unit and two each
+  have a search of their own for the concentration ratio, and the better of the
+  two flies. Releases
   [v1.63.0](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#master-v1630--calc-v1360) and
   [v1.66.0](https://github.com/loggger101/economicspace/blob/notes-v1.105.0/versions.md#master-v1660--calc-v1390) have each one's effect.
 - **Sixteen more were flags and are the default since calc v1.45.0.** A

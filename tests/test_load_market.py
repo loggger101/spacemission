@@ -1,0 +1,103 @@
+# -*- coding: utf-8 -*-
+"""More of calc 1.52.0's switches: the load, a surplus that sells down a demand
+curve and who can book the rocket.  No tables: the searches run on made-up costs."""
+import dataclasses
+import math
+
+import pandas as pd
+import pytest
+
+from spacemission import calc, cargo
+
+CONFIG = calc.CONFIG
+
+
+def load(cost, start, conc=True):
+    """(load, ratio) the load search settles on, from a cost of both."""
+    def mission(m, r):
+        """A mission of that cost for $1 of revenue."""
+        c = cost(m, r)
+        return dict(profit_usd=1.0 - c, total_cost_usd=c, gross_value_usd=1.0,
+                    max_payload_kg=m, _target_ratio=r, _beneficiate=conc)
+    key, best = calc._search_load(lambda r, b, cap: mission(min(cap, start[0]), r),
+                                  mission(*start), CONFIG)
+    assert key >= calc.selection_key(mission(*start), CONFIG)
+    return best
+
+
+def test_the_load_search_finds_a_smaller_load_and_its_ratio():
+    best = load(lambda m, r: 2.0 + math.log(m / 6000) ** 2 + math.log(r / 9.0) ** 2, (10000.0, 5.0))
+    assert best["max_payload_kg"] == pytest.approx(6000, rel=0.03)
+    assert best["_target_ratio"] == pytest.approx(9.0, rel=0.03)
+    assert best["_link"][0] == best["_load"][0] >= best["max_payload_kg"]
+    assert best["_load"][1] == best["_target_ratio"]                # the row says both
+    raw = load(lambda m, r: 2.0 + math.log(m / 6000) ** 2, (10000.0, 1.0), conc=False)
+    assert raw["_load"][0] == pytest.approx(6000, rel=0.03) and raw["_load"][1] is None
+
+
+def test_a_full_hold_that_is_best_stays():
+    best = load(lambda m, r: 2.0 - m / 1e6 + math.log(r / 5.0) ** 2, (10000.0, 5.0))
+    assert best["max_payload_kg"] == 10000.0 and not {"_link", "_load"} & set(best)
+
+
+def curve(kg, elasticity=0.5, ceiling=1000.0):
+    """What a load of one $1 commodity fetches on the curve."""
+    return cargo._capped_sale_value([(kg, 1.0, ceiling, "m")], 1.0, -elasticity)
+
+
+def test_the_curve_starts_at_the_full_price_and_never_pays_for_a_flood():
+    assert curve(1000.0) == (1000.0, 0.0, 0.0)
+    assert curve(1001.0)[0] == pytest.approx(1001.0, abs=0.01)
+    assert curve(2000.0)[0] == pytest.approx(1500.0)
+    paid = [curve(k * 1000.0)[0] for k in range(1, 200)]
+    assert paid == sorted(paid) and paid[-1] < 2000.0
+    assert curve(3000.0)[1:] == (0.0, 2000.0)               # sold, at a discount
+
+
+@pytest.mark.parametrize("elasticity", [0.2, 0.5, 1.0, 1.7, 4.0])
+def test_the_curve_is_between_a_wall_and_no_ceiling(elasticity):
+    for kg in (900.0, 1100.0, 2500.0, 40000.0):
+        assert min(kg, 1000.0) <= curve(kg, elasticity)[0] <= kg
+
+
+def test_one_market_is_flooded_once_and_the_dearer_goes_first():
+    dear, cheap = (1500.0, 3.0, 1000.0, "m"), (500.0, 1.0, 1000.0, "m")
+    value = cargo._capped_sale_value([cheap, dear], 1.0, -0.5)[0]
+    # 1,000 at $3, 500 down the curve at $3, then 500 further down it at $1
+    past = lambda a, b: 1000.0 * (1.0 / a - 1.0 / b)
+    assert value == pytest.approx(3000.0 + 3.0 * past(1.0, 1.5) + past(1.5, 2.0))
+
+
+def test_a_market_that_buys_nothing_leaves_the_cargo_unsold():
+    assert curve(500.0, ceiling=0.0) == (0.0, 500.0, 0.0)
+
+
+def test_what_the_sale_is_told():
+    told = lambda **kw: calc.surplus_terms(dataclasses.replace(CONFIG, **kw))
+    assert told() == -0.5 and told(surplus_price_curve=False) == 0.5
+    assert told(sell_surplus_at_discount=False, surplus_price_curve=True) == 0.0
+    assert told(surplus_price_curve=True, demand_elasticity=0.7) == -0.7
+    for bad in (dict(demand_elasticity=0.0), dict(price_engineered_hold=False)):
+        with pytest.raises(ValueError):
+            calc.market_config_check(dataclasses.replace(CONFIG, surplus_price_curve=True, **bad))
+
+
+def test_who_can_book_the_rocket():
+    rockets = pd.DataFrame({
+        "name": ["a", "b", "c", "d"], "status": "operational", "origin": "earth_surface",
+        "availability": ["open", "restricted", "government_only", "sold_out"],
+        "payload_leo_kg": 1e4, "usd_per_kg_to_leo": 1e3, "list_price_usd": 1e7})
+    fuel = pd.DataFrame({"name": ["f"], "status": ["operational"], "restartable": [True],
+                         "propellantless": [False], "isp_vac_s": [300.0]})
+
+    def flown(access):
+        """The rockets a search would try."""
+        config = dataclasses.replace(CONFIG, vehicle_access=access)
+        combos = calc.candidate_combos({"vehicles": rockets, "propellants": fuel}, config)
+        return sorted({v["name"] for v, _p in combos})
+
+    assert flown("any") == ["a", "b", "c", "d"]
+    assert flown("on_sale") == ["a", "b"]
+    assert flown("open") == ["a"]
+    with pytest.raises(KeyError):
+        flown("anyone")

@@ -12,6 +12,8 @@ that names versions.md or a master version means economicspace's.
 """
 
 import ast
+import csv
+import io
 import os
 import sys
 from typing import Any, Dict, Tuple
@@ -20,7 +22,8 @@ import numpy as np
 import pandas as pd
 
 from . import ready
-from .cargo import _DETAILED_COL, _NET_PRICE_COL, _PHASES_COL, _REFINING_COLS
+from .cargo import (_DETAILED_COL, _MAKEUP_COL, _NET_PRICE_COL, _PHASES_COL,
+                    _REFINING_COLS, _SOLD_AS_COL)
 from .settings import CalcConfig
 
 
@@ -345,6 +348,61 @@ def _load_asteroids(config: CalcConfig) -> pd.DataFrame:
         os.path.join(config.input_dir, config.composition_file), "Module 1 compositions"))
 
 
+def _price_table(config: CalcConfig) -> pd.DataFrame:
+    """Stage 2's table for where the cargo is sold.
+
+    The solar system's has every hub's rows, and a run to one of them, or to them
+    all, reads each hub's alone: a column's type is decided by all the rows read
+    together, so they are parsed again as the table Stage 2 installs for that hub.
+    """
+    path = os.path.join(config.input_dir, config.mineral_catalog_file)
+    minerals = _load_csv(path, "Module 2 mineral catalog")
+    if ("delivery_destination" not in minerals.columns
+            or minerals["delivery_destination"].nunique() < 2):
+        return minerals
+    here = str(config.delivery_destination).strip().lower()
+    with open(path, encoding="utf-8-sig", newline="") as fh:
+        header, *rows = csv.reader(fh)
+    at = header.index("delivery_destination")
+    rows = [row for row in rows if row[at].strip().lower() == here]
+    if not rows:
+        raise ValueError("%s has no prices for %s; it has them for %s" % (
+            path, here, ", ".join(minerals["delivery_destination"].unique())))
+    text = io.StringIO(newline="")
+    csv.writer(text).writerows([header] + rows)
+    text.seek(0)
+    print(f"       {'':28s} {len(rows):>7,} of them for {here}")
+    return pd.read_csv(text, low_memory=False)
+
+
+def _before_refining(minerals: pd.DataFrame, config: CalcConfig) -> pd.DataFrame:
+    """The refinery switch, decided HERE for the same reason as the phase switch.
+
+    v1.25.0.  With it on, the minerals table's price column
+    becomes the price BEFORE Stage 2's refining deduction, and the net
+    figure is kept beside it for the one decision that still reads it: which
+    way each mineral is sold.  Every reader of `price_usd_per_kg` then sees
+    the gross price without being told, which is the point: the knapsack,
+    the market sale and the reported value all value what the flown
+    refinery produces.  A Stage 2 table without the columns (older than
+    mineral_value 1.11.0, or priced for `earth_surface`) leaves it off.
+    """
+    if not (getattr(config, "model_refinery", True)
+            and all(c in minerals.columns for c in _REFINING_COLS)):
+        return minerals
+    minerals = minerals.copy()
+    minerals[_NET_PRICE_COL] = minerals["price_usd_per_kg"]
+    minerals["price_usd_per_kg"] = minerals["price_before_processing_usd_per_kg"]
+    print("       model_refinery on: prices before the refining "
+          "deduction; the refinery is flown")
+    return minerals
+
+
+def load_prices(config: CalcConfig) -> pd.DataFrame:
+    """One hub's prices, as `load_all_catalogs` has them, for tables already loaded."""
+    return _before_refining(_price_table(config), config)
+
+
 def load_all_catalogs(config: CalcConfig) -> Dict[str, pd.DataFrame]:
     """Load and lightly normalise the three upstream catalogs."""
     print("\n  Loading upstream catalogs ...")
@@ -353,10 +411,7 @@ def load_all_catalogs(config: CalcConfig) -> Dict[str, pd.DataFrame]:
 
     catalogs = {
         "asteroids": _load_asteroids(config),
-        "minerals": _load_csv(
-            os.path.join(config.input_dir, config.mineral_catalog_file),
-            "Module 2 mineral catalog",
-        ),
+        "minerals": _price_table(config),
         "vehicles": _load_csv(
             os.path.join(transport_dir, config.launch_vehicles_file),
             "Module 3 launch vehicles",
@@ -392,6 +447,23 @@ def load_all_catalogs(config: CalcConfig) -> Dict[str, pd.DataFrame]:
     # most ONE survives this block, so every reader downstream asks
     # `_row_phases_text` and gets the column the run chose, never a mix.
     asteroids = catalogs["asteroids"]
+    # calc 1.52.0: the full makeup first, where both tables have it, and gone
+    # everywhere else, so that what follows is what it was.
+    if _MAKEUP_COL in asteroids.columns:
+        full = (getattr(config, "model_mineral_phases", True)
+                and getattr(config, "model_full_makeup", True))
+        priced = _SOLD_AS_COL in catalogs["minerals"].columns
+        if full and priced:
+            asteroids = asteroids.drop(
+                columns=[c for c in (_PHASES_COL, _DETAILED_COL) if c in asteroids.columns])
+            asteroids[_MAKEUP_COL] = asteroids[_MAKEUP_COL].astype("category")
+            print(f"       full makeup: {_MAKEUP_COL} read, every mineral named")
+        else:
+            asteroids = asteroids.drop(columns=[_MAKEUP_COL])
+            print("       full makeup not read: " + (
+                "switched off" if not full else
+                "the price table has no `sold_as` (older than data contract 1.26.0)"))
+        catalogs["asteroids"] = asteroids
     detailed = (getattr(config, "model_detailed_phases", True)
                 and _DETAILED_COL in asteroids.columns)
     if not getattr(config, "model_mineral_phases", True):
@@ -417,24 +489,7 @@ def load_all_catalogs(config: CalcConfig) -> Dict[str, pd.DataFrame]:
         catalogs["asteroids"][_PHASES_COL] = (
             catalogs["asteroids"][_PHASES_COL].astype("category"))
 
-    # v1.25.0: the refinery switch, decided HERE for the same reason as the
-    # phase switch above.  With it on, the minerals table's price column
-    # becomes the price BEFORE Stage 2's refining deduction, and the net
-    # figure is kept beside it for the one decision that still reads it: which
-    # way each mineral is sold.  Every reader of `price_usd_per_kg` then sees
-    # the gross price without being told, which is the point: the knapsack,
-    # the market sale and the reported value all value what the flown
-    # refinery produces.  A Stage 2 table without the columns (older than
-    # mineral_value 1.11.0, or priced for `earth_surface`) leaves it off.
-    minerals = catalogs["minerals"]
-    if (getattr(config, "model_refinery", True)
-            and all(c in minerals.columns for c in _REFINING_COLS)):
-        minerals = minerals.copy()
-        minerals[_NET_PRICE_COL] = minerals["price_usd_per_kg"]
-        minerals["price_usd_per_kg"] = minerals["price_before_processing_usd_per_kg"]
-        catalogs["minerals"] = minerals
-        print("       model_refinery on: prices before the refining "
-              "deduction; the refinery is flown")
+    catalogs["minerals"] = _before_refining(catalogs["minerals"], config)
 
     # Parse Module 1's comp_minerals list-column back into actual lists
     if "comp_minerals" in catalogs["asteroids"].columns:

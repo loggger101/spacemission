@@ -57,6 +57,13 @@ pub struct Body {
 #[derive(Clone, Debug)]
 pub struct Combo {
     pub leo_cap: f64,
+    /// how many launches lift `leo_cap` together (calc 1.52.0)
+    pub launches: i64,
+    /// m3 of cargo a piece of the hold takes, and how many pieces there may be
+    pub hold_piece_m3: f64,
+    pub hold_most: i64,
+    /// a mission with no more pieces than this is another row's (`_hold_over`)
+    pub hold_over: i64,
     pub dv_penalty: f64,
     pub thruster_eff_row: Option<f64>,
     pub thruster_kg_per_n_row: Option<f64>,
@@ -69,6 +76,13 @@ pub struct Combo {
     pub isru_water_per_kg_prop: f64,
     /// `float(propellant["isru_processing_wh_per_kg"])` when the row states one
     pub isru_processing_wh: Option<f64>,
+}
+
+impl Combo {
+    /// `_hold`: (m3 a piece, how many pieces) for a return that is `aero` or not
+    pub fn hold(&self, aero: bool) -> (f64, i64) {
+        (self.hold_piece_m3, if aero { 1 } else { self.hold_most })
+    }
 }
 
 /// The candidate: the evaluator's own arguments.
@@ -102,20 +116,77 @@ pub const ONE: u8 = 1;
 pub const TWO: u8 = 2;
 pub const FREE: u8 = 3;
 
-/// Whether calc's frame splits into the three layouts rather than solving.
+/// Whether calc's frame splits into the three layouts rather than solving.  Where the
+/// stage is sized on the load flown, calc's `_layouts_searched` too: then the ratio is
+/// searched for each, and a frame is left to split only where a load is priced alone.
 pub fn splits_layout(r: &Run, c: &Combo, x: &Cand, flown: bool) -> bool {
     r.separate_ep_units && r.search_ep_layout && r.model_low_thrust_time && c.dv_penalty > 1.0
         && x.layout == 0 && !(x.isru && !flown)
 }
 
-/// What these sections hand the loop, by `SizingLoop.run`'s keyword.
-pub struct LoopIn {
-    pub f: Vec<(&'static str, f64)>,
-    pub b: Vec<(&'static str, bool)>,
-    /// the penalised return Δv (`dv_ret_m_s` after the penalty), which the
-    /// mission duration reads (M3d); not a loop keyword
-    pub dv_ret_m_s: f64,
+/// What one step of a candidate hands the next: a field each, and by name
+/// (`f`, `b`) for the replays that hold it to the Python's own locals.
+macro_rules! numbers {
+    ($(#[$doc:meta])* $name:ident { $($f:ident),* $(,)? } { $($b:ident),* $(,)? }) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug)]
+        #[allow(non_snake_case)]
+        pub struct $name { $(pub $f: f64,)* $(pub $b: bool,)* }
+        impl $name {
+            #[allow(dead_code)]
+            pub fn f(&self) -> Vec<(&'static str, f64)> { vec![$((stringify!($f), self.$f)),*] }
+            #[allow(dead_code)]
+            pub fn b(&self) -> Vec<(&'static str, bool)> { vec![$((stringify!($b), self.$b)),*] }
+        }
+    };
 }
+
+numbers! {
+    /// What these sections hand the loop, by `SizingLoop.run`'s keyword, and
+    /// `dv_ret_m_s`, the penalised return Δv, which is not one: the mission
+    /// duration reads it (M3d).
+    LoopIn {
+        leo_cap, isp_s_val, dv_out_m_s, dv_ret_stored, dv_ret_eff, tps_frac, tank_frac, structure_frac,
+        structure_frac_eff, mineable_kg, throughput_cap_kg, window_wait_yr, stay_est_yr, outbound_yr,
+        boiloff_pct, boiloff_factor, eff_used, ep_w_per_kg, ppu_kg_per_kw, thruster_kg_per_n,
+        isru_feed_per_kg_prop, isru_water_per_kg_prop, isru_process_wh_per_kg, isru_plant_rate, refinery_rate,
+        target_ratio, dig_wh, benef_wh, containment_per_kg, water_wh, plant_w_per_kg, power_system_kg,
+        ep_system_kg, refinery_kg, isru_feed_kg, isru_prop_kg, containment_frac, ep_power_watts, ep_thrust_yr,
+        ep_thrust_n, processing_power_watts, ep_ret_share, dv_ret_m_s,
+    } {
+        separate_ep, models_boiloff, is_electric, isru, beneficiate, power_is_rtg, damp, relax, hold_one,
+        hold_two,
+    }
+}
+crate::sizing::fills! { LoopIn {
+    leo_cap, isp_s_val, dv_out_m_s, dv_ret_stored, dv_ret_eff, tps_frac, tank_frac, structure_frac,
+    structure_frac_eff, mineable_kg, throughput_cap_kg, window_wait_yr, stay_est_yr, outbound_yr, boiloff_pct,
+    boiloff_factor, eff_used, ep_w_per_kg, ppu_kg_per_kw, thruster_kg_per_n, isru_feed_per_kg_prop,
+    isru_water_per_kg_prop, isru_process_wh_per_kg, isru_plant_rate, refinery_rate, target_ratio, dig_wh,
+    benef_wh, containment_per_kg, water_wh, plant_w_per_kg, power_system_kg, ep_system_kg, refinery_kg,
+    isru_feed_kg, isru_prop_kg, containment_frac, ep_power_watts, ep_thrust_yr, ep_thrust_n,
+    processing_power_watts, ep_ret_share,
+} {
+    separate_ep, models_boiloff, is_electric, isru, beneficiate, power_is_rtg, damp, relax, hold_one, hold_two,
+} }
+
+numbers! {
+    /// The loop's keywords that are the config's and the body's (`m3b_core`'s order).
+    Pass {
+        ep_target_thrust_yr, rtg_max_power_w, mining_hardware_kg, return_vehicle_dry_kg,
+        station_keeping_floor_yr, mine_rate_kg_per_day, ice_frac,
+    } {
+        carry_ep_home, model_isru_feed_budget, size_ep_on_flown_load, model_raw_excavation_power,
+        model_water_liberation, model_volatile_containment, refit_rtg_ceiling, has_refinery, has_phases,
+    }
+}
+crate::sizing::fills! { Pass {
+    ep_target_thrust_yr, rtg_max_power_w, mining_hardware_kg, return_vehicle_dry_kg,
+    station_keeping_floor_yr, mine_rate_kg_per_day, ice_frac,
+} {
+    carry_ep_home, model_isru_feed_budget, size_ep_on_flown_load, model_raw_excavation_power,
+    model_water_liberation, model_volatile_containment, refit_rtg_ceiling, has_refinery, has_phases,
+} }
 
 pub enum Exit {
     /// Python returns None before the loop
@@ -207,36 +278,20 @@ pub fn to_loop(r: &Run, body: &Body, c: &Combo, x: &Cand) -> Exit {
     let stay_est_yr = r.station_keeping_floor_yr + body.window_wait_yr;
     let outbound_yr = py_max(0.5, 0.000_23 * dv_out_m_s);
 
-    let f = vec![
-        ("leo_cap", c.leo_cap), ("isp_s_val", isp_s_val), ("dv_out_m_s", dv_out_m_s),
-        ("dv_ret_stored", dv_ret_stored), ("dv_ret_eff", dv_ret_stored),
-        ("tps_frac", tps_frac), ("tank_frac", tank_frac),
-        ("structure_frac", body.structure_frac), ("structure_frac_eff", body.structure_frac),
-        ("mineable_kg", body.mineable_kg), ("throughput_cap_kg", body.throughput_cap_kg),
-        ("window_wait_yr", body.window_wait_yr), ("stay_est_yr", stay_est_yr),
-        ("outbound_yr", outbound_yr), ("boiloff_pct", boiloff_pct),
-        ("boiloff_factor", 1.0), ("eff_used", eff_used), ("ep_w_per_kg", ep_w_per_kg),
-        ("ppu_kg_per_kw", ppu_kg_per_kw), ("thruster_kg_per_n", thruster_kg_per_n),
-        ("isru_feed_per_kg_prop", isru_feed_per_kg_prop),
-        ("isru_water_per_kg_prop", isru_water_per_kg_prop),
-        ("isru_process_wh_per_kg", isru_process_wh_per_kg),
-        ("isru_plant_rate", isru_plant_rate), ("refinery_rate", refinery_rate),
-        ("target_ratio", target_ratio), ("dig_wh", dig_wh), ("benef_wh", benef_wh),
-        ("containment_per_kg", containment_per_kg), ("water_wh", r.water_wh),
-        ("plant_w_per_kg", plant_w_per_kg),
-        ("power_system_kg", 0.0), ("ep_system_kg", 0.0), ("refinery_kg", 0.0),
-        ("isru_feed_kg", 0.0), ("isru_prop_kg", 0.0), ("containment_frac", 0.0),
-        ("ep_power_watts", 0.0), ("ep_thrust_yr", 0.0), ("ep_thrust_n", 0.0),
-        ("processing_power_watts", 0.0), ("ep_ret_share", 0.0),
-    ];
-    let b = vec![
-        ("separate_ep", r.separate_ep_units), ("models_boiloff", models_boiloff),
-        ("is_electric", is_electric), ("isru", x.isru), ("beneficiate", beneficiate),
-        ("power_is_rtg", power_is_rtg), ("damp", r.damp_sizing_loop), ("relax", x.relax),
-        ("hold_one", x.layout == ONE), ("hold_two", x.layout == TWO),
-    ];
-    let _ = (aero, isru_water_per_kg_prop);
-    Exit::Loop(LoopIn { f, b, dv_ret_m_s })
+    Exit::Loop(LoopIn {
+        leo_cap: c.leo_cap, isp_s_val, dv_out_m_s, dv_ret_stored, dv_ret_eff: dv_ret_stored, tps_frac,
+        tank_frac, structure_frac: body.structure_frac, structure_frac_eff: body.structure_frac,
+        mineable_kg: body.mineable_kg, throughput_cap_kg: body.throughput_cap_kg,
+        window_wait_yr: body.window_wait_yr, stay_est_yr, outbound_yr, boiloff_pct, boiloff_factor: 1.0,
+        eff_used, ep_w_per_kg, ppu_kg_per_kw, thruster_kg_per_n, isru_feed_per_kg_prop, isru_water_per_kg_prop,
+        isru_process_wh_per_kg, isru_plant_rate, refinery_rate, target_ratio, dig_wh, benef_wh,
+        containment_per_kg, water_wh: r.water_wh, plant_w_per_kg, power_system_kg: 0.0, ep_system_kg: 0.0,
+        refinery_kg: 0.0, isru_feed_kg: 0.0, isru_prop_kg: 0.0, containment_frac: 0.0, ep_power_watts: 0.0,
+        ep_thrust_yr: 0.0, ep_thrust_n: 0.0, processing_power_watts: 0.0, ep_ret_share: 0.0,
+        separate_ep: r.separate_ep_units, models_boiloff, is_electric, isru: x.isru, beneficiate, power_is_rtg,
+        damp: r.damp_sizing_loop, relax: x.relax, hold_one: x.layout == ONE, hold_two: x.layout == TWO,
+        dv_ret_m_s,
+    })
 }
 
 // ── M3b (master v1.94.0): the loop natively, and the exits after it ─────────
@@ -342,12 +397,16 @@ pub struct Settle1 {
     pub density_gcm3: Option<f64>,
     /// `vconsts[0]`
     pub fairing_m3: f64,
+    /// `_hold`'s piece times its pieces
+    pub usable_return_m3: f64,
     pub throughput_cap_kg: f64,
     pub mineable_kg: f64,
     pub isru: bool,
     pub beneficiate: bool,
     pub target_ratio: f64,
     pub models_boiloff: bool,
+    /// `is_electric and config.size_ep_on_flown_load`
+    pub flown_stage: bool,
     pub payload_cap: Option<f64>,
     pub repair_depth: i64,
     pub damped_steps: i64,
@@ -366,10 +425,15 @@ pub struct Settle1 {
     pub r_out: f64,
 }
 
-/// The locals the containment settle reads, in Python's names.
-pub struct Settled1 {
-    pub f: Vec<(&'static str, f64)>,
-    pub b: Vec<(&'static str, bool)>,
+numbers! {
+    /// The locals the containment settle reads, in Python's names.
+    Settled1 {
+        bulk_density_kg_per_L, fairing_m3, usable_return_m3, volume_capacity_kg, ore_throughput_kg,
+        ore_mineable_kg, m_payload_demand, m_payload, feed_kg, concentration_ratio, return_volume_m3, r_ret,
+        r_out,
+    } {
+        volume_fits, throughput_fits,
+    }
 }
 
 pub enum Next1 {
@@ -391,7 +455,7 @@ pub fn settle1(x: &Settle1) -> Next1 {
     };
     let bulk_density_kg_per_L = d;
     let fairing_m3 = x.fairing_m3;
-    let usable_return_m3 = 0.25 * fairing_m3;
+    let usable_return_m3 = x.usable_return_m3;
     let volume_capacity_kg = usable_return_m3 * 1000.0 * bulk_density_kg_per_L;
     let ore_throughput_kg = py_max(0.0, x.throughput_cap_kg - x.isru_feed_kg);
     let ore_mineable_kg = py_max(0.0, x.mineable_kg - x.isru_feed_kg);
@@ -401,6 +465,9 @@ pub fn settle1(x: &Settle1) -> Next1 {
     let mut tried: Option<Recurse> = None;
     if x.model_isru_feed_budget && x.isru && x.repair_depth < EXACT_REPAIRS {
         let Some(tp) = x.trial_payload else { return Next1::HandBack("unset") };
+        if x.beneficiate {
+            crate::repeats::saw(crate::repeats::RATIO);
+        }
         if tp * ratio + x.isru_feed_kg > py_min(x.throughput_cap_kg, x.mineable_kg) + 1e-6 {
             // `_refit_to_feed_budget(trial_payload, isru_feed_kg, ratio)`
             let budget = py_min(x.throughput_cap_kg, x.mineable_kg);
@@ -445,12 +512,15 @@ fn settle1_rest(
         return if m_payload.is_nan() { Next1::HandBack("nan") } else { Next1::Refuse };
     }
     let mut reclose: Option<Recurse> = None;
-    if x.reclose_volume_capped_hold && x.models_boiloff && !volume_fits
+    if x.reclose_volume_capped_hold && !volume_fits && (x.models_boiloff || x.flown_stage)
         && m_payload == volume_capacity_kg && x.repair_depth < EXACT_REPAIRS
     {
         reclose = Some((Some(volume_capacity_kg), x.repair_depth + 1, damped, None, x.resize_load));
     }
     let (feed_kg, concentration_ratio) = if x.beneficiate {
+        if !(m_payload * x.target_ratio >= crate::py_min(ore_throughput_kg, ore_mineable_kg)) {
+            crate::repeats::saw(crate::repeats::RATIO);
+        }
         let feed = py_min(py_min(m_payload * x.target_ratio, ore_throughput_kg), ore_mineable_kg);
         let feed = py_max(feed, m_payload);
         throughput_fits = feed <= ore_throughput_kg;
@@ -460,15 +530,9 @@ fn settle1_rest(
     };
     let return_volume_m3 = m_payload / bulk_density_kg_per_L / 1000.0;
     let done = Settled1 {
-        f: vec![
-            ("bulk_density_kg_per_L", bulk_density_kg_per_L), ("fairing_m3", fairing_m3),
-            ("usable_return_m3", usable_return_m3), ("volume_capacity_kg", volume_capacity_kg),
-            ("ore_throughput_kg", ore_throughput_kg), ("ore_mineable_kg", ore_mineable_kg),
-            ("m_payload_demand", m_payload_demand), ("m_payload", m_payload),
-            ("feed_kg", feed_kg), ("concentration_ratio", concentration_ratio),
-            ("return_volume_m3", return_volume_m3), ("r_ret", x.r_ret), ("r_out", x.r_out),
-        ],
-        b: vec![("volume_fits", volume_fits), ("throughput_fits", throughput_fits)],
+        bulk_density_kg_per_L, fairing_m3, usable_return_m3, volume_capacity_kg, ore_throughput_kg,
+        ore_mineable_kg, m_payload_demand, m_payload, feed_kg, concentration_ratio, return_volume_m3,
+        r_ret: x.r_ret, r_out: x.r_out, volume_fits, throughput_fits,
     };
     match reclose {
         Some(r) => Next1::Try(r, Box::new(Next1::Continue(done)), true),
@@ -488,6 +552,9 @@ pub struct Settle2a {
     pub hold_water: Option<f64>,
     /// `_cargo_water_kg(...)` or the hold's water; 0.0 when not needed
     pub cargo_water_kg: f64,
+    /// `_hold_refining`'s third and fourth: the plant's work, and what else rides sealed
+    pub refine_work_kg: f64,
+    pub cold_kg: f64,
     pub model_volatile_containment: bool,
     pub containment_per_kg: f64,
     pub structure_frac: f64,
@@ -514,20 +581,38 @@ pub struct Settle2a {
     pub resize_load: bool,
 }
 
-pub enum Next2 {
+numbers! {
+    /// The locals the plant settle reads (`settle2a`).
+    Settled2a {
+        cargo_water_kg, refine_wh, refine_work_kg, containment_frac, structure_frac_eff, m_dry_return,
+        m_containment_kg, carried_ep_kg, m_tps, k_ret_c, k_out_c, m_after_return, m_return_prop, m_tank_return,
+        isru_prop_kg, isru_feed_kg, isru_water_kg,
+    } {}
+}
+
+numbers! {
+    /// The locals the mission shape reads (`settle2b`).
+    Settled2b {
+        mining_yr, processing_power_watts, water_kg, refinery_power_watts, refinery_kg,
+        isru_process_power_watts, isru_plant_kg, power_system_kg, hardware_total_kg, m_at_asteroid,
+        m_outbound_prop, m_tank_outbound, m_launch, ep_thrust_yr,
+    } {}
+}
+
+pub enum Next2<T> {
     Refuse,
     Recurse(Recurse),
-    Continue(Vec<(&'static str, f64)>, Option<f64>),
+    Continue(T, Option<f64>),
     HandBack(&'static str),
 }
 
 /// From the containment settle to the ISRU books, in Python's order.
-pub fn settle2a(x: &Settle2a) -> Next2 {
+pub fn settle2a(x: &Settle2a) -> Next2<Settled2a> {
     use crate::{py_div, py_min};
     let m_payload = x.m_payload;
     let mut containment_frac = 0.0;
     if x.model_volatile_containment && m_payload > 0.0 {
-        let Some(q) = py_div(x.cargo_water_kg, m_payload) else { return Next2::HandBack("zero_div") };
+        let Some(q) = py_div(x.cargo_water_kg + x.cold_kg, m_payload) else { return Next2::HandBack("zero_div") };
         containment_frac = x.containment_per_kg * py_min(1.0, q);
     }
     let structure_frac_eff = x.structure_frac + containment_frac;
@@ -568,16 +653,12 @@ pub fn settle2a(x: &Settle2a) -> Next2 {
         }
     }
     let isru_water_kg = if x.isru { isru_prop_kg * x.isru_water_per_kg_prop } else { 0.0 };
-    Next2::Continue(vec![
-        ("cargo_water_kg", x.cargo_water_kg), ("refine_wh", x.refine_wh),
-        ("containment_frac", containment_frac), ("structure_frac_eff", structure_frac_eff),
-        ("m_dry_return", m_dry_return), ("m_containment_kg", m_containment_kg),
-        ("carried_ep_kg", carried_ep_kg), ("m_tps", m_tps), ("k_ret_c", x.k_ret),
-        ("k_out_c", x.k_out), ("m_after_return", m_after_return),
-        ("m_return_prop", m_return_prop), ("m_tank_return", m_tank_return),
-        ("isru_prop_kg", isru_prop_kg), ("isru_feed_kg", isru_feed_kg),
-        ("isru_water_kg", isru_water_kg),
-    ], x.hold_water)
+    Next2::Continue(Settled2a {
+        cargo_water_kg: x.cargo_water_kg, refine_wh: x.refine_wh, refine_work_kg: x.refine_work_kg,
+        containment_frac, structure_frac_eff, m_dry_return, m_containment_kg, carried_ep_kg, m_tps,
+        k_ret_c: x.k_ret, k_out_c: x.k_out, m_after_return, m_return_prop, m_tank_return, isru_prop_kg,
+        isru_feed_kg, isru_water_kg,
+    }, x.hold_water)
 }
 
 // ── M3c2b (master v1.95.0): the plant settle ───────────────────────────────
@@ -606,6 +687,7 @@ pub struct Settle2b {
     pub dig_wh: f64,
     pub benef_wh: f64,
     pub water_wh: f64,
+    pub refine_work_kg: f64,
     pub refinery_rate: f64,
     pub isru_plant_rate: f64,
     pub isru_process_wh_per_kg: f64,
@@ -623,6 +705,7 @@ pub struct Settle2b {
     pub ep_system_kg: f64,
     pub ep_thrust_n: f64,
     pub ep_thrust_yr: f64,
+    pub ep_ret_share: f64,
     // the config and the propellant
     pub mining_hardware_kg: f64,
     pub mine_rate_kg_per_day: f64,
@@ -645,7 +728,7 @@ pub struct Settle2b {
 }
 
 /// From the dig clock to the flown cascade, in Python's order.
-pub fn settle2b(x: &Settle2b) -> Next2 {
+pub fn settle2b(x: &Settle2b) -> Next2<Settled2b> {
     use crate::{py_div, py_min};
     let hours = |yr: f64| yr * 365.25 * 24.0;
     // mining_duration_yr(feed_kg + isru_feed_kg, config)
@@ -677,7 +760,7 @@ pub fn settle2b(x: &Settle2b) -> Next2 {
     if x.refine_wh > 0.0 && mining_yr > 0.0 {
         refinery_power_watts = x.refine_wh / hours(mining_yr);
         processing_power_watts += refinery_power_watts;
-        refinery_kg = match crate::sizing::refinery_plant_kg_pub(x.m_payload, mining_yr, x.refinery_rate) {
+        refinery_kg = match crate::sizing::refinery_plant_kg_pub(x.refine_work_kg, mining_yr, x.refinery_rate) {
             Some(v) => v, None => return Next2::HandBack("refinery_plant") };
     }
     let (mut isru_process_power_watts, mut isru_plant_kg) = (0.0, 0.0);
@@ -750,24 +833,31 @@ pub fn settle2b(x: &Settle2b) -> Next2 {
     }
     let mut ep_thrust_yr = x.ep_thrust_yr;
     if x.is_electric && x.size_ep_on_flown_load && x.ep_thrust_n > 0.0 {
-        // ep_thrust_required_n(m_outbound_prop + m_return_prop, isp_s_val, 1.0) / ep_thrust_n
-        let m = m_outbound_prop + x.m_return_prop;
-        let req = if m <= 0.0 || x.isp_s_val <= 0.0 {
-            0.0
-        } else {
-            m * (x.isp_s_val * x.g0) / (1.0 * 365.25 * 24.0 * 3600.0)
+        // `_ep_burn_yr`: `ep_thrust_required_n(m, isp_s_val, 1.0)` over a thrust
+        let need = |m: f64| {
+            if m <= 0.0 || x.isp_s_val <= 0.0 {
+                0.0
+            } else {
+                m * (x.isp_s_val * x.g0) / (1.0 * 365.25 * 24.0 * 3600.0)
+            }
         };
-        ep_thrust_yr = req / x.ep_thrust_n;
+        let share = x.ep_ret_share;
+        let burn_yr = if 0.0 < share && share < 1.0 {
+            need(m_outbound_prop) / (x.ep_thrust_n * (1.0 - share))
+                + need(x.m_return_prop) / (x.ep_thrust_n * share)
+        } else {
+            need(m_outbound_prop + x.m_return_prop) / x.ep_thrust_n
+        };
+        if burn_yr > ep_thrust_yr * (1.0 + crate::prefilter::BURN_RTOL) {
+            return Next2::Refuse; // sized for another stack, not this one
+        }
+        ep_thrust_yr = burn_yr;
     }
-    Next2::Continue(vec![
-        ("mining_yr", mining_yr), ("processing_power_watts", processing_power_watts),
-        ("water_kg", water_kg), ("refinery_power_watts", refinery_power_watts),
-        ("refinery_kg", refinery_kg), ("isru_process_power_watts", isru_process_power_watts),
-        ("isru_plant_kg", isru_plant_kg), ("power_system_kg", power_system_kg),
-        ("hardware_total_kg", hardware_total_kg), ("m_at_asteroid", m_at_asteroid),
-        ("m_outbound_prop", m_outbound_prop), ("m_tank_outbound", m_tank_outbound),
-        ("m_launch", m_launch), ("ep_thrust_yr", ep_thrust_yr),
-    ], None)
+    Next2::Continue(Settled2b {
+        mining_yr, processing_power_watts, water_kg, refinery_power_watts, refinery_kg,
+        isru_process_power_watts, isru_plant_kg, power_system_kg, hardware_total_kg, m_at_asteroid,
+        m_outbound_prop, m_tank_outbound, m_launch, ep_thrust_yr,
+    }, None)
 }
 
 // ── M3d (master v1.95.0): the delivered value and the mission shape ────────
@@ -825,7 +915,7 @@ pub(crate) fn py_sum(xs: &[f64]) -> f64 {
 }
 
 /// `int(x)` of a float: truncation, None where Python raises or past 2**53.
-fn py_int(x: f64) -> Option<i64> {
+pub(crate) fn py_int(x: f64) -> Option<i64> {
     if !x.is_finite() { return None; }
     let t = x.trunc();
     if t.abs() >= 9_007_199_254_740_992.0 { return None; }
@@ -834,11 +924,10 @@ fn py_int(x: f64) -> Option<i64> {
 
 pub struct Shape<'a> {
     pub m_payload: f64,
-    pub feed_kg: f64,
     pub beneficiate: bool,
     pub has_phases: bool,
     /// the knapsack's answer when beneficiating with phases (`Some(None)`: the empty load)
-    pub mix: Option<Option<(f64, f64, Vec<(String, f64)>, String, f64)>>,
+    pub mix: Option<Option<(f64, f64, Vec<(&'a str, f64)>, &'a str, f64)>>,
     pub bulk_value_per_kg: f64,
     pub bulk_density_kg_per_l: f64,
     pub usable_return_m3: f64,
@@ -874,24 +963,34 @@ pub struct Shape<'a> {
     pub resize_load: bool,
 }
 
-pub struct Shaped {
-    pub f: Vec<(&'static str, f64)>,
-    pub b: Vec<(&'static str, bool)>,
-    pub payload_mix: Vec<(String, f64)>,
-    pub dominant_phase: Option<String>,
-    pub rig_trips: Option<(i64, i64, Option<i64>)>,
-    pub sale_terms: Vec<(f64, f64, f64, String)>,
-    pub market_mode: String,
+numbers! {
+    /// The mission's shape in numbers (`shape`).
+    Numbers {
+        delivered_value_per_kg, gross_value, dominant_frac, return_volume_m3, bulk_density_kg_per_L, stay_yr,
+        mission_duration_yr, cadence_yr, surplus_frac, p_launch, p_cruise, p_first, rel_alpha, p_mature,
+        gross_base,
+    } {
+        market_ready, saturation_applies, capacity_applies,
+    }
 }
 
-pub enum Next3 {
+pub struct Shaped<'a> {
+    pub n: Numbers,
+    pub payload_mix: Vec<(&'a str, f64)>,
+    pub dominant_phase: Option<&'a str>,
+    pub rig_trips: Option<(i64, i64, Option<i64>)>,
+    pub sale_terms: Vec<(f64, f64, f64, &'a str)>,
+    pub market_mode: &'a str,
+}
+
+pub enum Next3<'a> {
     Refuse,
     Recurse(Recurse),
-    Continue(Box<Shaped>),
+    Continue(Box<Shaped<'a>>),
     HandBack(&'static str),
 }
 
-pub fn shape(x: &mut Shape<'_>) -> Next3 {
+pub fn shape<'a>(x: &mut Shape<'a>) -> Next3<'a> {
     use crate::{py_div, py_exp, py_min};
     let (delivered, gross, payload_mix, dominant_phase, dominant_frac) = if x.beneficiate && x.has_phases {
         // M10: the knapsack's answer is moved out of `x`, not cloned
@@ -908,7 +1007,7 @@ pub fn shape(x: &mut Shape<'_>) -> Next3 {
     if x.model_cargo_volume && !payload_mix.is_empty() && !x.phase_density.is_empty() {
         let mut terms = Vec::with_capacity(payload_mix.len());
         for (name, kg) in payload_mix.iter() {
-            let d = x.phase_density.iter().find(|(n, _)| n == name).map(|(_, v)| *v).unwrap_or(bulk_density);
+            let d = x.phase_density.iter().find(|(n, _)| crate::same(n, name)).map(|(_, v)| *v).unwrap_or(bulk_density);
             let Some(t) = py_div(*kg, d) else { return Next3::HandBack("zero_div") };
             terms.push(t);
         }
@@ -960,7 +1059,9 @@ pub fn shape(x: &mut Shape<'_>) -> Next3 {
     let market_ready = mission_duration_yr > 0.0 && x.has_phases && x.has_markets;
     let saturation_applies = market_ready && x.market_mode == "elasticity";
     let capacity_applies = market_ready && x.market_mode == "capacity_cap";
-    let surplus_frac = if x.sell_surplus_at_discount {
+    let surplus_frac = if x.sell_surplus_at_discount && x.surplus_price_fraction < 0.0 {
+        x.surplus_price_fraction // the curve's: `surplus_terms`
+    } else if x.sell_surplus_at_discount {
         py_min(1.0, py_max(0.0, x.surplus_price_fraction))
     } else {
         0.0
@@ -969,7 +1070,7 @@ pub fn shape(x: &mut Shape<'_>) -> Next3 {
     if saturation_applies || capacity_applies {
         // M10: the names are borrowed (the mix's or the phase table's), not copied
         let sold: Vec<(&str, f64)> = if x.beneficiate && !payload_mix.is_empty() {
-            payload_mix.iter().map(|(n, kg)| (n.as_str(), *kg)).collect()
+            payload_mix.clone()
         } else {
             let fracs: Vec<f64> = x.phases.iter().map(|p| p.1).collect();
             let frac_sum = py_sum(&fracs);
@@ -978,7 +1079,7 @@ pub fn shape(x: &mut Shape<'_>) -> Next3 {
                 let mut v: Vec<(&str, f64)> = Vec::new();
                 for p in x.phases {
                     let kg = x.m_payload * p.1 / frac_sum;
-                    match v.iter_mut().find(|(n, _)| *n == p.0) {
+                    match v.iter_mut().find(|(n, _)| crate::same(n, &p.0)) {
                         Some(e) => e.1 = kg,
                         None => v.push((p.0.as_str(), kg)),
                     }
@@ -988,11 +1089,10 @@ pub fn shape(x: &mut Shape<'_>) -> Next3 {
                 Vec::new()
             }
         };
+        sale_terms.reserve_exact(sold.len());
         for (phase, kg) in sold {
-            let hit = x.phases.iter().find(|p| p.0 == phase);
-            let price = hit.map(|p| p.2).unwrap_or(0.0);
-            let Some(m) = x.phases.iter().find(|p| p.0 == phase) else { return Next3::HandBack("market_unknown") };
-            sale_terms.push((kg, price, m.3, m.4.clone()));
+            let Some(m) = x.phases.iter().find(|p| crate::same(&p.0, phase)) else { return Next3::HandBack("market_unknown") };
+            sale_terms.push((kg, m.2, m.3, m.4.as_str()));
         }
     }
     let (mut p_launch, mut p_cruise, mut p_first, mut rel_alpha, mut p_mature) = (1.0, 1.0, 1.0, 1.0, 1.0);
@@ -1006,17 +1106,12 @@ pub fn shape(x: &mut Shape<'_>) -> Next3 {
         };
     }
     Next3::Continue(Box::new(Shaped {
-        f: vec![
-            ("delivered_value_per_kg", delivered), ("gross_value", gross),
-            ("dominant_frac", dominant_frac), ("return_volume_m3", return_volume_m3),
-            ("bulk_density_kg_per_L", bulk_density), ("stay_yr", stay_yr),
-            ("mission_duration_yr", mission_duration_yr), ("cadence_yr", cadence_yr),
-            ("surplus_frac", surplus_frac), ("p_launch", p_launch), ("p_cruise", p_cruise),
-            ("p_first", p_first), ("rel_alpha", rel_alpha), ("p_mature", p_mature),
-            ("gross_base", gross),
-        ],
-        b: vec![("market_ready", market_ready), ("saturation_applies", saturation_applies),
-                ("capacity_applies", capacity_applies)],
-        payload_mix, dominant_phase, rig_trips, sale_terms, market_mode: x.market_mode.to_string(),
+        n: Numbers {
+            delivered_value_per_kg: delivered, gross_value: gross, dominant_frac, return_volume_m3,
+            bulk_density_kg_per_L: bulk_density, stay_yr, mission_duration_yr, cadence_yr, surplus_frac,
+            p_launch, p_cruise, p_first, rel_alpha, p_mature, gross_base: gross, market_ready,
+            saturation_applies, capacity_applies,
+        },
+        payload_mix, dominant_phase, rig_trips, sale_terms, market_mode: x.market_mode,
     }))
 }

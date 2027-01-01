@@ -72,6 +72,9 @@ def test_rust_replays_every_recorded_call(fn):
         args = dec.dec(c["args"])
         kwargs = dec.dec(c["kwargs"])
         result = getattr(rs, fn)(*args, **kwargs)
+        if fn == "_hold_refining":      # recorded before it gave four answers
+            assert result[2:] == (args[2], 0.0)
+            result = result[:2]
         got = [enc.enc(result), enc.enc(list(args)), enc.enc(dict(kwargs))]
         want = [c["result"], c["args_after"], c["kwargs_after"]]
         if _expand(got, enc.blobs) != _expand(want, body["blobs"]):
@@ -85,7 +88,7 @@ def test_rust_replays_every_recorded_call(fn):
 
 # ── fuzz ────────────────────────────────────────────────────────────────────
 
-NAMES = ["water", "kamacite", "taenite", "olivine", "pyroxene", "troilite",
+NAMES = ["water", "oxygen", "kamacite", "taenite", "olivine", "pyroxene", "troilite",
          "silicates", "other (bulk silicate)", "carbon", "pgm"]
 PRICES = [0.0, -0.0, 0.05, 1.0, 2.5, 2.5, 12.0, 1500.0, -3.0, 40000.0]
 
@@ -214,6 +217,9 @@ def test_rust_hold_refining_matches_python():
         if r.random() < 0.85:
             per = {p[0]: r.random() * 50 for p in (phases or []) if r.random() < 0.8}
             refinery = (per, r.random() * 30)
+            if r.random() < 0.4:
+                out = {p[0]: r.uniform(1e-6, 0.6) for p in (phases or []) if r.random() < 0.6}
+                refinery += (cargo.Rock(out, *(r.uniform(0.0, 40.0) for _ in range(5))),)
         args = (refinery, phases, _payload(r), _float(r, 20000), r.random() < 0.7,
                 r.choice([0.9, 1.0, r.random()]))
         want = _call(cargo._hold_refining, *copy.deepcopy(args))
