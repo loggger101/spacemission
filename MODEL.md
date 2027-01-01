@@ -649,10 +649,11 @@ two things:
    says how many programmes made the best ratio.
 
 The first takes as long as the seven runs do, and minutes where they are finished already:
-give `hub_results` their files and each row is read from its best hub's. The second takes an hour or two whatever the
-catalog, since every pick prices many asteroids again: about 75 minutes for 40 programmes
-with eight processes, on a computer busy with another run. Fewer `economy_programmes` take
-less. It comes out the same however many processes there are. It can also be flown from results that are there already:
+give `hub_results` their files and each row is read from its best hub's. The second takes a
+few minutes whatever the catalog, since every pick prices many asteroids again: under four
+for 40 programmes with twelve processes, on a computer busy with other runs. It comes out
+the same however many processes there are. It can also be flown by itself, from results that
+are there already:
 
 ```
 python -m spacemission.economy --inputs TABLES --prices "PRICES/{}.csv" --results "OUT/{}.csv" --output ECONOMY
