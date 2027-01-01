@@ -124,3 +124,81 @@ def test_the_economy_is_offered_each_hubs_best(monkeypatch, tmp_path):
     assert (said["best_programmes"], said["best_ratio"]) == (2, 2.5)
     for entry in said["files"].values():
         assert os.path.exists(tmp_path / entry["name"]) and entry["rows"]
+
+
+# ── A run that takes the hubs' finished results in place of flying them again ──
+
+def many(count=400):
+    """Missions at two hubs: ties, one that earns nothing, ones that cannot fly, blanks."""
+    found, rows = {}, [{"designation": "%d A%d" % (1900 + n, n)} for n in range(count)]
+    for n, row in enumerate(rows):
+        for at, hub in enumerate(("leo", "geo")):
+            if (n + at) % 7 == 0:
+                continue
+            revenue = 0.0 if n % 31 == at else 1.0 + (n * 37 % 101) / 7.0
+            cost = 5.0 if n % 5 == 0 else 1.0 / 3.0 + (n * (53 + 8 * at) % 89)
+            found[hub, row["designation"]] = {
+                "designation": row["designation"], "name": None if n % 3 else "N%d" % n,
+                "delivery_destination": hub, "ships": n % 4 + at, "sails": n % 2 == 0,
+                "total_cost_usd": cost, "gross_value_usd": revenue, "profit_usd": revenue - cost,
+                "blank_kg": math.nan if n % 9 else 0.1 * n}
+    return found, rows
+
+
+def finished(tmp_path, monkeypatch, suffix=".csv", **settings):
+    """What a run to both hubs at once flies, and each hub's own result on disk."""
+    found, rows = many()
+    places = sites(monkeypatch, found, hub_results=str(tmp_path / ("{}" + suffix)), **settings)
+    for site in places:
+        own = pd.DataFrame([m for m in calc._evaluate_rows(rows, [site]) if m is not None])
+        own = calc.tagged(own, "2026-12-30", calc.CONFIG.pipeline_version)
+        own.to_csv(tmp_path / (site[1].delivery_destination + suffix), index=False,
+                   lineterminator="\r\n")
+    flown = pd.DataFrame([m for m in calc._evaluate_rows(rows, places) if m is not None])
+    return flown, pd.DataFrame(rows), places
+
+
+def text(frame):
+    return calc.tagged(frame, "2026-12-31", "1").to_csv(index=False)
+
+
+@pytest.mark.parametrize("settings", [{}, {"selection_objective": "profit"}])
+@pytest.mark.parametrize("suffix", [".csv", ".csv.gz"])
+def test_finished_results_give_the_run_that_flies_them_again(tmp_path, monkeypatch, suffix,
+                                                             settings):
+    flown, asteroids, places = finished(tmp_path, monkeypatch, suffix, **settings)
+    assert text(economy.joined(asteroids, places, places[0][1])) == text(flown)
+    assert set(flown["delivery_destination"]) == {"leo", "geo"}
+
+
+@pytest.mark.parametrize("old, new, says", [
+    (calc.CONFIG.pipeline_version, "1.0.0", "1.0.0"), ("1900 A0", "1900 B0", "1900 B0"),
+    (",geo,", ",gto,", "gto"), ("profit_usd", "profit", "profit_usd")])
+def test_results_that_are_not_this_runs_are_refused(tmp_path, monkeypatch, old, new, says):
+    _flown, asteroids, places = finished(tmp_path, monkeypatch)
+    path = tmp_path / "geo.csv"
+    path.write_text(path.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+    with pytest.raises(ValueError, match=says):
+        economy.joined(asteroids, places, places[0][1])
+
+
+def test_results_of_other_settings_are_found_by_flying_a_few_again(tmp_path, monkeypatch):
+    _flown, asteroids, places = finished(tmp_path, monkeypatch)
+    was = calc.evaluate_asteroid
+
+    def dearer(row, tables, config, combos):
+        got = was(row, tables, config, combos)
+        return got and {**got, "total_cost_usd": got["total_cost_usd"] * (1.0 + 1e-15)}
+    monkeypatch.setattr(calc, "evaluate_asteroid", dearer)
+    with pytest.raises(ValueError, match="flown again"):
+        economy.joined(asteroids, places, places[0][1])
+
+
+def test_a_result_that_is_not_there_is_named_before_anything_is_read(tmp_path):
+    config = dataclasses.replace(calc.CONFIG, delivery_destination="solar_system",
+                                 input_dir=str(tmp_path / "nothing"),
+                                 hub_results=str(tmp_path / "{}.csv"))
+    with pytest.raises(ValueError, match="leo.csv"):
+        calc.build_profitability_catalog(config)
+    with pytest.raises(ValueError, match="{}"):
+        economy.config_check(dataclasses.replace(config, hub_results="all.csv"))

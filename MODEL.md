@@ -648,7 +648,8 @@ two things:
    `economy_programmes.csv`, `economy_hubs.csv` and `economy_goods.csv`, and the manifest
    says how many programmes made the best ratio.
 
-The first takes as long as the seven runs do. The second takes an hour or two whatever the
+The first takes as long as the seven runs do, and minutes where they are finished already:
+give `hub_results` their files and each row is read from its best hub's. The second takes an hour or two whatever the
 catalog, since every pick prices many asteroids again: about 75 minutes for 40 programmes
 with eight processes, on a computer busy with another run. Fewer `economy_programmes` take
 less. It comes out the same however many processes there are. It can also be flown from results that are there already:

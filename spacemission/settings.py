@@ -1036,6 +1036,12 @@ class CalcConfig:
     economy_programmes:        int   = 40
     # How many asteroids each hub is offered: its best.  Read at `solar_system` only.
     economy_offers:            int   = 30
+    # Where every hub's own finished result is, {} for the hub's name.  A solar system
+    # run takes each asteroid's row from them in place of flying it to all seven again:
+    # the same bytes, hours sooner.  They must be this model's, on the same catalog and
+    # settings, and a few are flown again to hold them to it.  "" flies everything.
+    # Read at `solar_system` only.
+    hub_results:               str   = ""
     # How much a hub grows a year while asteroids bring it all it wants: 0.05 is 5%.
     # One that gets half of it grows at half the rate, one that gets nothing stays as
     # it is, and a hub twice the size wants twice of everything.  It is averaged over

@@ -40,6 +40,7 @@ import math
 import os
 from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
 
+import numpy as np
 import pandas as pd
 
 from . import calc
@@ -98,6 +99,94 @@ def config_check(config: Any) -> None:
                          % (config.economy_programmes, config.economy_offers))
     if not 0.0 <= config.hub_growth_per_yr < math.inf:
         raise ValueError("hub_growth_per_yr must be 0 or more, not %r" % config.hub_growth_per_yr)
+    if config.hub_results:
+        if "{}" not in config.hub_results:
+            raise ValueError("hub_results needs {} where the hub's name goes: %r"
+                             % config.hub_results)
+        for hub in calc.HUBS:
+            if not os.path.exists(config.hub_results.format(hub)):
+                raise ValueError("no finished result for %s at %s"
+                                 % (hub, config.hub_results.format(hub)))
+
+
+# The columns a hub's result is picked by, and the ones it is held to.
+PICKED_BY = ["designation", "total_cost_usd", "gross_value_usd", "profit_usd"]
+HELD_TO = ["delivery_destination", "pipeline_version"]
+FLOWN_AGAIN = 5                 # asteroids a hub
+
+
+def joined(asteroids: pd.DataFrame, sites: list, config: Any) -> pd.DataFrame:
+    """A solar system run's rows out of every hub's own finished result.
+
+    Such a run flies each asteroid to each hub and keeps the best, and what it flies to a
+    hub is what that hub's own run wrote.  So the rows are in those files already, and
+    this is `calc._evaluate_rows` reading them: the same pick, the same order, the same
+    numbers, since a CSV read with "round_trip" gives back every bit.
+
+    Refused are results of another version or place, or with an asteroid this run has
+    not got.  Other settings or prices show in no column, so a few asteroids a hub are
+    flown again, and must come out the same to the bit.
+    """
+    at = {name: n for n, name in enumerate(asteroids["designation"].astype(str))}
+    if len(at) != len(asteroids):
+        raise ValueError("two asteroids share a designation, so results cannot be told apart")
+    on_profit = calc._selects_on_profit(config.selection_objective)
+    best, pick = np.full(len(at), np.inf), np.full(len(at), -1)
+    ratios, paths = {}, [config.hub_results.format(site[1].delivery_destination) for site in sites]
+    for n, (path, site) in enumerate(zip(paths, sites)):
+        place = site[1].delivery_destination
+        found = _read(path, PICKED_BY + HELD_TO)
+        for column, wanted in zip(HELD_TO, (place, config.pipeline_version)):
+            other = found[column][found[column].astype(str) != wanted]
+            if len(other):
+                raise ValueError("%s has %s %s, and this run wants %s"
+                                 % (path, column, other.iloc[0], wanted))
+        where = found["designation"].map(at)
+        if where.isna().any() or where.duplicated().any():
+            raise ValueError("%s is not of this catalog: %s"
+                             % (path, found["designation"][where.isna() | where.duplicated()].iloc[0]))
+        where = where.to_numpy(dtype=np.int64)
+        cost, value = (found[c].to_numpy(dtype=float) for c in PICKED_BY[1:3])
+        ratio = np.divide(cost, value, out=np.full(len(cost), np.inf), where=value > 0.0)
+        _hold(path, site, asteroids, where, cost, value)
+        by = -found["profit_usd"].to_numpy(dtype=float) if on_profit else ratio
+        better = (pick[where] < 0) | (by < best[where])      # the first hub keeps a tie
+        best[where[better]], pick[where[better]] = by[better], n
+        ratios[calc.RATIO_AT % place] = np.full(len(at), np.nan)
+        ratios[calc.RATIO_AT % place][where] = ratio
+    parts = []
+    for n, path in enumerate(paths):
+        rows = _read(path)
+        rows.index = rows["designation"].map(at)
+        parts.append(rows[pick[rows.index] == n])
+        del rows
+    out = pd.concat(parts).sort_index()
+    out = out.drop(columns=calc.TAGS).assign(**{c: r[out.index] for c, r in ratios.items()})
+    return out.reset_index(drop=True)
+
+
+def _read(path: str, columns: Optional[List[str]] = None) -> pd.DataFrame:
+    """A result as it was written, every number to the bit."""
+    got = pd.read_csv(path, dtype={"designation": str}, float_precision="round_trip",
+                      low_memory=False, usecols=columns)
+    return got if columns is None else got[columns]
+
+
+def _hold(path: str, site: tuple, asteroids: pd.DataFrame, where: Any, cost: Any,
+          value: Any) -> None:
+    """Fly a few of a result's asteroids again: its best, and some from end to end."""
+    if not len(where):
+        return
+    again = {int(np.argmin(np.where(value > 0.0, cost / np.where(value > 0.0, value, 1.0),
+                                    np.inf)))}
+    again.update(np.linspace(0, len(where) - 1, FLOWN_AGAIN - 1).round().astype(int).tolist())
+    for n in sorted(again):
+        row, = calc._iter_row_dicts(asteroids.iloc[[where[n]]])
+        mission = calc.evaluate_asteroid(row, *site) or {}
+        if (mission.get("total_cost_usd"), mission.get("gross_value_usd")) != (cost[n], value[n]):
+            raise ValueError("%s is not what this run would fly: %s, flown again, costs %s and "
+                             "not %s. Its settings, prices or catalog were other ones"
+                             % (path, row["designation"], mission.get("total_cost_usd"), cost[n]))
 
 
 def developed(hub: Hub) -> Tuple[Hub, float]:

@@ -11038,6 +11038,24 @@ def write_stage4_csv(df: pd.DataFrame, out_path: str) -> str:
     return writing.write_csv(df, out_path, _ES_CORE if _NATIVE_CSV else None)
 
 
+# What a result has beside its missions.
+TAGS = ["catalog_date", "pipeline_version", "viable", "profit_M$", "gross_M$", "cost_M$"]
+
+
+def tagged(df: pd.DataFrame, day: str, version: str) -> pd.DataFrame:
+    """The missions ranked by profit, with the columns in `TAGS`."""
+    df["catalog_date"]     = day
+    df["pipeline_version"] = version
+    df = df.sort_values("profit_usd", ascending=False).reset_index(drop=True)
+
+    # Sanity flags for downstream
+    df["viable"]      = df["profit_usd"] > 0
+    df["profit_M$"]   = df["profit_usd"] / 1e6   # for human-readable preview
+    df["gross_M$"]    = df["gross_value_usd"] / 1e6
+    df["cost_M$"]     = df["total_cost_usd"] / 1e6
+    return df
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # MAIN PIPELINE
 # ─────────────────────────────────────────────────────────────────────────────
@@ -11190,13 +11208,17 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
             print(f"     ... {i:,} / {n:,} evaluated  ({progress['pct']}%)")
 
     results = None
+    joined = economy.joined(work_df, sites, config) if solar and config.hub_results else None
+    if joined is not None:
+        print(f"       {len(joined):,} asteroids taken from the hubs' own finished results")
+        results = joined.index                # nothing left to fly
     # Rust mode: workers' counter deltas are added here as their chunks
     # arrive; this process's own counters (pre-filter probe, serial search)
     # are added at the end.
     rust_totals = [0] * len(_RUST_COUNTER_NAMES) if _ES_CORE is not None else None
     print(f"       Rust: {_RUST_STATUS}")
     n_workers = _resolve_worker_count(config, n * len(sites))
-    if n_workers > 1:
+    if n_workers > 1 and results is None:
         print(f"       {n_workers} worker processes "
               f"({os.cpu_count()} logical CPUs, parallel_workers="
               f"{config.parallel_workers or 'auto'})")
@@ -11221,22 +11243,13 @@ def build_profitability_catalog(config: CalcConfig = CONFIG) -> pd.DataFrame:
         own = _rust_counters()
         _report_rust_counters(tuple(a + b for a, b in zip(rust_totals, own)))
 
-    if not results:
+    if not len(results):
         print("\nFAIL  No viable evaluations - every asteroid failed.")
         return pd.DataFrame()
 
-    df = _records_frame(results)
-
     # ── Step 4, Rank + tag ──────────────────────────────────────────────────
-    df["catalog_date"]     = t0.strftime("%Y-%m-%d")
-    df["pipeline_version"] = config.pipeline_version
-    df = df.sort_values("profit_usd", ascending=False).reset_index(drop=True)
-
-    # Sanity flags for downstream
-    df["viable"]      = df["profit_usd"] > 0
-    df["profit_M$"]   = df["profit_usd"] / 1e6   # for human-readable preview
-    df["gross_M$"]    = df["gross_value_usd"] / 1e6
-    df["cost_M$"]     = df["total_cost_usd"] / 1e6
+    df = tagged(_records_frame(results) if joined is None else joined,
+                t0.strftime("%Y-%m-%d"), config.pipeline_version)
 
     # ── Step 5, Export ──────────────────────────────────────────────────────
     out_path = os.path.join(config.output_dir, config.output_filename)
