@@ -368,6 +368,20 @@ there first. `rust.yml` runs the check on Linux.
   build it with `--features audit_reach` and fly thousands of asteroids at every
   destination (`checks/reach_destinations.py`): a test wrong on one in 1,200
   passed 150 at each.
+- **The engine takes it that a longer window never earns less for the same load**
+  (`flat.rs`, `rising`), and skips sales by it. Another curve for what a hub pays past its
+  yearly limit needs that proof again, or `rising` false for it.
+- **One rig stands for them all in the question which designs can still win**
+  (`_every_rig`; A RANGE OF RIGS in `reach.rs`): as light as the lightest, as fast as the
+  heaviest. A cost or a limit that a bigger rig makes better has to be given to that one
+  too, or `ask` in `_search_settings` turned off, or designs are passed over in silence.
+- **Two electric units are split on `bare_ret_kg`, the return fuel less what the return
+  unit takes for itself**, which looks like a slip and is the least they can weigh
+  (`_ep_units_kg` has the proof). `_flown_stage_floor` is the same least, so a split that
+  weighs more is also slower: the closer test stops ruling missions out.
+- **Two missions compared before their loads are searched need a margin**
+  (`_HOLD_WITHIN`, `_SUPPLY_WITHIN`): the load search helps a bigger hold or a reactor
+  ship more. A change that helps only one side shows up as a few asteroids getting worse.
 - A pre-filter proven against the loop is not proven against the problem: the
   prune and the loop can be wrong together and check 2 cannot see it.
 - A damped loop must converge; an undamped one may fly its last pass. At step
@@ -535,7 +549,11 @@ cheap items; the ranking changes. Each of these looks like a win and is closed:
 | pre-sizing es_core's and spacevalue's per-candidate Vecs, and the phase view on the stack (M13) | bit-identical, and no wall-clock gain on a 4,000-row searched sample in ABBA order; AB order credited the second build with the session's warm-up |
 | what a perfect guess would still save calc 1.52.0 (measured as if known, 2026-12-30) | each body's best rig size searched first: 0.5% to 2%, 6% at `lunar_surface`, 9% at `earth_surface`; each search begun at its best ratio: 8% to 10%. No rule comes near either |
 | a sharper question in `reach.rs`, or skipping ratios by the ore grade alone | 6% and 10%, for a proof each |
-| es_core built for x86-64-v3 | bit-identical, 0% to 4%, and a second Windows engine to release |
+| es_core built for x86-64-v3 | bit-identical; 0% to 4% on the plain build. On one tuned to a recorded run it is 4% slower, at seven destinations of eight |
+| asking which designs can win once more, of only the rigs a step from the best | costs what it saves: those rigs are where the designs left are close |
+| the yearly limit of a hub, line by line in `reach.rs` | closes almost none of the gap between what it asks and what is flown: 0.780 to 0.788 of it. What stops a long programme is that the rock runs out, which it knows now |
+| flying the usual rig before the configured one | about 5%, and other answers for a few asteroids |
+| keeping each setting's grid of combos longer | it is rebuilt about 260 times a process and not once a search: a second in all |
 
 **Branch-and-bound over combos is in** (calc 1.41.0, `_combo_key_bound`,
 `prune_dominated_combos`). It is exact only while the bound is admissible, and

@@ -58,8 +58,31 @@ For spacemission 0.7.0.
   - A candidate's steps hand on structs of numbers (`numbers!`) and not lists of names and
     values, and names are borrowed. `every_input_is_filled_once` holds the structs to the
     loop's inputs.
+  - A rung of the ladder is not sold where a sale already made over a longer window, which
+    never earns less, could not win either (`Book::at_most`, whose comment has the proof).
+    It settles four sales in five. `flat_ladder_is_the_ladder` fails if it settles one that
+    wins, or almost none.
+  - Where a repeated solve already knows that one electric unit flies both ways, the two
+    separate ones are not worked out; the lightest thing in a load is found once a body, the
+    ships of a line of launches are counted and not walked, and names are compared by where
+    they are kept first.
+  - `LoopGrid.run(slow=...)` asks which combos can beat a key at any rig of a range and burn
+    time, and searches nothing; `run(only=...)` looks at those alone (`Left`). calc asks once
+    a hold and power supply, and again of what is left when the key is a tenth better.
+  - The loop works out the second half of a combo's bound only where the closer test has no
+    answer. It ruled out next to nothing more, and the better first guess it gave saved less
+    than it cost.
+  - The closer test knows that the rock runs out: a programme digs no more than the body
+    has (`body_kg`), so a long one of big loads has fewer missions to spread what it pays
+    once over. Worth 4% to 5% at `lunar_surface` and `earth_surface`, and little elsewhere.
+  - `audit_reach` also stops at a winner that was ruled out by the key a search starts from.
+    One that went first was flown and said nothing. `planted_range_defect` is the gate's
+    fault for the range.
   - A repair that no ratio changes is worked out once a search, and `M3fHandle.on_rig` gives
     a body's handle for another rig without reading the body again.
+- **Two electric units are solved outright** (`stage_on_flown_load`), at the split that weighs
+  least with the return unit's own ride counted. It was a secant over the split, of up to
+  30 solves, for a pair that weighed more. Changes results, as calc's does.
 - `Won.loads`, calc's search over the load a mission carries, in one call.
 - `audit_reach`, a build that searches what `reach.rs` rules out as well and stops the run
   if any of it wins, and `planted_reach_defect`, the gate's fault in it. `reach.rs` has no

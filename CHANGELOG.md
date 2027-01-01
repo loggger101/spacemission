@@ -34,6 +34,15 @@ places to sell.
   them, whose engine needed 18. The switch was there and off since calc 1.39.0, waiting
   for a bound of its own. Turned on, it had faults, repaired here:
   - two units (`separate_ep_units`) divided their burn time wrongly;
+  - and as if the unit for the way home flew itself home for nothing. It burns part of the
+    fuel it is sized on, so a lighter one needs less. With a light load and a long way home
+    the two weighed up to several times the least that does, or never closed. They are
+    solved outright now, for the least. Every sixteenth asteroid of the catalog has 784,915
+    missions at the eight places: 64,223 got better, half of them by at least 6%
+    (`earth_surface`) to 36% (`cislunar`), and 6,135 more fly. 317 are worse, half by less
+    than 0.1% and one by 3.8%, where a search settled on another load or ship: at one size
+    of rig 132 of 1,800 are better and none is worse. No best case moves. The tables below
+    were measured before this;
   - a load held down by the rock, the rig, the hold or the market got a stage up to 13%
     too small, because the stage's own mass was left out of what it pushes;
   - the sizing loop slowed down when it swung and never sped up again, so it could stop
@@ -289,7 +298,7 @@ and a price of its own. The furthest is one at `lunar_surface`, 28% dearer.
 ### Faster
 
 Everything above made an asteroid 70 to 100 times the work it was in 0.6.0. It takes a
-twentieth of that time now, in two rounds.
+thirty-fifth of that time now, in three rounds.
 
 - **What cannot win is not flown.** Once an asteroid has a mission, each design the bound
   leaves open is asked again, more closely, whether anything it can fly is better. Since the
@@ -303,14 +312,25 @@ twentieth of that time now, in two rounds.
 - **A solve that would repeat another** is not made, what the rungs of the programme
   ladder share is worked out once, and what an asteroid is made of is read once and not at
   each of the 11 to 25 settings tried on it.
+- **Most designs are ruled out once and not at each size of rig** (third round). When the
+  usual rig has been priced, one question asks which designs could win with any rig at all
+  (`_every_rig`), and again when something a tenth better is found.
+- **The question knows that an asteroid runs out**: a small one cannot fill a long programme
+  of big loads, so what is paid once has fewer missions to be spread over.
+- **An electric stage at its least** (above) is solved in two tries and not up to thirty, and
+  is what the bound takes it to be, so more is ruled out.
 - **The load search is in Rust**, and a design's steps hand on plain fields and not lists of
   names.
-- **Two searches go in another order**, the only part of this that can change an answer:
+- **Two searches go in another order**, and a third looks further, the only parts of this
+  that can change an answer besides that stage:
   - a bigger hold is looked for from the best mission with a smaller one, at its burn and on
     its power, the sizes nearest its rig first, and only where it comes within
     `_HOLD_WITHIN` (1.5) of it. It was a search of its own from nothing;
   - at the longest burn the sizes of rig that win most go first, from `_USUAL_RIG_KG`
-    outwards. It went from the configured size.
+    outwards. It went from the configured size;
+  - a ship on a reactor is looked for from a little worse than the best on solar power
+    (`_SUPPLY_WITHIN`, 1.1), since searching its load helps it more. 16 of 4,748 missions
+    were up to 3.8% worse without, and none is worse with it.
 
 **Measured** in Rust on 12 processes, as the milliseconds each asteroid past the first 600
 adds to a stride of 20,000:
@@ -329,7 +349,25 @@ adds to a stride of 20,000:
 Every sixteenth asteroid of the catalog, 99,805 at each of the eight, took 4,295 seconds on
 2026-12-31: 5.4 milliseconds an asteroid and destination, a fifth more than the small samples.
 
-**What the two orders change**, of the 14,152 missions that 1,800 asteroids at each of the
+**The third round**, in paired runs against the second, 250 asteroids at a time, and the
+time for every sixteenth asteroid of the catalog:
+
+| destination | third round | and tuned | second round | third, tuned |
+|---|---|---|---|---|
+| `cislunar` | -37% | -48% | 590 s | 284 s |
+| `geo` | -49% | -58% | 660 s | 268 s |
+| `mars_orbit` | -40% | -49% | 848 s | 425 s |
+| `gto` | -43% | -53% | 674 s | 277 s |
+| `leo` | -42% | -52% | 427 s | 185 s |
+| `lunar_surface` | -45% | -54% | 290 s | 134 s |
+| `mars_surface` | -38% | -47% | 289 s | 146 s |
+| `earth_surface` | -36% | -44% | 517 s | 168 s |
+
+Tuned is the same engine built with a recording of what it does most
+(`-Cprofile-generate`, `-Cprofile-use`). It gives the same bits. The engine of this release
+is built without.
+
+**What the first two orders change**, of the 14,152 missions that 1,800 asteroids at each of the
 eight have: 49 are worse, by 2.0% at the most, and 26 better, by up to 3.9%. No best case
 moves. **Nothing else moved a result:** with the two orders as they were, all 14,152 are the
 same to the bit before and after the second round, as they were over the first. So is an
