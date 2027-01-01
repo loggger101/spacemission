@@ -774,7 +774,10 @@ aboard; a lighter one, held down by the rock, the rig, the hold or the market, i
 solved for the stage that burns its own fuel in `ep_target_thrust_yr`, its own
 mass included. A stage that cannot push itself at any size is no mission. With a
 stage for each leg (`separate_ep_units`) they burn one after the other, and the
-row's `ep_thrust_yr` is the sum of the two. A load the hold clips is solved again at
+row's `ep_thrust_yr` is the sum of the two. The time is divided so that the two
+weigh least at launch, counting the fuel the return stage burns to bring itself
+home: with both legs' fuel taken as given, a light load a long way from home paid
+for an engine that mostly moved itself. A load the hold clips is solved again at
 the hold's limit, so its stage is not sized for the load before the clip.
 
 A stage that size makes the sizing loop back off further, and a loop that had backed

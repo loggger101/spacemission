@@ -20,14 +20,19 @@ def supply(name):
                         calc.AsteroidContext(*range(len(calc.AsteroidContext._fields))))
 
 
-def search(cost, supplies=("solar",), near=None, **settings):
-    """(what won, everything in the order priced) for a cost by (kg, years, supply)."""
+def every(cost, supplies=("solar",), near=None, **settings):
+    """(all it kept, everything in the order priced) for a cost by (kg, years, supply)."""
     config = dataclasses.replace(CONFIG, **settings)
     asked, held = [], [NOTHING if near is None else calc._within(near.key, calc._HOLD_WITHIN)]
 
-    def one(cfg, supply, start_key):
+    def one(cfg, supply, start_key, only=None, slow=None):
         """One choice: a mission only where it beats the key in hand."""
+        if slow is not None:                        # asked about every rig at once:
+            assert cfg.mining_hardware_kg == min(calc._rig_sizes(config).values())
+            return only                             # any combo may win
         at = (cfg.mining_hardware_kg, cfg.ep_target_thrust_yr, supply.name)
+        if near is None and asked and asked[-1][2] != supply.name and held[0] != NOTHING:
+            held[0] = calc._within(held[0], calc._SUPPLY_WITHIN)
         asked.append(at)
         assert start_key == held[0]                 # always the best so far
         assert supply.ctx.throughput_cap_kg == calc.max_payload_by_throughput_kg(cfg)
@@ -46,8 +51,8 @@ def search(cost, supplies=("solar",), near=None, **settings):
         assert asked[0] == (config.mining_hardware_kg, config.ep_target_thrust_yr, "solar")
     assert len(asked) == len(set(asked))            # each once
     if not found:
-        return None, asked
-    keys = [f.key for f in found]                   # best first, each beat those before it
+        return [], asked
+    keys = [f.key for f in found]                   # best first
     assert keys == sorted(keys, reverse=True)
     # the row is written from the config and the context of what won
     f = found[0]
@@ -55,7 +60,13 @@ def search(cost, supplies=("solar",), near=None, **settings):
             f.supply.name) == f.best["at"]
     assert f.supply.ctx == supply(f.supply.name).ctx._replace(
         throughput_cap_kg=calc.max_payload_by_throughput_kg(f.config))
-    return f.best["at"], asked
+    return found, asked
+
+
+def search(cost, supplies=("solar",), near=None, **settings):
+    """The same with what won alone."""
+    found, asked = every(cost, supplies, near, **settings)
+    return (found[0].best["at"] if found else None), asked
 
 
 def rigs(cost, **settings):
@@ -91,6 +102,15 @@ def test_a_bigger_hold_starts_from_the_smaller_ones_best():
     assert best == (8000, 5.87, "fission")
     none, asked = search(lambda *_: 3.1, ("solar", "fission"), near)
     assert none is None and len(asked) == 7         # the coarse sizes and no steps
+
+
+def test_a_reactor_ship_that_comes_near_is_kept_too():
+    """Its load is not searched yet, and that helps it more."""
+    kept = lambda reactor: [(f.supply.name, -f.key[1]) for f in every(
+        lambda _k, _y, s: 2.0 if s == "solar" else reactor, ("solar", "fission"))[0]]
+    assert kept(1.9) == [("fission", 1.9), ("solar", 2.0)]
+    assert kept(2.19) == [("solar", 2.0), ("fission", 2.19)]
+    assert kept(2.21) == [("solar", 2.0)]
 
 
 def test_two_good_sizes_are_both_looked_at():

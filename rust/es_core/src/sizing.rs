@@ -646,12 +646,13 @@ fn py_sqrt(x: f64) -> Option<f64> {
 /// mass; `layout` is (one held, two held), calc 1.50.0's choice for a whole
 /// solve or `_stage_on_flown_load`'s for one pass.  `m_out`, `m_ret` are the loads it reads off its cascade argument
 /// (`dict(cascade, **flown)` on the flown-load path), `k_ret`, `r_ret` that
-/// cascade's.  Returns (ep_system_kg, ep_power_w, ep_thrust_n, ep_thrust_yr,
+/// cascade's; `bare` is `m_ret` less the fuel the return unit takes for itself
+/// (calc 1.52.0).  Returns (ep_system_kg, ep_power_w, ep_thrust_n, ep_thrust_yr,
 /// return_share).
 #[allow(clippy::too_many_arguments)]
 fn ep_units(
     g0: f64, m_out: f64, m_ret: f64, k_ret: f64, r_ret: f64,
-    tps: f64, tank: f64, isru: bool, layout: (bool, bool), x: &In,
+    tps: f64, tank: f64, isru: bool, layout: (bool, bool), bare: Option<f64>, x: &In,
 ) -> Option<(f64, f64, f64, f64, f64)> {
     let total_t = x.f[idx!("ep_target_thrust_yr")];
     if m_out <= 0.0 || m_ret <= 0.0 || total_t <= 0.0 {
@@ -669,7 +670,10 @@ fn ep_units(
     let w_ret = 1.0 + tps
         + ((tank + (if isru { 0.0 } else { 1.0 })) * k_ret * (1.0 + tps) * (r_ret - 1.0));
     let a_out = py_sqrt(m_out)?;
-    let a_ret = py_sqrt(w_ret * m_ret)?;
+    let a_ret = match bare {
+        Some(b) if b > 0.0 => m_ret * py_sqrt(py_div(w_ret, b)?)?,
+        _ => py_sqrt(w_ret * m_ret)?,
+    };
     let t_out = py_div(total_t * a_out, a_out + a_ret)?;
     let t_ret = total_t - t_out;
     let (out_kg, out_w, out_n) = ep_leg(g0, m_out, t_out, x)?;
@@ -711,32 +715,35 @@ type Stage = (f64, f64, f64, f64, f64);
 const STAGE_RTOL: f64 = 1e-6;
 const STAGE_SOLVES: u32 = 30;
 
+/// `calc._unit_ride_kg`: the return fuel a unit of `unit_kg` takes for itself.
+#[inline]
+fn unit_ride_kg(c: &Cascade, tps: f64, unit_kg: f64) -> f64 {
+    c.k_ret() * (1.0 + tps) * (c.r_ret() - 1.0) * unit_kg
+}
+
 #[allow(clippy::too_many_arguments)]
 fn stage_on_flown_load(
     payload_kg: f64, others_kg: f64, vehicle_dry_kg: f64, structure_frac: f64,
     tps: f64, tank: f64, c: &Cascade, isru: bool,
-    stage: &dyn Fn(f64, f64) -> Option<Stage>,
+    stage: &dyn Fn(f64, f64, f64) -> Option<Stage>,
 ) -> Option<Option<Stage>> {
     let back = c.k_ret() * (1.0 + tps) * (c.r_ret() - 1.0);
     let push = c.k_out() * (c.r_out() - 1.0);
     let drag = 1.0 + tps + (tank + (if isru { 0.0 } else { 1.0 })) * back;
     let (mut left, mut home) = (0.0f64, 0.0f64);
     let (mut bare_out, mut bare_ret) = (0.0f64, 0.0f64);
-    let (mut low, mut high) = (0.0f64, 0.0f64);
-    let mut tried: Option<f64> = None;
-    let mut before: Option<(f64, f64)> = None;
     for tries in 0..STAGE_SOLVES {
         let (m_out, m_ret) = flown_prop(
             payload_kg, others_kg + left, vehicle_dry_kg + home, structure_frac,
             tps, tank, c, isru);
-        let got = stage(m_out, m_ret)?;
+        if tries == 0 {
+            (bare_out, bare_ret) = (m_out, m_ret);
+        }
+        let got = stage(m_out, m_ret, bare_ret)?;
         let (kg, share) = (got.0, got.4);
         if (kg - (left + home)).abs() <= STAGE_RTOL * kg
             && (kg * share - home).abs() <= STAGE_RTOL * kg {
             return Some(Some(got));
-        }
-        if tries == 0 {
-            (bare_out, bare_ret) = (m_out, m_ret);
         }
         if !(0.0 < share && share < 1.0) {
             let per_fuel = py_div(kg, m_out + m_ret)?;
@@ -752,38 +759,17 @@ fn stage_on_flown_load(
         let per_ret = py_div(kg * share, m_ret)?;
         let per_out = py_div(kg * (1.0 - share), m_out)?;
         let whole = py_div(per_out * per_ret, per_out + per_ret)?;
-        let asked = py_div(whole, per_out)?;
-        let mut time_out = asked;
-        match tried {
-            None => {
-                low = whole * push;
-                high = 1.0 - whole * back;
-                if !(low < high) {
-                    return Some(None);
-                }
-            }
-            Some(at) => {
-                let off = asked - at;
-                if off > 0.0 {
-                    low = at;
-                } else {
-                    high = at;
-                }
-                if let Some((was, was_off)) = before {
-                    if off != was_off {
-                        time_out = at - (off * (at - was) / (off - was_off));
-                    }
-                }
-                before = Some((at, off));
-            }
+        let spare = 1.0 - whole * push - whole * back;
+        if !(spare > 0.0) {
+            return Some(None);
         }
-        if !(low < time_out && time_out < high) {
-            time_out = 0.5 * (low + high);
-        }
-        tried = Some(time_out);
-        let (per_out, per_ret) = (py_div(whole, time_out)?, py_div(whole, 1.0 - time_out)?);
-        home = py_div(per_ret * bare_ret, 1.0 - per_ret * back)?;
-        left = py_div(per_out * (bare_out + push * drag * home), 1.0 - per_out * push)?;
+        let q = whole * bare_ret;
+        let v = py_sqrt(py_div(
+            whole * q * (bare_out + push * drag * q / spare),
+            drag * (whole * push / spare + 1.0),
+        )?)?;
+        home = (v + q) / spare;
+        left = py_div(whole * home * (bare_out + push * drag * home), v)?;
     }
     Some(None)
 }
@@ -914,8 +900,10 @@ fn run_loop(
         let mut new_ep_share = st.ep_ret_share;
         if is_electric && separate_ep {
             let (mo, mr) = c.props();
+            let bare = bv!("size_ep_on_flown_load")
+                .then(|| mr - unit_ride_kg(c, tps, st.carried_ep_kg));
             let r = tryf!(ep_units(g0, mo, mr, c.k_ret(), c.r_ret(), tps, tank, isru,
-                                   held, x));
+                                   held, bare, x));
             new_ep_kg = r.0;
             (st.ep_power_watts, st.ep_thrust_n, st.ep_thrust_yr) = (r.1, r.2, r.3);
             new_ep_share = r.4;
@@ -963,9 +951,9 @@ fn run_loop(
         let lifts_less = trial_payload < c.max_payload();
         if is_electric && bv!("size_ep_on_flown_load") && (isru || lifts_less) {
             // `_stage(fuel, layout)`: the flown loads, the cascade's k_ret, r_ret
-            let stage = |mo: f64, mr: f64, layout: (bool, bool)| -> Option<Stage> {
+            let stage = |mo: f64, mr: f64, bare: f64, layout: (bool, bool)| -> Option<Stage> {
                 if separate_ep {
-                    ep_units(g0, mo, mr, c.k_ret(), c.r_ret(), tps, tank, isru, layout, x)
+                    ep_units(g0, mo, mr, c.k_ret(), c.r_ret(), tps, tank, isru, layout, Some(bare), x)
                 } else {
                     let r = ep_stage(g0, mo, mr, x)?;
                     Some((r.0, r.1, r.2, r.3, if bv!("carry_ep_home") { 1.0 } else { 0.0 }))
@@ -974,13 +962,14 @@ fn run_loop(
             let (mo, mr) = flown_prop(
                 trial_payload, st.hardware_est_kg - st.carried_ep_kg, st.return_dry_kg,
                 st.structure_frac_eff, tps, tank, c, isru);
-            let mut sized = tryf!(stage(mo, mr, held));
+            let mut sized =
+                tryf!(stage(mo, mr, mr - unit_ride_kg(c, tps, st.carried_ep_kg), held));
             if lifts_less {
                 let layout = if sized.4 == 1.0 { (true, false) } else { (false, true) };
                 sized = match tryf!(stage_on_flown_load(
                     trial_payload, st.hardware_est_kg - st.ep_system_kg,
                     f(idx!("return_vehicle_dry_kg")), st.structure_frac_eff, tps, tank,
-                    c, isru, &|mo, mr| stage(mo, mr, layout),
+                    c, isru, &|mo, mr, b| stage(mo, mr, b, layout),
                 )) {
                     Some(v) => v,
                     None => return Ok(Exit::Refuse),

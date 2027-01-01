@@ -2020,6 +2020,7 @@ def _ep_units_kg(
     tank_frac:         float,
     isru:              bool,
     layout:            Optional[str] = None,
+    bare_ret_kg:       Optional[float] = None,
 ) -> Tuple[float, float, float, float, float]:
     """Two electric units, one per leg, or one shared stage flown home,
     whichever costs less launch mass (`separate_ep_units`, rc-246).
@@ -2043,6 +2044,20 @@ def _ep_units_kg(
     the dry return mass.  The return leg therefore gets the longer burn and
     the smaller unit.
 
+    THE RETURN UNIT FLIES ITSELF HOME (calc 1.52.0, `size_ep_on_flown_load`).
+    That split takes both fuels as given, and a lighter return unit needs less
+    of both.  With x left out there and y flown home, b = b0 + back y the
+    return fuel and a the outbound, a = a0 + push (x + w y), the units burn for
+    their time where P a / x + P b / y = 1.  The least x + w y on that curve is
+    where y / x = sqrt(b0 / (w a)), so
+        t_ret / t_out = b sqrt(w / b0) / sqrt(a),
+    the same split but for b0, `bare_ret_kg`: the return fuel less what the
+    unit itself takes.  Where the load fills the rocket a is the rocket's and
+    the load takes up what the units leave, and the least is in the same place.
+    On b the unit was sized as if its own ride cost nothing: with a light load
+    and a long way home most of the fuel was for the engine that burned it, the
+    two weighed two or three times what they had to, or never closed.
+
     Never lighter than the shared stage on the same loads: by Cauchy-Schwarz,
     m_o / t_o + m_r / t_r >= (m_o + m_r) / (t_o + t_r), on power and on thrust
     alike.  So the pre-filter's and the combo bound's shared-stage floor stays
@@ -2064,7 +2079,10 @@ def _ep_units_kg(
     w_ret = 1.0 + tps_frac + ((tank_frac + (0.0 if isru else 1.0))
                               * k_ret * (1.0 + tps_frac) * (r_ret - 1.0))
     a_out = math.sqrt(m_out)
-    a_ret = math.sqrt(w_ret * m_ret)
+    if bare_ret_kg is not None and bare_ret_kg > 0.0:
+        a_ret = m_ret * math.sqrt(w_ret / bare_ret_kg)
+    else:
+        a_ret = math.sqrt(w_ret * m_ret)
     t_out = total_t * a_out / (a_out + a_ret)
     t_ret = total_t - t_out
     units = []
@@ -2130,6 +2148,13 @@ _STAGE_SOLVES = 30
 _BURN_RTOL    = 0.01
 
 
+def _unit_ride_kg(cascade: dict, tps_frac: float, unit_kg: float) -> float:
+    """The return fuel an electric unit of `unit_kg` takes for itself, as
+    `_flown_propellant_kg` burns it."""
+    return (float(cascade.get("k_ret", 1.0)) * (1.0 + tps_frac)
+            * (cascade["r_ret"] - 1.0) * unit_kg)
+
+
 def _stage_on_flown_load(
     payload_kg:     float,
     others_kg:      float,
@@ -2144,18 +2169,21 @@ def _stage_on_flown_load(
 ) -> Optional[Tuple[float, float, float, float, float]]:
     """The electric stage that flies this payload and itself, or None.
 
-    `stage(fuel, layout)` sizes one for two legs' fuel and says what share of it
-    flies home; `others_kg` is the rest of the hardware.  A stage is pushed by
-    the fuel it burns, so its own mass is in what it is sized on.  Feeding that
-    back a sizing pass at a time adds a fixed share of the last step, which for
-    a stage near the heaviest that can fly is nearly all of it: every step falls
-    under the loop's one per cent while the stage is still a tenth too small.
+    `stage(fuel, bare_ret_kg, layout)` sizes one for two legs' fuel and says
+    what share of it flies home; `others_kg` is the rest of the hardware.  A
+    stage is pushed by the fuel it burns, so its own mass is in what it is sized
+    on.  Feeding that back a sizing pass at a time adds a fixed share of the last
+    step, which for a stage near the heaviest that can fly is nearly all of it:
+    every step falls under the loop's one per cent while the stage is still a
+    tenth too small.
 
     The fuel is linear in the mass left at the body and in the mass flown home,
     and a unit's mass is linear in its fuel at a given thrust time, so both
-    masses are solved outright.  One stage is then done; two units split their
-    thrust time by their fuel, and that one number is closed in on between the
-    shortest time either unit can push itself in.  Where a kilogram of stage
+    masses are solved outright, for one stage and for two units at the split that
+    weighs least (`_ep_units_kg`): with q = P b0 and c = 1 - P push - P back that
+    is y = (q + v) / c, where
+        v^2 = P q (a0 + push w q / c) / (w (1 + P push / c)).
+    The next try prices them on the fuel they fly.  Where a kilogram of stage
     burns fuel that takes a kilogram of stage, none is enough for its own,
     whatever it carries.
     """
@@ -2166,20 +2194,19 @@ def _stage_on_flown_load(
     back = k_ret * (1.0 + tps_frac) * (cascade["r_ret"] - 1.0)
     push = k_out * (cascade["r_out"] - 1.0)
     drag = 1.0 + tps_frac + (tank_frac + (0.0 if isru else 1.0)) * back
-    left = home = bare_out = bare_ret = low = high = 0.0
-    tried = before = None
+    left = home = bare_out = bare_ret = 0.0
     for tries in range(_STAGE_SOLVES):
         fuel = _flown_propellant_kg(
             payload_kg, others_kg + left, vehicle_dry_kg + home,
             structure_frac, tps_frac, tank_frac, cascade, isru)
         m_out, m_ret = fuel["m_outbound_prop"], fuel["m_return_prop"]
-        got = stage(fuel, layout)
+        if tries == 0:
+            bare_out, bare_ret = m_out, m_ret
+        got = stage(fuel, bare_ret, layout)
         kg, share = got[0], got[4]
         if (abs(kg - (left + home)) <= _STAGE_RTOL * kg
                 and abs(kg * share - home) <= _STAGE_RTOL * kg):
             return got
-        if tries == 0:
-            bare_out, bare_ret = m_out, m_ret
         if not 0.0 < share < 1.0:
             per_fuel = kg / (m_out + m_ret)
             burns = push * drag + back if share else push
@@ -2193,29 +2220,14 @@ def _stage_on_flown_load(
         # A unit's mass per kilogram of fuel goes as one over its time, so
         # `whole` is what it would be with all of the time, whatever the split.
         whole = per_out * per_ret / (per_out + per_ret)
-        asked = whole / per_out              # the outbound unit's share of it
-        time_out = asked
-        if tried is None:
-            low, high = whole * push, 1.0 - whole * back
-            if not low < high:
-                return None
-        else:
-            off = asked - tried
-            if off > 0.0:
-                low = tried
-            else:
-                high = tried
-            if before is not None and off != before[1]:
-                time_out = tried - (off * (tried - before[0])
-                                    / (off - before[1]))
-            before = (tried, off)
-        if not low < time_out < high:
-            time_out = 0.5 * (low + high)
-        tried = time_out
-        per_out, per_ret = whole / time_out, whole / (1.0 - time_out)
-        home = per_ret * bare_ret / (1.0 - per_ret * back)
-        left = (per_out * (bare_out + push * drag * home)
-                / (1.0 - per_out * push))
+        spare = 1.0 - whole * push - whole * back
+        if not spare > 0.0:
+            return None
+        q = whole * bare_ret
+        v = math.sqrt(whole * q * (bare_out + push * drag * q / spare)
+                      / (drag * (whole * push / spare + 1.0)))
+        home = (v + q) / spare
+        left = whole * home * (bare_out + push * drag * home) / v
     return None
 
 
@@ -5632,6 +5644,9 @@ def _evaluate_combo_at_ratio(
                 cascade, isp_s_val, eff_used, ep_w_per_kg,
                 ppu_kg_per_kw, thruster_kg_per_n, config,
                 tps_frac, tank_frac, isru, _ep_layout,
+                (cascade.get("m_return_prop", 0.0)
+                 - _unit_ride_kg(cascade, tps_frac, carried_ep_kg)
+                 if config.size_ep_on_flown_load else None),
             )
         elif is_electric:
             # v1.17.4: one definition, two readers, the pre-filter's second
@@ -5677,22 +5692,24 @@ def _evaluate_combo_at_ratio(
         # or the load is held under what the rocket could lift.
         lifts_less = trial_payload < cascade["max_payload_kg"]
         if is_electric and config.size_ep_on_flown_load and (isru or lifts_less):
-            def _stage(fuel, layout):
+            def _stage(fuel, bare_ret_kg, layout):
                 """The stage for two legs' fuel, and its share that flies home."""
                 if separate_ep:
                     return _ep_units_kg(
                         dict(cascade, **fuel), isp_s_val, eff_used, ep_w_per_kg,
                         ppu_kg_per_kw, thruster_kg_per_n, config,
-                        tps_frac, tank_frac, isru, layout)
+                        tps_frac, tank_frac, isru, layout, bare_ret_kg)
                 return _ep_stage_kg(
                     fuel, isp_s_val, eff_used, ep_w_per_kg, ppu_kg_per_kw,
                     thruster_kg_per_n, config) + (
                         1.0 if config.carry_ep_home else 0.0,)
 
-            sized = _stage(_flown_propellant_kg(
+            fuel = _flown_propellant_kg(
                 trial_payload, hardware_est_kg - carried_ep_kg, return_dry_kg,
-                structure_frac_eff, tps_frac, tank_frac, cascade, isru),
-                _ep_layout)
+                structure_frac_eff, tps_frac, tank_frac, cascade, isru)
+            sized = _stage(
+                fuel, fuel["m_return_prop"]
+                - _unit_ride_kg(cascade, tps_frac, carried_ep_kg), _ep_layout)
             if lifts_less:
                 # The rocket has room, so nothing but the stage's own mass says
                 # what it burns; the layout is the lighter of this pass.
@@ -10016,6 +10033,11 @@ def _supplies(ctx, ops_df, combos, modes, config) -> List[_Supply]:
 # won by a bigger hold all came from within 1.47.  At 2.0, three of 8,870 were better,
 # by 0.3% at the most, and the search 1% to 5% longer (2026-12-30).
 _HOLD_WITHIN = 1.5
+# And one on a reactor where it comes within this much of the best on solar power, for
+# the same reason: a reactor ship, which carries three times the load, gains more from
+# the load search.  Compared as they were, 16 of 4,748 bodies at the eight places kept a
+# solar ship up to 3.8% worse; at 1.05 and at 1.15 the same 16 are found (2026-12-31).
+_SUPPLY_WITHIN = 1.1
 # The size of rig the coarse search begins from at the longest burn: at every
 # destination but `earth_surface` most of the best are within a factor of three.  The
 # order decides what is searched and hardly what is found: with each body's own best
@@ -10048,12 +10070,13 @@ def _search_settings(search, config, supplies: List[_Supply],
                      start: Optional[_Flown] = None, joined: int = 0,
                      near: Optional[_Flown] = None) -> List[_Flown]:
     """The best rig, burn time and power supply for one body: every mission that
-    beat all before it, best first.
+    beat all before it on its own supply, best first.
 
     `search(config, supply, start_key, only, slow)` is `_search_combos` for this body.  The
     configured rig and time on solar power go first and start from nothing, so they
     answer exactly what a run without this search answers; everything after starts
-    from the best key so far and can only improve on it.  No body gets worse.
+    from the best key so far and can only improve on it, or from `_SUPPLY_WITHIN` of
+    it on another supply.  No body gets worse.
 
     For each supply: every doubling and halving of the rig inside its limits, at the
     longest burn and from `_USUAL_RIG_KG` outwards; then steps from the best, one rig
@@ -10178,17 +10201,22 @@ def _search_settings(search, config, supplies: List[_Supply],
             return found
         for p, supply in enumerate(supplies):
             with _tables_of(supply, run):
+                before = best_key
                 if p == 0:
                     fly(0, 0, 0)
+                elif best is not None:
+                    best_key = _within(before, _SUPPLY_WITHIN)
                 every_rig(p, max(times))
                 if best is None:
                     every_rig(p, 0)
                 if best is None or best[0] != p:
+                    best_key = before
                     continue                        # the supply before stays better
                 step_from_best()
     finally:
         _LOOP_GRID, _NATIVE_RUN = grid, native
-    return found
+    # of two as good the one found first, which is the configured choice's
+    return sorted(reversed(found), key=lambda f: f.key, reverse=True)
 
 
 def _at_load(mission, m, r):

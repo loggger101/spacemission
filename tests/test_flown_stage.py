@@ -27,16 +27,21 @@ def ratios(out, ret):
 
 def units(cascade, isru=False):
     """The stage `separate_ep_units` sizes, as the sizing loop calls it."""
-    def stage(flown, layout):
+    def stage(flown, bare_ret, layout):
         """One stage flown home, or a unit per leg."""
         return calc._ep_units_kg(dict(cascade, **flown), tps_frac=0.0, tank_frac=0.05,
-                                 isru=isru, layout=layout, **RATES)
+                                 isru=isru, layout=layout, bare_ret_kg=bare_ret, **RATES)
     return stage
 
 
 def single(home):
     """The one stage, left at the body (0.0) or flown home whole (1.0)."""
-    return lambda flown, _layout: calc._ep_stage_kg(flown, **RATES) + (home,)
+    return lambda flown, _bare, _layout: calc._ep_stage_kg(flown, **RATES) + (home,)
+
+
+def bare(cascade, fuel, home):
+    """The return fuel less what `home` kg of unit takes of it."""
+    return fuel["m_return_prop"] - cascade["k_ret"] * (cascade["r_ret"] - 1.0) * home
 
 
 def solve(stage, cascade, layout, payload=300.0, others=2100.0, isru=False):
@@ -59,8 +64,9 @@ def test_the_stage_is_the_one_its_own_fuel_asks_for(out, ret, isru, layout):
     cascade = ratios(out, ret)
     stage = units(cascade, isru)
     got, fuel = solve(stage, cascade, layout, isru=isru)
-    assert got[0] == pytest.approx(stage(fuel, layout)[0], rel=2e-6)
-    assert got[4] == pytest.approx(stage(fuel, layout)[4], abs=2e-6)
+    again = stage(fuel, bare(cascade, fuel, got[0] * got[4]), layout)
+    assert got[0] == pytest.approx(again[0], rel=2e-6)
+    assert got[4] == pytest.approx(again[4], abs=2e-6)
     burn = calc._ep_burn_yr(fuel["m_outbound_prop"], fuel["m_return_prop"], got[2], got[4],
                             RATES["isp_s"])
     assert burn == pytest.approx(YEARS, rel=1e-5)
@@ -70,7 +76,7 @@ def test_the_stage_is_the_one_its_own_fuel_asks_for(out, ret, isru, layout):
 def test_the_one_stage_left_there_or_flown_home(home):
     cascade = ratios(1.6, 1.3)
     got, fuel = solve(single(home), cascade, None)
-    assert got[0] == pytest.approx(single(home)(fuel, None)[0], rel=2e-6)
+    assert got[0] == pytest.approx(single(home)(fuel, None, None)[0], rel=2e-6)
 
 
 def test_a_stage_that_cannot_push_itself_is_refused():
@@ -85,7 +91,7 @@ def test_two_units_burn_one_after_the_other():
     the return unit's share of the mass is its share of the thrust."""
     cascade = ratios(1.6, 1.3)
     fuel = {"m_outbound_prop": 30_000.0, "m_return_prop": 4_000.0}
-    kg, _w, thrust, years, share = units(cascade)(fuel, "two")
+    kg, _w, thrust, years, share = units(cascade)(fuel, 4_000.0, "two")
     assert 0.0 < share < 1.0 and years == YEARS
     burn = functools.partial(calc._ep_burn_yr, thrust_n=thrust, return_share=share,
                              isp_s=RATES["isp_s"])
@@ -122,9 +128,10 @@ def test_it_finds_what_three_thousand_plain_passes_find(layout, isru):
             stage = units(cascade, isru)
             kg = share = 0.0
             for _ in range(3000):
-                need = stage(calc._flown_propellant_kg(
+                fuel = calc._flown_propellant_kg(
                     300.0, 2100.0 + kg - kg * share, 500.0 + kg * share,
-                    cascade=cascade, isru=isru, **STACK), layout)
+                    cascade=cascade, isru=isru, **STACK)
+                need = stage(fuel, bare(cascade, fuel, kg * share), layout)
                 settled = abs(need[0] - kg) <= 1e-9 * need[0]
                 kg, share = need[0], need[4]
                 if settled or kg > 1e7:
@@ -221,6 +228,52 @@ def test_two_units_are_the_lightest_pair_there_is():
             seen += 1
             assert kg == pytest.approx(pair(best), rel=1e-6)
     assert seen > 10
+
+
+def test_the_two_units_flown_are_the_lightest_pair():
+    """The split counts the fuel the return unit takes for itself.  With both fuels
+    as given, which is `bare_ret_kg` None, some pairs weighed a tenth more than they had to
+    and some never closed."""
+    heavier = closes = seen = 0
+    per_fuel = calc._ep_stage_kg({"m_outbound_prop": 1.0, "m_return_prop": 0.0}, **RATES)[0]
+    for out in (1.1, 1.4, 1.8, 2.2):
+        for ret in (1.05, 1.2, 1.5, 1.8):
+            for payload in (1.0, 300.0, 30_000.0):
+                cascade = ratios(out, ret)
+                stage = units(cascade)
+                push = cascade["k_out"] * (out - 1.0)
+                back = cascade["k_ret"] * (ret - 1.0)
+                w = 1.0 + 1.05 * back
+                fuel = calc._flown_propellant_kg(payload, 2100.0, 500.0, cascade=cascade,
+                                                 isru=False, **STACK)
+                a, b = per_fuel * fuel["m_outbound_prop"], per_fuel * fuel["m_return_prop"]
+
+                def pair(y):
+                    """Launch mass with a return unit of y, the least x beside it."""
+                    left = 1.0 - (b / y + per_fuel * back) - per_fuel * push
+                    return (a + per_fuel * push * w * y) / left + w * y if left > 0.0 else math.inf
+
+                best = min((10 ** (k / 200.0) for k in range(-200, 1401)), key=pair)
+                got, _fuel = solve(stage, cascade, "two", payload)
+                if got is None:
+                    assert pair(best) == math.inf
+                    continue
+                seen += 1
+                kg = got[0] * (1.0 - got[4]) + w * got[0] * got[4]
+                assert pair(best) * (1.0 - 1e-3) <= kg <= pair(best) * (1.0 + 1e-6)
+                old = share = 0.0
+                for _ in range(400):
+                    need = stage(calc._flown_propellant_kg(
+                        payload, 2100.0 + old - old * share, 500.0 + old * share,
+                        cascade=cascade, isru=False, **STACK), None, "two")
+                    old, share = need[0], need[4]
+                    if old > 1e9:
+                        break
+                old = old * (1.0 - share) + w * old * share
+                assert old >= kg * (1.0 - 1e-6)
+                heavier += old > 1.1 * kg
+                closes += old > 1e9
+    assert seen > 25 and heavier > closes > 0
 
 
 def test_the_floor_is_infinite_where_no_stage_is_enough():
