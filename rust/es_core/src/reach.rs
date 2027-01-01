@@ -25,6 +25,11 @@
 //! `cost - x sale` is least at a corner.  A stretch whose corners all lose is done
 //! with, one that does not is halved, and a stretch too short to halve is a yes.
 //!
+//! THE ROCK RUNS OUT.  A programme digs no more than the body has, so where at least
+//! `lo` is dug each time it has at most `body / lo` missions, however many rigs and
+//! ships share them (calc's `max_n`; one is always allowed).  That caps T, S and the
+//! missions the development is spread over, and is constant in a stretch as they are.
+//!
 //! Three things a load takes are linear on those cells as well, and are left out
 //! of the first bound: the room it fills, phase by phase (`shape` refuses more than
 //! the hold has, and a hold sent up in pieces refuses a load that needs no more of
@@ -174,7 +179,10 @@ pub(crate) struct Reach<'a> {
     plant_kg_w: f64, plant_usd_w: f64, dig_w: f64, ben_wh: f64, dig_raw: f64, isru: bool,
     /// kg dug, Wh and kg-years of plant for the fuel that lands a kilogram
     q: f64, made_wh: f64, made_yr: f64,
-    longest: f64, ret_usd: f64, stage_home_usd: f64, common: f64, nre: f64, home: f64, esc: f64, sealed_kg: f64,
+    longest: f64, ret_usd: f64, stage_home_usd: f64, common: f64, home: f64, esc: f64, sealed_kg: f64,
+    /// the development a programme pays for, the most rigs that work side by side, and
+    /// the kg the body has for all its missions
+    nre: f64, fleet: f64, body_kg: f64,
     /// the hold's room, and the room a load has to need more of
     room_m3: f64, over_m3: f64, pieces_m3: f64,
     /// the kg of liquid the fairing has room for
@@ -375,7 +383,8 @@ impl<'a> Reach<'a> {
                 // and a launch for every piece of the hold
                 + c.hold_over as f64 * (o.recovery_depot + o.licensing_depot)
                 + (if cin.charge_insurance && o.liability_cost > 0.0 { o.liability_cost } else { 0.0 }),
-            nre: (o.nre_total * (1.0 - overlap) + o.autonomy_nre_total) / fleet as f64,
+            nre: o.nre_total * (1.0 - overlap) + o.autonomy_nre_total, fleet: fleet as f64,
+            body_kg: if p.budget { p.body_kg.map_or(f64::INFINITY, |kg| kg * UP) } else { f64::INFINITY },
             fill, least: least_of,
             // what flies grows by more than the ship does, and a ship by more than its
             // landing gear is cheaper
@@ -445,7 +454,19 @@ impl<'a> Reach<'a> {
         Some(hi)
     }
 
-    /// The lines worth pricing where the stay is between these two.
+    /// The most missions there is rock for where each digs `dug` or more.
+    fn missions(&self, dug: f64) -> f64 {
+        let most = self.body_kg / dug;
+        if most >= 1.0 { most.floor() } else if most < 1.0 { 1.0 } else { f64::INFINITY }
+    }
+
+    /// The most that is dug where the rock is no limit to a line: 0.0 if it always is one.
+    fn plenty(&self) -> f64 {
+        let slots = if self.p.launch_years > 0.0 { 1.0 + self.p.launch_years * UP / (self.stay_least / UP) } else { 0.0 };
+        self.body_kg / py_max(slots, self.cap as f64)
+    }
+
+    /// The lines worth pricing where between `lo` and `hi` is dug.
     ///
     /// The first is flown by new ships alone.  The others are by when a ship is
     /// back: the longest burn has it back after so many launches and good for so
@@ -453,8 +474,9 @@ impl<'a> Reach<'a> {
     /// of those the cost is least at the longest burn it allows, or at the one it
     /// would choose if that is shorter (`wins`); past `BURNS` of them the last
     /// takes the soonest there is.
-    fn lines(&self, stay: f64, stay_most: f64, out: &mut [Line; LINES]) -> Option<usize> {
+    fn lines(&self, lo: f64, hi: f64, out: &mut [Line; LINES]) -> Option<usize> {
         let (p, cin, o) = (self.p, self.cin, &self.cin.ops);
+        let (stay, stay_most, most) = (self.stay(lo), self.stay_most(hi), self.missions(lo));
         let stay = stay / UP;
         let every = |s: f64| if p.windows { py_max(s, py_max(0.0, p.synodic / UP)) } else { s };
         let cadence = every(stay);
@@ -521,13 +543,14 @@ impl<'a> Reach<'a> {
         }
         let mut n = 1;
         out[0] = Line { fixed: f64::INFINITY, part: f64::INFINITY, ..at(longest) };
+        let (trips, slots) = (trips.min(py_min(most, 1e6) as i64), slots.min(py_min(most, 1e6) as i64));
         for w in 1..=trips {
             let rows = (slots / w).max(1);
             let long = (w * rows) as f64;
             let used = py_min(1.0, py_max((stay + (w - 1) as f64 * cadence) / (p.life_yr * UP), w as f64 / self.cap as f64));
             let share = 1.0 / w as f64;
             let part = share * (o.hw_per_kg * (1.0 - (1.0 - used) * o.salvage));
-            let fixed = p.mhk * (part + share * (self.per_kg + self.out_tank)) + self.nre / long;
+            let fixed = p.mhk * (part + share * (self.per_kg + self.out_tank)) + self.nre / py_min(long * self.fleet, most);
             out[0].fixed = py_min(out[0].fixed, fixed);
             out[0].part = py_min(out[0].part, part);
             for &(line, back, turns) in &burns[..n_burns] {
@@ -654,7 +677,7 @@ impl<'a> Reach<'a> {
         let Some(work) = self.work(lo, hi) else { return seen() };
         let mut room = [Line::default(); LINES];
         let n = if self.x.is_none() { 0 } else {
-            match self.lines(self.stay(lo), self.stay_most(hi), &mut room) {
+            match self.lines(lo, hi, &mut room) {
                 Some(n) => n,
                 None => return Seen { wins: Some(hi), m3: f64::INFINITY },
             }
@@ -819,12 +842,7 @@ impl<'a> Reach<'a> {
     /// `from` to `end` is dug.
     fn may_along(&self, each: Load, r: f64, conc: bool, from: f64, end: f64) -> bool {
         let mut todo = [(0.0f64, 0.0f64); STRETCHES];
-        let mut left = 1;
-        todo[0] = (from, end);
-        if from < self.feed_floor && self.feed_floor < end {
-            (todo[0], todo[1]) = ((self.feed_floor, end), (from, self.feed_floor));
-            left = 2;
-        }
+        let mut left = self.cut(from, end, &mut todo);
         let mut looked = 0;
         let mut room = [Line::default(); LINES];
         while left > 0 {
@@ -837,7 +855,7 @@ impl<'a> Reach<'a> {
             if !(least <= most && each.m3 * most > self.over_m3) {
                 continue;
             }
-            let Some(n) = self.lines(self.stay(lo), self.stay_most(hi), &mut room) else { return true };
+            let Some(n) = self.lines(lo, hi, &mut room) else { return true };
             let at = |m: f64| self.wins(m, py_max(lo, py_min(m * r, hi)), conc, &each.mix(m, &each, 0.0), &work, &room[..n]);
             let dug = if at(most) { most * r } else if at(least) { lo } else { continue };
             if !(lo > 0.0) || hi <= lo * NARROW || looked >= STRETCHES || left + 2 > STRETCHES {
@@ -863,7 +881,7 @@ impl<'a> Reach<'a> {
             return false;
         }
         let mut room = [Line::default(); LINES];
-        let Some(n) = self.lines(self.stay(end), self.stay_most(end), &mut room) else { return true };
+        let Some(n) = self.lines(end, end, &mut room) else { return true };
         let (mut below, mut had) = (0.0f64, Load::default());
         for p in self.fill.iter() {
             let (m, load) = (p.share * end, p.all.mix(end, &p.each, 0.0));
@@ -910,6 +928,22 @@ impl<'a> Reach<'a> {
         Some(Work { dug: lo, per_wh: 1.0 / (longest * 365.25 * 24.0), per_yr: 1.0 / longest })
     }
 
+    /// The stretches to begin with, the last of them first to look at: cut where the
+    /// stay begins to grow, and where the rock begins to run out.
+    fn cut(&self, from: f64, end: f64, todo: &mut [(f64, f64); STRETCHES]) -> usize {
+        let plenty = self.plenty();
+        let ends = [py_min(plenty, self.feed_floor), py_max(plenty, self.feed_floor)];
+        let (mut n, mut hi) = (0, end);
+        for at in [ends[1], ends[0]] {
+            if from < at && at < hi {
+                todo[n] = (at, hi);
+                (n, hi) = (n + 1, at);
+            }
+        }
+        todo[n] = (from, hi);
+        n + 1
+    }
+
     /// Whether any mission may win.
     fn any(&self) -> bool {
         if self.isru && self.p.c.hold_over > 0 && !self.fill.is_empty() && !(self.roomiest() > self.pieces_m3) {
@@ -921,21 +955,14 @@ impl<'a> Reach<'a> {
                 || self.stretch(0.0, py_max(self.feed_floor, self.feed_ub)).m3 > self.over_m3;
         }
         let may = |s: &Seen| if s.m3 > self.over_m3 { s.wins } else { None };
-        if may(&self.stretch(0.0, py_min(self.feed_floor, self.feed_ub))).is_some() {
-            return true;
-        }
-        if self.feed_floor >= self.feed_ub {
-            return false;
-        }
         let mut todo = [(0.0f64, 0.0f64); STRETCHES];
-        todo[0] = (self.feed_floor, self.feed_ub);
-        let (mut left, mut looked) = (1, 0);
+        let (mut left, mut looked) = (self.cut(0.0, self.feed_ub, &mut todo), 0);
         while left > 0 {
             left -= 1;
             looked += 1;
             let (lo, hi) = todo[left];
             let Some(dug) = may(&self.stretch(lo, hi)) else { continue };
-            if hi <= lo * NARROW || looked >= STRETCHES || left + 2 > STRETCHES {
+            if !(lo > 0.0) || hi <= lo * NARROW || looked >= STRETCHES || left + 2 > STRETCHES {
                 return true;
             }
             // the half that may win is looked at first
